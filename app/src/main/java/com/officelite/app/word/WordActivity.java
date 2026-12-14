@@ -1,6 +1,7 @@
 package com.officelite.app.word;
 
 import android.content.DialogInterface;
+import android.view.View;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.pdf.PdfDocument;
