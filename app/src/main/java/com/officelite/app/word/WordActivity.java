@@ -46,6 +46,7 @@ import com.officelite.app.core.DocxReader;
 import com.officelite.app.core.DocxWriter;
 import com.officelite.app.util.FileUtil;
 import com.officelite.app.util.RecentFiles;
+import com.officelite.app.util.Draft;
 import com.officelite.app.util.Ribbon;
 
 import java.io.IOException;
@@ -166,6 +167,7 @@ public class WordActivity extends AppCompatActivity {
             }
             updateTitle();
             updateStatus();
+            if (tpl <= 0) offerDraftRestore();
         }
     }
 
@@ -940,5 +942,43 @@ public class WordActivity extends AppCompatActivity {
         String t = editor.getText().toString().trim();
         int words = t.isEmpty() ? 0 : t.split("\\s+").length;
         statusText.setText(words + " words, " + editor.length() + " characters");
+    }
+
+    // ----------------------------------------------------------- auto-saved draft
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (isFinishing() || !dirty) {
+            Draft.delete(this, "word");
+            return;
+        }
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(Draft.file(this, "word"))) {
+            new DocxWriter().write(DocBridge.fromEditable(editor.getText()), out);
+        } catch (Exception ignored) {
+            Draft.delete(this, "word");
+        }
+    }
+
+    private void offerDraftRestore() {
+        if (!Draft.exists(this, "word")) return;
+        new AlertDialog.Builder(this).setTitle("Recover unsaved work?")
+                .setMessage("OfficeLite found an auto-saved document from last time.")
+                .setPositiveButton("Recover", (d, w) -> {
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(Draft.file(this, "word"))) {
+                        DocModel m = new DocxReader().read(in);
+                        loading = true;
+                        editor.setText(DocBridge.toSpannable(m));
+                        loading = false;
+                        dirty = true;
+                        updateTitle();
+                        updateStatus();
+                    } catch (Exception ex) {
+                        loading = false;
+                        Toast.makeText(this, "Could not recover: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Discard", (d, w) -> Draft.delete(this, "word"))
+                .setCancelable(false).show();
     }
 }

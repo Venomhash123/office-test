@@ -28,6 +28,7 @@ import com.officelite.app.core.PptxReader;
 import com.officelite.app.core.PptxWriter;
 import com.officelite.app.util.FileUtil;
 import com.officelite.app.util.RecentFiles;
+import com.officelite.app.util.Draft;
 import com.officelite.app.util.Ribbon;
 
 import java.io.IOException;
@@ -106,6 +107,8 @@ public class SlidesActivity extends AppCompatActivity {
         } else if (getIntent() != null && getIntent().getIntExtra(EXTRA_TEMPLATE, 0) > 0) {
             deck = com.officelite.app.core.Templates.deck(getIntent().getIntExtra(EXTRA_TEMPLATE, 0));
             index = 0;
+        } else {
+            offerDraftRestore();
         }
         bind();
         updateTitle();
@@ -405,5 +408,42 @@ public class SlidesActivity extends AppCompatActivity {
         @Override
         public void onTextChanged(CharSequence s, int a, int b, int c) {
         }
+    }
+
+    // ----------------------------------------------------------- auto-saved draft
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (isFinishing() || !dirty) {
+            Draft.delete(this, "slides");
+            return;
+        }
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(Draft.file(this, "slides"))) {
+            new PptxWriter().write(deck, out);
+        } catch (Exception ignored) {
+            Draft.delete(this, "slides");
+        }
+    }
+
+    private void offerDraftRestore() {
+        if (!Draft.exists(this, "slides")) return;
+        new androidx.appcompat.app.AlertDialog.Builder(this).setTitle("Recover unsaved work?")
+                .setMessage("OfficeLite found an auto-saved presentation from last time.")
+                .setPositiveButton("Recover", (d, w) -> {
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(Draft.file(this, "slides"))) {
+                        Deck dk = new PptxReader().read(in);
+                        if (dk.slides.isEmpty()) dk = new Deck();
+                        deck = dk;
+                        index = 0;
+                        dirty = true;
+                        updateTitle();
+                        bind();
+                    } catch (Exception ex) {
+                        Toast.makeText(this, "Could not recover: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Discard", (d, w) -> Draft.delete(this, "slides"))
+                .setCancelable(false).show();
     }
 }

@@ -8,6 +8,7 @@
     <item android:id="@+id/action_save_as" android:title="Save as…" app:showAsAction="never" />
     <item android:id="@+id/action_export_sheet_values" android:title="Extract this sheet (values only)…" app:showAsAction="never" />
     <item android:id="@+id/action_export_book_values" android:title="Save whole workbook (values only)…" app:showAsAction="never" />
+    <item android:id="@+id/action_export_pdf" android:title="Export this sheet as PDF…" app:showAsAction="never" />
     <item android:id="@+id/action_select_range" android:title="Select range (tap 2 corners)" app:showAsAction="never" />
     <item android:id="@+id/action_clear" android:title="Clear contents" app:showAsAction="never" />
     <item android:id="@+id/action_fill_down" android:title="Fill down" app:showAsAction="never" />

@@ -2,7 +2,7 @@
 
 A small, fully offline office suite for Android 7.0+ (API 24). Original code, no external document libraries.
 
-- **WPS-style ribbon** (Home / Insert / View tabs) in all three apps, home screen with **recent files** and **ready templates**.
+- **WPS-style ribbon** (Home / Insert / View tabs) in all three apps, home screen with **recent files** and **ready templates**, **auto-save recovery** after a crash, **PDF export** for sheets, docs and slides.
 - **Sheets** (.xlsx): pinch zoom, auto-fit columns/rows, drag-resize, font size/colour, borders, alignment, formulas, formatting, sheet tabs, undo/redo, fill, sort, insert/delete rows and columns,
   full **Paste Special** (all, values, values+formats, formulas, formats, link, add/subtract/multiply/divide,
   skip blanks, transpose), **extract one sheet as values only**, **save whole workbook as values only**.

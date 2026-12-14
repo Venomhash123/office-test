@@ -38,6 +38,7 @@ import com.officelite.app.core.XlsxReader;
 import com.officelite.app.core.XlsxWriter;
 import com.officelite.app.util.FileUtil;
 import com.officelite.app.util.RecentFiles;
+import com.officelite.app.util.Draft;
 import com.officelite.app.util.Ribbon;
 
 import java.io.IOException;
@@ -96,6 +97,9 @@ public class SheetActivity extends AppCompatActivity {
     private final ActivityResultLauncher<String> createLauncher =
             registerForActivityResult(new ActivityResultContracts.CreateDocument(FileUtil.XLSX_MIME), this::onCreatePicked);
 
+    private final ActivityResultLauncher<String> pdfLauncher =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("application/pdf"), this::exportPdf);
+
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -149,6 +153,8 @@ public class SheetActivity extends AppCompatActivity {
             rebuildTabs();
             currentName = workbook.sheets.get(0).name;
             updateTitle();
+        } else {
+            offerDraftRestore();
         }
     }
 
@@ -846,6 +852,8 @@ public class SheetActivity extends AppCompatActivity {
             structure(true, false);
         } else if (id == R.id.action_delete_col) {
             structure(false, false);
+        } else if (id == R.id.action_export_pdf) {
+            pdfLauncher.launch(FileUtil.baseName(currentName) + "_" + grid.getSheet().name + ".pdf");
         } else if (id == R.id.action_col_width) {
             chooseColumnWidth();
         } else if (id == R.id.action_functions) {
@@ -880,5 +888,129 @@ public class SheetActivity extends AppCompatActivity {
                     finish();
                 })
                 .setNegativeButton("Stay", null).show();
+    }
+
+    // ---------------- auto-saved draft ----------------
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (isFinishing() || !dirty) {
+            Draft.delete(this, "sheet");
+            return;
+        }
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(Draft.file(this, "sheet"))) {
+            grid.recalculate();
+            new XlsxWriter().write(workbook, out, false);
+        } catch (Exception ignored) {
+            Draft.delete(this, "sheet");
+        }
+    }
+
+    private void offerDraftRestore() {
+        if (!Draft.exists(this, "sheet")) return;
+        new AlertDialog.Builder(this).setTitle("Recover unsaved work?")
+                .setMessage("OfficeLite found an auto-saved spreadsheet from last time.")
+                .setPositiveButton("Recover", (DialogInterface d, int w) -> {
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(Draft.file(this, "sheet"))) {
+                        Workbook wb = new XlsxReader().read(in);
+                        workbook = wb;
+                        grid.setData(workbook, workbook.sheets.get(0));
+                        rebuildTabs();
+                        currentName = "Recovered";
+                        dirty = true;
+                        updateTitle();
+                    } catch (Exception e) {
+                        toast("Could not recover: " + e.getMessage());
+                    }
+                })
+                .setNegativeButton("Discard", (DialogInterface d, int w) -> Draft.delete(this, "sheet"))
+                .setCancelable(false).show();
+    }
+
+    // ---------------- PDF export ----------------
+
+    private void exportPdf(@Nullable Uri uri) {
+        if (uri == null) return;
+        grid.recalculate();
+        com.officelite.app.core.Sheet sh = grid.getSheet();
+        int maxR = sh.usedMaxRow(), maxC = sh.usedMaxCol();
+        if (maxR < 0 || maxC < 0) {
+            toast("Sheet is empty");
+            return;
+        }
+        final int pageW = 842, pageH = 595, margin = 28;
+        final float rowH = 20f, defColW = 80f;
+        float[] colW = new float[maxC + 1];
+        for (int c = 0; c <= maxC; c++) {
+            Float w = sh.colWidths.get(c);
+            colW[c] = w == null ? defColW : Math.max(30f, w * 0.8f);
+        }
+        android.graphics.pdf.PdfDocument pdf = new android.graphics.pdf.PdfDocument();
+        android.graphics.Paint text = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        android.graphics.Paint fill = new android.graphics.Paint();
+        android.graphics.Paint line = new android.graphics.Paint();
+        line.setColor(0xFFBDBDBD);
+        line.setStrokeWidth(0.5f);
+        line.setStyle(android.graphics.Paint.Style.STROKE);
+        int pageNo = 1;
+        int rowsPerPage = (int) ((pageH - 2 * margin) / rowH);
+        try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+            if (out == null) throw new IOException("Cannot write file");
+            int c0 = 0;
+            while (c0 <= maxC) {
+                int c1 = c0;
+                float w = colW[c0];
+                while (c1 + 1 <= maxC && w + colW[c1 + 1] <= pageW - 2 * margin) {
+                    c1++;
+                    w += colW[c1];
+                }
+                for (int r0 = 0; r0 <= maxR; r0 += rowsPerPage) {
+                    int r1 = Math.min(maxR, r0 + rowsPerPage - 1);
+                    android.graphics.pdf.PdfDocument.Page page = pdf.startPage(
+                            new android.graphics.pdf.PdfDocument.PageInfo.Builder(pageW, pageH, pageNo++).create());
+                    android.graphics.Canvas cv = page.getCanvas();
+                    float y = margin;
+                    for (int r = r0; r <= r1; r++) {
+                        float x = margin;
+                        for (int c = c0; c <= c1; c++) {
+                            com.officelite.app.core.Cell cell = sh.getIfPresent(r, c);
+                            if (cell != null && cell.bgColor != 0) {
+                                fill.setColor(cell.bgColor);
+                                cv.drawRect(x, y, x + colW[c], y + rowH, fill);
+                            }
+                            cv.drawRect(x, y, x + colW[c], y + rowH, line);
+                            if (cell != null) {
+                                String t = cell.displayText();
+                                if (t != null && !t.isEmpty()) {
+                                    text.setColor(cell.textColor != 0 ? cell.textColor : 0xFF000000);
+                                    text.setTextSize(cell.fontSize > 0 ? Math.min(cell.fontSize, 14) : 10f);
+                                    text.setFakeBoldText(cell.bold);
+                                    text.setTextSkewX(cell.italic ? -0.25f : 0f);
+                                    float tw = text.measureText(t);
+                                    float tx = x + 3;
+                                    if (cell.hAlign == 2) tx = x + (colW[c] - tw) / 2;
+                                    else if (cell.hAlign == 3) tx = x + colW[c] - tw - 3;
+                                    cv.save();
+                                    cv.clipRect(x, y, x + colW[c], y + rowH);
+                                    cv.drawText(t, tx, y + rowH - 6, text);
+                                    cv.restore();
+                                }
+                            }
+                            x += colW[c];
+                        }
+                        y += rowH;
+                    }
+                    pdf.finishPage(page);
+                }
+                c0 = c1 + 1;
+            }
+            pdf.writeTo(out);
+            toast("PDF saved");
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not export PDF: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        } finally {
+            pdf.close();
+        }
     }
 }
