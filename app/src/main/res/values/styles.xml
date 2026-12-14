@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OfficeLite" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">#1E6B3C</item>
+        <item name="colorPrimaryDark">#154E2B</item>
+        <item name="colorAccent">#1E6B3C</item>
+        <item name="colorSecondary">#1E6B3C</item>
+    </style>
+</resources>

@@ -1,0 +1,327 @@
+package com.officelite.app.core;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+
+/**
+ * Reads text, bold/italic/underline, size, colour and alignment from a .docx.
+ * Tables become tab-separated lines, list items get a bullet, headings come out
+ * bold and larger. Images, headers/footers and complex layout are not imported.
+ */
+public class DocxReader {
+
+    private static final long MAX_BYTES = 80L * 1024 * 1024;
+
+    private static final class Style {
+        Boolean bold, italic, underline;
+        int size, color;
+        boolean bullet;
+        String basedOn;
+    }
+
+    private final Map<String, Style> styles = new HashMap<>();
+    private int defaultSize = 0;
+
+    public DocModel read(InputStream in) throws IOException {
+        Map<String, byte[]> files = unzip(in);
+        byte[] docXml = files.get("word/document.xml");
+        if (docXml == null) throw new IOException("Not a valid .docx file (word/document.xml missing)");
+        if (files.containsKey("word/styles.xml")) parseStyles(parse(files.get("word/styles.xml")));
+
+        Document d = parse(docXml);
+        NodeList bodies = d.getElementsByTagName("w:body");
+        DocModel model = new DocModel();
+        model.paras.clear();
+        if (bodies.getLength() > 0) {
+            for (Node n = bodies.item(0).getFirstChild(); n != null; n = n.getNextSibling()) {
+                if (n.getNodeType() != Node.ELEMENT_NODE) continue;
+                String nm = n.getNodeName();
+                if (nm.equals("w:p")) {
+                    readParagraph((Element) n, model, null);
+                } else if (nm.equals("w:tbl")) {
+                    readTable((Element) n, model);
+                }
+            }
+        }
+        if (model.paras.isEmpty()) model.paras.add(new DocModel.Para());
+        return model;
+    }
+
+    // ---- package / xml ----
+
+    private Map<String, byte[]> unzip(InputStream in) throws IOException {
+        Map<String, byte[]> out = new HashMap<>();
+        ZipInputStream zip = new ZipInputStream(in);
+        ZipEntry e;
+        while ((e = zip.getNextEntry()) != null) {
+            String name = e.getName();
+            if (e.isDirectory() || !(name.equals("word/document.xml") || name.equals("word/styles.xml"))) continue;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            long total = 0;
+            while ((n = zip.read(buf)) != -1) {
+                total += n;
+                if (total > MAX_BYTES) throw new IOException("File too large to open");
+                bos.write(buf, 0, n);
+            }
+            out.put(name, bos.toByteArray());
+        }
+        return out;
+    }
+
+    private Document parse(byte[] xml) throws IOException {
+        try {
+            DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+            f.setNamespaceAware(false);
+            try {
+                f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            } catch (Exception ignored) {
+                // unsupported on some parsers
+            }
+            DocumentBuilder b = f.newDocumentBuilder();
+            return b.parse(new ByteArrayInputStream(xml));
+        } catch (Exception e) {
+            throw new IOException("Malformed XML in .docx: " + e.getMessage(), e);
+        }
+    }
+
+    // ---- styles ----
+
+    private void parseStyles(Document d) {
+        NodeList dd = d.getElementsByTagName("w:docDefaults");
+        if (dd.getLength() > 0) {
+            Element rpr = firstDescendant((Element) dd.item(0), "w:rPr");
+            if (rpr != null) {
+                Element sz = child(rpr, "w:sz");
+                if (sz != null) defaultSize = halfPoints(sz.getAttribute("w:val"));
+            }
+        }
+        NodeList list = d.getElementsByTagName("w:style");
+        for (int i = 0; i < list.getLength(); i++) {
+            Element s = (Element) list.item(i);
+            String id = s.getAttribute("w:styleId");
+            if (id.isEmpty()) continue;
+            Style st = new Style();
+            Element based = child(s, "w:basedOn");
+            if (based != null) st.basedOn = based.getAttribute("w:val");
+            Element rpr = child(s, "w:rPr");
+            if (rpr != null) applyRunProps(rpr, st);
+            Element spp = child(s, "w:pPr");
+            if (spp != null && child(spp, "w:numPr") != null) st.bullet = true;
+            styles.put(id, st);
+        }
+    }
+
+    private void applyRunProps(Element rpr, Style st) {
+        Element b = child(rpr, "w:b");
+        if (b != null) st.bold = on(b);
+        Element i = child(rpr, "w:i");
+        if (i != null) st.italic = on(i);
+        Element u = child(rpr, "w:u");
+        if (u != null) st.underline = !u.getAttribute("w:val").equals("none");
+        Element sz = child(rpr, "w:sz");
+        if (sz != null) st.size = halfPoints(sz.getAttribute("w:val"));
+        Element col = child(rpr, "w:color");
+        if (col != null) st.color = parseColor(col.getAttribute("w:val"));
+    }
+
+    private Style resolved(String id, int depth) {
+        Style out = new Style();
+        if (id == null || id.isEmpty() || depth > 6) return out;
+        Style st = styles.get(id);
+        if (st == null) return out;
+        Style base = resolved(st.basedOn, depth + 1);
+        out.bold = st.bold != null ? st.bold : base.bold;
+        out.italic = st.italic != null ? st.italic : base.italic;
+        out.underline = st.underline != null ? st.underline : base.underline;
+        out.size = st.size != 0 ? st.size : base.size;
+        out.color = st.color != 0 ? st.color : base.color;
+        out.bullet = st.bullet || base.bullet;
+        return out;
+    }
+
+    // ---- content ----
+
+    private void readTable(Element tbl, DocModel model) {
+        for (Node n = tbl.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (n.getNodeType() != Node.ELEMENT_NODE || !n.getNodeName().equals("w:tr")) continue;
+            DocModel.Para row = new DocModel.Para();
+            boolean first = true;
+            for (Node c = n.getFirstChild(); c != null; c = c.getNextSibling()) {
+                if (c.getNodeType() != Node.ELEMENT_NODE || !c.getNodeName().equals("w:tc")) continue;
+                if (!first) row.runs.add(new DocModel.Run("\t"));
+                first = false;
+                DocModel cellModel = new DocModel();
+                cellModel.paras.clear();
+                for (Node p = c.getFirstChild(); p != null; p = p.getNextSibling()) {
+                    if (p.getNodeType() == Node.ELEMENT_NODE && p.getNodeName().equals("w:p")) {
+                        readParagraph((Element) p, cellModel, null);
+                    }
+                }
+                boolean firstPara = true;
+                for (DocModel.Para cp : cellModel.paras) {
+                    if (!firstPara) row.runs.add(new DocModel.Run(" "));
+                    firstPara = false;
+                    row.runs.addAll(cp.runs);
+                }
+            }
+            model.paras.add(row);
+        }
+    }
+
+    private void readParagraph(Element p, DocModel model, Object unused) {
+        DocModel.Para para = new DocModel.Para();
+        Style pstyle = new Style();
+        boolean bullet = false;
+        Element ppr = child(p, "w:pPr");
+        if (ppr != null) {
+            Element jc = child(ppr, "w:jc");
+            if (jc != null) {
+                String v = jc.getAttribute("w:val");
+                if (v.equals("center")) para.align = DocModel.CENTER;
+                else if (v.equals("right") || v.equals("end")) para.align = DocModel.RIGHT;
+                else if (v.equals("both") || v.equals("distribute")) para.align = DocModel.JUSTIFY;
+            }
+            Element ps = child(ppr, "w:pStyle");
+            if (ps != null) {
+                String id = ps.getAttribute("w:val");
+                pstyle = resolved(id, 0);
+                applyHeadingFallback(id, pstyle);
+                if (pstyle.bullet) bullet = true;
+            }
+            if (child(ppr, "w:numPr") != null) bullet = true;
+        }
+        if (bullet) {
+            DocModel.Run b = new DocModel.Run("• ");
+            para.runs.add(b);
+        }
+        model.paras.add(para);
+        DocModel.Para current = para;
+
+        NodeList runs = p.getElementsByTagName("w:r");
+        for (int i = 0; i < runs.getLength(); i++) {
+            Element r = (Element) runs.item(i);
+            DocModel.Run base = new DocModel.Run();
+            base.bold = Boolean.TRUE.equals(pstyle.bold);
+            base.italic = Boolean.TRUE.equals(pstyle.italic);
+            base.underline = Boolean.TRUE.equals(pstyle.underline);
+            base.sizePt = pstyle.size;
+            base.color = pstyle.color;
+            Element rpr = child(r, "w:rPr");
+            if (rpr != null) {
+                Style rs = new Style();
+                Element rstyle = child(rpr, "w:rStyle");
+                if (rstyle != null) rs = resolved(rstyle.getAttribute("w:val"), 0);
+                applyRunProps(rpr, rs);
+                if (rs.bold != null) base.bold = rs.bold;
+                if (rs.italic != null) base.italic = rs.italic;
+                if (rs.underline != null) base.underline = rs.underline;
+                if (rs.size != 0) base.sizePt = rs.size;
+                if (rs.color != 0) base.color = rs.color;
+            }
+            for (Node n = r.getFirstChild(); n != null; n = n.getNextSibling()) {
+                if (n.getNodeType() != Node.ELEMENT_NODE) continue;
+                String nm = n.getNodeName();
+                String text = null;
+                if (nm.equals("w:t")) {
+                    text = n.getTextContent();
+                } else if (nm.equals("w:tab")) {
+                    text = "\t";
+                } else if (nm.equals("w:br") || nm.equals("w:cr")) {
+                    if (!"page".equals(((Element) n).getAttribute("w:type"))) {
+                        DocModel.Para next = new DocModel.Para();
+                        next.align = current.align;
+                        model.paras.add(next);
+                        current = next;
+                    }
+                    continue;
+                }
+                if (text == null || text.isEmpty()) continue;
+                DocModel.Run run = base.copyStyle();
+                run.text = text;
+                current.runs.add(run);
+            }
+        }
+        mergeRuns(current);
+        if (current != para) mergeRuns(para);
+    }
+
+    private void applyHeadingFallback(String id, Style st) {
+        String lower = id.toLowerCase();
+        int size = 0;
+        if (lower.equals("title")) size = 26;
+        else if (lower.startsWith("heading")) {
+            switch (lower.substring(7)) {
+                case "1": size = 18; break;
+                case "2": size = 15; break;
+                case "3": size = 13; break;
+                default: size = 12;
+            }
+        } else {
+            return;
+        }
+        if (st.bold == null) st.bold = true;
+        if (st.size == 0) st.size = size;
+    }
+
+    private void mergeRuns(DocModel.Para p) {
+        for (int i = p.runs.size() - 1; i > 0; i--) {
+            DocModel.Run a = p.runs.get(i - 1), b = p.runs.get(i);
+            if (a.sameStyle(b)) {
+                a.text += b.text;
+                p.runs.remove(i);
+            }
+        }
+    }
+
+    // ---- small helpers ----
+
+    private boolean on(Element e) {
+        String v = e.getAttribute("w:val");
+        return !(v.equals("0") || v.equals("false") || v.equals("off"));
+    }
+
+    private int halfPoints(String v) {
+        try {
+            return Math.round(Integer.parseInt(v.trim()) / 2f);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private int parseColor(String v) {
+        if (v == null || v.length() != 6) return 0;
+        try {
+            return Integer.parseInt(v, 16) & 0xFFFFFF;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private Element child(Element parent, String tag) {
+        for (Node n = parent.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (n.getNodeType() == Node.ELEMENT_NODE && n.getNodeName().equals(tag)) return (Element) n;
+        }
+        return null;
+    }
+
+    private Element firstDescendant(Element parent, String tag) {
+        NodeList l = parent.getElementsByTagName(tag);
+        return l.getLength() == 0 ? null : (Element) l.item(0);
+    }
+}

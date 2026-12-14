@@ -1,0 +1,301 @@
+package com.officelite.app.core;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+/**
+ * Writes a Workbook (or one Sheet) as a standards-compliant .xlsx file using
+ * only java.util.zip. Keeps number formats, bold, italic and fill colour.
+ * With valuesOnly=true every formula is replaced by its computed value --
+ * the "extract sheet with values only" export.
+ * Computed values must be current (run FormulaEngine.recalculate first).
+ */
+public class XlsxWriter {
+
+    private static final String NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    private static final String HEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+
+    // ---- style table built while writing ----
+    private final List<String> xfKeys = new ArrayList<>();
+    private final List<int[]> xfs = new ArrayList<>(); // numFmtId, fontId, fillId
+    private final List<String> fontKeys = new ArrayList<>();
+    private final List<Integer> fills = new ArrayList<>();
+
+    public void write(Sheet sheet, OutputStream out, boolean valuesOnly) throws IOException {
+        Workbook wb = new Workbook(true);
+        wb.sheets.add(sheet);
+        write(wb, out, valuesOnly);
+    }
+
+    public void write(Workbook wb, OutputStream out, boolean valuesOnly) throws IOException {
+        xfKeys.clear();
+        xfs.clear();
+        fontKeys.clear();
+        fills.clear();
+        fontKeys.add("0,0");
+        fills.add(0);
+        fills.add(-1); // gray125 placeholder required by the spec
+        xfKeys.add("0|0|0|0");
+        xfs.add(new int[]{0, 0, 0});
+
+        List<String> names = uniqueNames(wb);
+        List<String> sheetXml = new ArrayList<>();
+        for (Sheet s : wb.sheets) sheetXml.add(sheetXml(s, valuesOnly));
+
+        ZipOutputStream zip = new ZipOutputStream(out);
+        put(zip, "[Content_Types].xml", contentTypes(wb.sheets.size()));
+        put(zip, "_rels/.rels", ROOT_RELS);
+        put(zip, "xl/workbook.xml", workbookXml(names));
+        put(zip, "xl/_rels/workbook.xml.rels", workbookRels(wb.sheets.size()));
+        put(zip, "xl/styles.xml", stylesXml());
+        for (int i = 0; i < sheetXml.size(); i++) {
+            put(zip, "xl/worksheets/sheet" + (i + 1) + ".xml", sheetXml.get(i));
+        }
+        zip.finish();
+    }
+
+    private List<String> uniqueNames(Workbook wb) {
+        List<String> names = new ArrayList<>();
+        Set<String> used = new HashSet<>();
+        for (Sheet s : wb.sheets) {
+            String base = Workbook.sanitizeName(s.name);
+            if (base.isEmpty()) base = "Sheet";
+            String n = base;
+            int i = 2;
+            while (used.contains(n.toLowerCase())) {
+                String suffix = "_" + i++;
+                n = (base.length() + suffix.length() > 31 ? base.substring(0, 31 - suffix.length()) : base) + suffix;
+            }
+            used.add(n.toLowerCase());
+            names.add(n);
+        }
+        return names;
+    }
+
+    private void put(ZipOutputStream zip, String name, String content) throws IOException {
+        zip.putNextEntry(new ZipEntry(name));
+        zip.write(content.getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
+    }
+
+    // ---- sheet ----
+
+    private String sheetXml(Sheet sheet, boolean valuesOnly) {
+        StringBuilder sb = new StringBuilder(HEAD);
+        sb.append("<worksheet xmlns=\"").append(NS).append("\"><sheetData>");
+        TreeMap<Long, Cell> sorted = new TreeMap<>(sheet.rawMap());
+        int currentRow = -1;
+        for (Map.Entry<Long, Cell> e : sorted.entrySet()) {
+            Cell cell = e.getValue();
+            if (cell.isEmpty() && !cell.hasStyle()) continue;
+            int r = Sheet.rowOf(e.getKey()), c = Sheet.colOf(e.getKey());
+            if (r != currentRow) {
+                if (currentRow >= 0) sb.append("</row>");
+                sb.append("<row r=\"").append(r + 1).append("\">");
+                currentRow = r;
+            }
+            appendCell(sb, cell, Sheet.cellRef(r, c), valuesOnly);
+        }
+        if (currentRow >= 0) sb.append("</row>");
+        sb.append("</sheetData></worksheet>");
+        return sb.toString();
+    }
+
+    private void appendCell(StringBuilder sb, Cell cell, String ref, boolean valuesOnly) {
+        int style = styleIndex(cell);
+        String s = style == 0 ? "" : " s=\"" + style + "\"";
+        if (cell.isEmpty()) {
+            sb.append("<c r=\"").append(ref).append("\"").append(s).append("/>");
+            return;
+        }
+        boolean formula = cell.isFormula() && !valuesOnly;
+        if (formula) {
+            String f = xml(cell.rawContent.substring(1));
+            if (cell.error != null) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"e\"><f>").append(f)
+                        .append("</f><v>").append(xml(cell.error)).append("</v></c>");
+            } else if (cell.isNumeric) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append("><f>").append(f)
+                        .append("</f><v>").append(ClipboardManager.plain(cell.computedNumber)).append("</v></c>");
+            } else {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"str\"><f>").append(f)
+                        .append("</f><v>").append(xml(cell.computedText)).append("</v></c>");
+            }
+            return;
+        }
+        // plain value (or formula flattened to its value)
+        if (cell.isFormula()) {
+            if (cell.error != null) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"e\"><v>")
+                        .append(xml(cell.error)).append("</v></c>");
+                return;
+            }
+            if (cell.isNumeric) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append("><v>")
+                        .append(ClipboardManager.plain(cell.computedNumber)).append("</v></c>");
+                return;
+            }
+            inline(sb, ref, s, cell.computedText);
+            return;
+        }
+        if (cell.isNumeric && cell.format != CellFormat.TEXT) {
+            sb.append("<c r=\"").append(ref).append("\"").append(s).append("><v>")
+                    .append(ClipboardManager.plain(cell.computedNumber)).append("</v></c>");
+        } else {
+            inline(sb, ref, s, cell.rawContent);
+        }
+    }
+
+    private void inline(StringBuilder sb, String ref, String s, String text) {
+        sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+                .append(xml(text)).append("</t></is></c>");
+    }
+
+    // ---- styles ----
+
+    private int styleIndex(Cell cell) {
+        if (!cell.hasStyle()) return 0;
+        String key = cell.format.ordinal() + "|" + (cell.bold ? 1 : 0) + "|" + (cell.italic ? 1 : 0) + "|" + cell.bgColor;
+        int idx = xfKeys.indexOf(key);
+        if (idx >= 0) return idx;
+
+        String fk = (cell.bold ? "1" : "0") + "," + (cell.italic ? "1" : "0");
+        int fontId = fontKeys.indexOf(fk);
+        if (fontId < 0) {
+            fontKeys.add(fk);
+            fontId = fontKeys.size() - 1;
+        }
+        int fillId = 0;
+        if (cell.bgColor != 0) {
+            fillId = fills.indexOf(cell.bgColor);
+            if (fillId < 0) {
+                fills.add(cell.bgColor);
+                fillId = fills.size() - 1;
+            }
+        }
+        xfKeys.add(key);
+        xfs.add(new int[]{numFmtId(cell.format), fontId, fillId});
+        return xfKeys.size() - 1;
+    }
+
+    static int numFmtId(CellFormat f) {
+        switch (f) {
+            case INTEGER: return 1;
+            case NUMBER: return 2;
+            case PERCENTAGE: return 10;
+            case TEXT: return 49;
+            case CURRENCY: return 164;
+            case DATE: return 165;
+            default: return 0;
+        }
+    }
+
+    private String stylesXml() {
+        StringBuilder sb = new StringBuilder(HEAD);
+        sb.append("<styleSheet xmlns=\"").append(NS).append("\">");
+        sb.append("<numFmts count=\"2\">")
+                .append("<numFmt numFmtId=\"164\" formatCode=\"&quot;₹&quot; #,##0.00\"/>")
+                .append("<numFmt numFmtId=\"165\" formatCode=\"yyyy\\-mm\\-dd\"/></numFmts>");
+        sb.append("<fonts count=\"").append(fontKeys.size()).append("\">");
+        for (String fk : fontKeys) {
+            sb.append("<font>");
+            if (fk.startsWith("1")) sb.append("<b/>");
+            if (fk.endsWith("1")) sb.append("<i/>");
+            sb.append("<sz val=\"11\"/><name val=\"Calibri\"/></font>");
+        }
+        sb.append("</fonts><fills count=\"").append(fills.size()).append("\">");
+        for (int i = 0; i < fills.size(); i++) {
+            int col = fills.get(i);
+            if (i == 0) sb.append("<fill><patternFill patternType=\"none\"/></fill>");
+            else if (col == -1) sb.append("<fill><patternFill patternType=\"gray125\"/></fill>");
+            else sb.append("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"")
+                    .append(String.format("%08X", col | 0xFF000000))
+                    .append("\"/><bgColor indexed=\"64\"/></patternFill></fill>");
+        }
+        sb.append("</fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>");
+        sb.append("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
+        sb.append("<cellXfs count=\"").append(xfs.size()).append("\">");
+        for (int[] x : xfs) {
+            sb.append("<xf numFmtId=\"").append(x[0]).append("\" fontId=\"").append(x[1])
+                    .append("\" fillId=\"").append(x[2]).append("\" borderId=\"0\" xfId=\"0\"")
+                    .append(" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\"/>");
+        }
+        sb.append("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>");
+        sb.append("</styleSheet>");
+        return sb.toString();
+    }
+
+    // ---- package parts ----
+
+    private String workbookXml(List<String> names) {
+        StringBuilder sb = new StringBuilder(HEAD);
+        sb.append("<workbook xmlns=\"").append(NS)
+                .append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
+        for (int i = 0; i < names.size(); i++) {
+            sb.append("<sheet name=\"").append(xml(names.get(i))).append("\" sheetId=\"").append(i + 1)
+                    .append("\" r:id=\"rId").append(i + 1).append("\"/>");
+        }
+        sb.append("</sheets><calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>");
+        return sb.toString();
+    }
+
+    private String workbookRels(int n) {
+        StringBuilder sb = new StringBuilder(HEAD);
+        sb.append("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+        for (int i = 1; i <= n; i++) {
+            sb.append("<Relationship Id=\"rId").append(i).append("\" ")
+                    .append("Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" ")
+                    .append("Target=\"worksheets/sheet").append(i).append(".xml\"/>");
+        }
+        sb.append("<Relationship Id=\"rId").append(n + 1).append("\" ")
+                .append("Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" ")
+                .append("Target=\"styles.xml\"/></Relationships>");
+        return sb.toString();
+    }
+
+    private String contentTypes(int n) {
+        StringBuilder sb = new StringBuilder(HEAD);
+        sb.append("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+                .append("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+                .append("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+                .append("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+                .append("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>");
+        for (int i = 1; i <= n; i++) {
+            sb.append("<Override PartName=\"/xl/worksheets/sheet").append(i)
+                    .append(".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
+        }
+        sb.append("</Types>");
+        return sb.toString();
+    }
+
+    private static final String ROOT_RELS = HEAD
+            + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>"
+            + "</Relationships>";
+
+    static String xml(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            switch (ch) {
+                case '&': sb.append("&amp;"); break;
+                case '<': sb.append("&lt;"); break;
+                case '>': sb.append("&gt;"); break;
+                case '"': sb.append("&quot;"); break;
+                default:
+                    // drop characters that are illegal in XML 1.0
+                    if (ch >= 0x20 || ch == '\t' || ch == '\n' || ch == '\r') sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+}

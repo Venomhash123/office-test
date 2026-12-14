@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="Paste" android:textStyle="bold" android:textColor="#202124" />
+
+        <RadioGroup android:id="@+id/pasteModeGroup" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <RadioButton android:id="@+id/radioAll" android:layout_width="match_parent" android:layout_height="wrap_content" android:checked="true" android:text="All" android:textColor="#202124" />
+            <RadioButton android:id="@+id/radioValues" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Values only" android:textColor="#202124" />
+            <RadioButton android:id="@+id/radioValuesFormats" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Values and formats" android:textColor="#202124" />
+            <RadioButton android:id="@+id/radioFormulas" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Formulas only" android:textColor="#202124" />
+            <RadioButton android:id="@+id/radioFormats" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Formats only" android:textColor="#202124" />
+            <RadioButton android:id="@+id/radioLink" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Paste link" android:textColor="#202124" />
+        </RadioGroup>
+
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:text="Operation" android:textStyle="bold" android:textColor="#202124" />
+
+        <RadioGroup android:id="@+id/opGroup" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <RadioButton android:id="@+id/opNone" android:layout_width="match_parent" android:layout_height="wrap_content" android:checked="true" android:text="None" android:textColor="#202124" />
+            <RadioButton android:id="@+id/opAdd" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Add" android:textColor="#202124" />
+            <RadioButton android:id="@+id/opSubtract" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Subtract" android:textColor="#202124" />
+            <RadioButton android:id="@+id/opMultiply" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Multiply" android:textColor="#202124" />
+            <RadioButton android:id="@+id/opDivide" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Divide" android:textColor="#202124" />
+        </RadioGroup>
+
+        <CheckBox android:id="@+id/checkSkipBlanks" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="Skip blanks" android:textColor="#202124" />
+        <CheckBox android:id="@+id/checkTranspose" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="Transpose" android:textColor="#202124" />
+    </LinearLayout>
+</ScrollView>

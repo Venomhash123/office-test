@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <item android:id="@+id/action_new" android:title="New workbook" app:showAsAction="never" />
+    <item android:id="@+id/action_open" android:title="Open .xlsx…" app:showAsAction="never" />
+    <item android:id="@+id/action_save" android:title="Save" app:showAsAction="never" />
+    <item android:id="@+id/action_save_as" android:title="Save as…" app:showAsAction="never" />
+    <item android:id="@+id/action_export_sheet_values" android:title="Extract this sheet (values only)…" app:showAsAction="never" />
+    <item android:id="@+id/action_export_book_values" android:title="Save whole workbook (values only)…" app:showAsAction="never" />
+    <item android:id="@+id/action_select_range" android:title="Select range (tap 2 corners)" app:showAsAction="never" />
+    <item android:id="@+id/action_clear" android:title="Clear contents" app:showAsAction="never" />
+    <item android:id="@+id/action_fill_down" android:title="Fill down" app:showAsAction="never" />
+    <item android:id="@+id/action_fill_right" android:title="Fill right" app:showAsAction="never" />
+    <item android:id="@+id/action_sort_asc" android:title="Sort A to Z (by first column)" app:showAsAction="never" />
+    <item android:id="@+id/action_sort_desc" android:title="Sort Z to A (by first column)" app:showAsAction="never" />
+    <item android:id="@+id/action_insert_row" android:title="Insert row above" app:showAsAction="never" />
+    <item android:id="@+id/action_insert_col" android:title="Insert column left" app:showAsAction="never" />
+    <item android:id="@+id/action_delete_row" android:title="Delete row(s)" app:showAsAction="never" />
+    <item android:id="@+id/action_delete_col" android:title="Delete column(s)" app:showAsAction="never" />
+    <item android:id="@+id/action_col_width" android:title="Column width…" app:showAsAction="never" />
+    <item android:id="@+id/action_functions" android:title="Supported functions" app:showAsAction="never" />
+
+</menu>

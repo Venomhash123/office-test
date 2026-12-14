@@ -1,0 +1,117 @@
+package com.officelite.app.word;
+
+import android.graphics.Typeface;
+import android.text.Editable;
+import android.text.Layout;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.AlignmentSpan;
+import android.text.style.CharacterStyle;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.text.style.UnderlineSpan;
+
+import com.officelite.app.core.DocModel;
+
+/** Converts between the editor's styled text and the DocModel used for .docx files. */
+public final class DocBridge {
+
+    /** Editor dp per document point (so 11 pt body text is 15 dp). */
+    public static final float SCALE = 1.4f;
+    public static final int DEFAULT_PT = 11;
+
+    private DocBridge() {
+    }
+
+    public static SpannableStringBuilder toSpannable(DocModel m) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        int n = m.paras.size();
+        int[] paraStart = new int[n];
+        for (int i = 0; i < n; i++) {
+            paraStart[i] = sb.length();
+            for (DocModel.Run r : m.paras.get(i).runs) {
+                int s = sb.length();
+                sb.append(r.text.replace('\n', ' '));
+                int e = sb.length();
+                if (e <= s) continue;
+                if (r.bold) sb.setSpan(new StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (r.italic) sb.setSpan(new StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (r.underline) sb.setSpan(new UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (r.sizePt > 0 && r.sizePt != DEFAULT_PT) {
+                    sb.setSpan(new AbsoluteSizeSpan(Math.round(r.sizePt * SCALE), true), s, e,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+                if (r.color != 0) {
+                    sb.setSpan(new ForegroundColorSpan(0xFF000000 | r.color), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            }
+            if (i < n - 1) sb.append('\n');
+        }
+        for (int i = 0; i < n; i++) {
+            int align = m.paras.get(i).align;
+            int ps = paraStart[i];
+            int pe = i < n - 1 ? paraStart[i + 1] : sb.length();
+            if (pe <= ps || align == DocModel.LEFT || align == DocModel.JUSTIFY) continue;
+            Layout.Alignment a = align == DocModel.CENTER ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_OPPOSITE;
+            sb.setSpan(new AlignmentSpan.Standard(a), ps, pe, Spanned.SPAN_PARAGRAPH);
+        }
+        return sb;
+    }
+
+    public static DocModel fromEditable(Editable e) {
+        String text = e.toString();
+        int len = text.length();
+        DocModel m = new DocModel();
+        m.paras.clear();
+        int ps = 0;
+        while (true) {
+            int nl = text.indexOf('\n', ps);
+            int pe = nl < 0 ? len : nl;
+            DocModel.Para p = new DocModel.Para();
+
+            int spanLimit = Math.min(len, pe + (nl >= 0 ? 1 : 0));
+            for (AlignmentSpan a : e.getSpans(ps, spanLimit, AlignmentSpan.class)) {
+                int st = e.getSpanStart(a), en = e.getSpanEnd(a);
+                if (st <= ps && en > ps) {
+                    Layout.Alignment la = a.getAlignment();
+                    if (la == Layout.Alignment.ALIGN_CENTER) p.align = DocModel.CENTER;
+                    else if (la == Layout.Alignment.ALIGN_OPPOSITE) p.align = DocModel.RIGHT;
+                    break;
+                }
+            }
+
+            int i = ps;
+            while (i < pe) {
+                int next = e.nextSpanTransition(i, pe, CharacterStyle.class);
+                if (next <= i) next = pe;
+                DocModel.Run r = new DocModel.Run(text.substring(i, next));
+                for (CharacterStyle cs : e.getSpans(i, next, CharacterStyle.class)) {
+                    if ((e.getSpanFlags(cs) & Spanned.SPAN_COMPOSING) != 0) continue;
+                    if (cs instanceof StyleSpan) {
+                        int st = ((StyleSpan) cs).getStyle();
+                        if ((st & Typeface.BOLD) != 0) r.bold = true;
+                        if ((st & Typeface.ITALIC) != 0) r.italic = true;
+                    } else if (cs instanceof UnderlineSpan) {
+                        r.underline = true;
+                    } else if (cs instanceof AbsoluteSizeSpan) {
+                        r.sizePt = Math.round(((AbsoluteSizeSpan) cs).getSize() / SCALE);
+                    } else if (cs instanceof ForegroundColorSpan) {
+                        r.color = ((ForegroundColorSpan) cs).getForegroundColor() & 0xFFFFFF;
+                    }
+                }
+                int last = p.runs.size() - 1;
+                if (last >= 0 && p.runs.get(last).sameStyle(r)) {
+                    p.runs.get(last).text += r.text;
+                } else {
+                    p.runs.add(r);
+                }
+                i = next;
+            }
+            m.paras.add(p);
+            if (nl < 0) break;
+            ps = nl + 1;
+        }
+        return m;
+    }
+}
