@@ -7,6 +7,7 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.AlignmentSpan;
+import android.text.style.BackgroundColorSpan;
 import android.text.style.CharacterStyle;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
@@ -20,6 +21,9 @@ public final class DocBridge {
     /** Editor dp per document point (so 11 pt body text is 15 dp). */
     public static final float SCALE = 1.4f;
     public static final int DEFAULT_PT = 11;
+
+    /** Character spans grow when typing at their end, like in a normal word processor. */
+    public static final int FLAGS = Spanned.SPAN_EXCLUSIVE_INCLUSIVE;
 
     private DocBridge() {
     }
@@ -35,16 +39,17 @@ public final class DocBridge {
                 sb.append(r.text.replace('\n', ' '));
                 int e = sb.length();
                 if (e <= s) continue;
-                if (r.bold) sb.setSpan(new StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if (r.italic) sb.setSpan(new StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if (r.underline) sb.setSpan(new UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (r.bold) sb.setSpan(new StyleSpan(Typeface.BOLD), s, e, FLAGS);
+                if (r.italic) sb.setSpan(new StyleSpan(Typeface.ITALIC), s, e, FLAGS);
+                if (r.underline) sb.setSpan(new UnderlineSpan(), s, e, FLAGS);
                 if (r.sizePt > 0 && r.sizePt != DEFAULT_PT) {
-                    sb.setSpan(new AbsoluteSizeSpan(Math.round(r.sizePt * SCALE), true), s, e,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sb.setSpan(new AbsoluteSizeSpan(Math.round(r.sizePt * SCALE), true), s, e, FLAGS);
                 }
                 if (r.color != 0) {
-                    sb.setSpan(new ForegroundColorSpan(0xFF000000 | r.color), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sb.setSpan(new ForegroundColorSpan(0xFF000000 | r.color), s, e, FLAGS);
                 }
+                if (r.font != null && !r.font.isEmpty()) sb.setSpan(new DocFontSpan(r.font), s, e, FLAGS);
+                if (r.highlight != 0) sb.setSpan(new BackgroundColorSpan(0xFF000000 | r.highlight), s, e, FLAGS);
             }
             if (i < n - 1) sb.append('\n');
         }
@@ -98,6 +103,10 @@ public final class DocBridge {
                         r.sizePt = Math.round(((AbsoluteSizeSpan) cs).getSize() / SCALE);
                     } else if (cs instanceof ForegroundColorSpan) {
                         r.color = ((ForegroundColorSpan) cs).getForegroundColor() & 0xFFFFFF;
+                    } else if (cs instanceof DocFontSpan) {
+                        r.font = ((DocFontSpan) cs).name;
+                    } else if (cs instanceof BackgroundColorSpan) {
+                        r.highlight = ((BackgroundColorSpan) cs).getBackgroundColor() & 0xFFFFFF;
                     }
                 }
                 int last = p.runs.size() - 1;

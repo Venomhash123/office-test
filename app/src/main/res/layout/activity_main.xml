@@ -9,57 +9,127 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="16dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="OfficeLite"
+                android:textColor="#202124"
+                android:textSize="26sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnOpen"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:backgroundTint="#5F6368"
+                android:text="Open file"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="OfficeLite"
-            android:textColor="#202124"
-            android:textSize="30sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="24dp"
+            android:layout_marginBottom="16dp"
             android:text="Sheets, Docs and Slides. Fully offline."
             android:textColor="#5F6368"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
-        <Button
-            android:id="@+id/btnNewSheet"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="72dp"
-            android:layout_marginBottom="12dp"
-            android:backgroundTint="#1E6B3C"
-            android:text="New spreadsheet (.xlsx)"
-            android:textColor="#FFFFFF" />
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:weightSum="3">
 
-        <Button
-            android:id="@+id/btnNewDoc"
-            android:layout_width="match_parent"
-            android:layout_height="72dp"
-            android:layout_marginBottom="12dp"
-            android:backgroundTint="#1A56B0"
-            android:text="New document (.docx)"
-            android:textColor="#FFFFFF" />
+            <Button
+                android:id="@+id/btnNewSheet"
+                android:layout_width="0dp"
+                android:layout_height="88dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#1E6B3C"
+                android:text="Sheet\n(.xlsx)"
+                android:textColor="#FFFFFF" />
 
-        <Button
-            android:id="@+id/btnNewSlides"
-            android:layout_width="match_parent"
-            android:layout_height="72dp"
-            android:layout_marginBottom="12dp"
-            android:backgroundTint="#C2410C"
-            android:text="New presentation (.pptx)"
-            android:textColor="#FFFFFF" />
+            <Button
+                android:id="@+id/btnNewDoc"
+                android:layout_width="0dp"
+                android:layout_height="88dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="#1A56B0"
+                android:text="Doc\n(.docx)"
+                android:textColor="#FFFFFF" />
 
-        <Button
-            android:id="@+id/btnOpen"
+            <Button
+                android:id="@+id/btnNewSlides"
+                android:layout_width="0dp"
+                android:layout_height="88dp"
+                android:layout_weight="1"
+                android:backgroundTint="#C2410C"
+                android:text="Slides\n(.pptx)"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="Templates"
+            android:textColor="#202124"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:id="@+id/templateList"
             android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:backgroundTint="#5F6368"
-            android:text="Open a file…"
-            android:textColor="#FFFFFF" />
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Recent files"
+                android:textColor="#202124"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnClearRecent"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:padding="8dp"
+                android:text="Clear"
+                android:textColor="#1A56B0" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/recentEmpty"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="No recent files yet."
+            android:textColor="#5F6368" />
+
+        <LinearLayout
+            android:id="@+id/recentList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
     </LinearLayout>
 </ScrollView>

@@ -28,7 +28,8 @@ public class DocxReader {
 
     private static final class Style {
         Boolean bold, italic, underline;
-        int size, color;
+        int size, color, highlight;
+        String font;
         boolean bullet;
         String basedOn;
     }
@@ -138,6 +139,30 @@ public class DocxReader {
         if (sz != null) st.size = halfPoints(sz.getAttribute("w:val"));
         Element col = child(rpr, "w:color");
         if (col != null) st.color = parseColor(col.getAttribute("w:val"));
+        Element fonts = child(rpr, "w:rFonts");
+        if (fonts != null && !fonts.getAttribute("w:ascii").isEmpty()) st.font = fonts.getAttribute("w:ascii");
+        Element shd = child(rpr, "w:shd");
+        if (shd != null && !shd.getAttribute("w:fill").isEmpty() && !shd.getAttribute("w:fill").equals("auto")) {
+            st.highlight = parseColor(shd.getAttribute("w:fill"));
+        }
+        Element hl = child(rpr, "w:highlight");
+        if (hl != null) {
+            int hc = namedHighlight(hl.getAttribute("w:val"));
+            if (hc != 0) st.highlight = hc;
+        }
+    }
+
+    private static int namedHighlight(String name) {
+        switch (name) {
+            case "yellow": return 0xFFFF00;
+            case "green": return 0x00FF00;
+            case "cyan": return 0x00FFFF;
+            case "magenta": return 0xFF00FF;
+            case "blue": return 0x0000FF;
+            case "red": return 0xFF0000;
+            case "lightGray": return 0xD3D3D3;
+            default: return 0;
+        }
     }
 
     private Style resolved(String id, int depth) {
@@ -151,6 +176,8 @@ public class DocxReader {
         out.underline = st.underline != null ? st.underline : base.underline;
         out.size = st.size != 0 ? st.size : base.size;
         out.color = st.color != 0 ? st.color : base.color;
+        out.font = st.font != null ? st.font : base.font;
+        out.highlight = st.highlight != 0 ? st.highlight : base.highlight;
         out.bullet = st.bullet || base.bullet;
         return out;
     }
@@ -222,6 +249,8 @@ public class DocxReader {
             base.underline = Boolean.TRUE.equals(pstyle.underline);
             base.sizePt = pstyle.size;
             base.color = pstyle.color;
+            base.font = pstyle.font;
+            base.highlight = pstyle.highlight;
             Element rpr = child(r, "w:rPr");
             if (rpr != null) {
                 Style rs = new Style();
@@ -233,6 +262,8 @@ public class DocxReader {
                 if (rs.underline != null) base.underline = rs.underline;
                 if (rs.size != 0) base.sizePt = rs.size;
                 if (rs.color != 0) base.color = rs.color;
+                if (rs.font != null) base.font = rs.font;
+                if (rs.highlight != 0) base.highlight = rs.highlight;
             }
             for (Node n = r.getFirstChild(); n != null; n = n.getNextSibling()) {
                 if (n.getNodeType() != Node.ELEMENT_NODE) continue;

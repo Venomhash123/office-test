@@ -13,6 +13,15 @@ public class Cell {
     public boolean italic;
     /** ARGB background colour; 0 means none. */
     public int bgColor;
+    public boolean underline;
+    /** ARGB text colour; 0 means default (black). */
+    public int textColor;
+    /** Font size in points; 0 means the default (11). */
+    public int fontSize;
+    /** Horizontal alignment: 0 general, 1 left, 2 centre, 3 right. */
+    public int hAlign;
+    /** Thin border on all four sides. */
+    public boolean border;
 
     // Derived state
     public double computedNumber = 0;
@@ -36,6 +45,11 @@ public class Cell {
         c.bold = bold;
         c.italic = italic;
         c.bgColor = bgColor;
+        c.underline = underline;
+        c.textColor = textColor;
+        c.fontSize = fontSize;
+        c.hAlign = hAlign;
+        c.border = border;
         c.computedNumber = computedNumber;
         c.isNumeric = isNumeric;
         c.computedText = computedText;
@@ -54,7 +68,8 @@ public class Cell {
     }
 
     public boolean hasStyle() {
-        return format != CellFormat.GENERAL || bold || italic || bgColor != 0;
+        return format != CellFormat.GENERAL || bold || italic || bgColor != 0 || underline || textColor != 0
+                || fontSize != 0 || hAlign != 0 || border;
     }
 
     public void copyStyleFrom(Cell o) {
@@ -62,6 +77,11 @@ public class Cell {
         bold = o.bold;
         italic = o.italic;
         bgColor = o.bgColor;
+        underline = o.underline;
+        textColor = o.textColor;
+        fontSize = o.fontSize;
+        hAlign = o.hAlign;
+        border = o.border;
     }
 
     /** What the grid shows for this cell. */

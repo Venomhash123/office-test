@@ -12,6 +12,17 @@ public class Sheet {
     public final int rowCount;
     public final int colCount;
     private final Map<Long, Cell> cells = new HashMap<>();
+    /** Custom column widths in dp (at 100% zoom), by column index. */
+    public final Map<Integer, Float> colWidths = new HashMap<>();
+    /** Custom row heights in dp (at 100% zoom), by row index. */
+    public final Map<Integer, Float> rowHeights = new HashMap<>();
+
+    public void copySizesFrom(Sheet o) {
+        colWidths.clear();
+        colWidths.putAll(o.colWidths);
+        rowHeights.clear();
+        rowHeights.putAll(o.rowHeights);
+    }
 
     public Sheet(String name, int rowCount, int colCount) {
         this.name = name;

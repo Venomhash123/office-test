@@ -15,6 +15,10 @@ public class DocModel {
         public int sizePt;
         /** RGB colour (alpha ignored); 0 means default colour. */
         public int color;
+        /** Font family name as stored in the file (e.g. "Calibri"); null means the default font. */
+        public String font;
+        /** RGB highlight (background) colour; 0 means none. */
+        public int highlight;
 
         public Run() {
         }
@@ -25,7 +29,8 @@ public class DocModel {
 
         public boolean sameStyle(Run o) {
             return bold == o.bold && italic == o.italic && underline == o.underline
-                    && sizePt == o.sizePt && color == o.color;
+                    && sizePt == o.sizePt && color == o.color && highlight == o.highlight
+                    && (font == null ? o.font == null : font.equals(o.font));
         }
 
         public Run copyStyle() {
@@ -35,6 +40,8 @@ public class DocModel {
             r.underline = underline;
             r.sizePt = sizePt;
             r.color = color;
+            r.font = font;
+            r.highlight = highlight;
             return r;
         }
     }

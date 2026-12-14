@@ -53,29 +53,18 @@
             android:text="OK" />
     </LinearLayout>
 
-    <HorizontalScrollView
+    <LinearLayout
+        android:id="@+id/ribbonTabs"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#F8F9FA"
-        android:scrollbars="none">
+        android:orientation="horizontal"
+        android:background="#E8EAED" />
 
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <Button android:id="@+id/btnUndo" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Undo" />
-            <Button android:id="@+id/btnRedo" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Redo" />
-            <Button android:id="@+id/btnBold" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="B" android:textStyle="bold" />
-            <Button android:id="@+id/btnItalic" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="I" android:textStyle="italic" />
-            <Button android:id="@+id/btnFill" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Fill" />
-            <Button android:id="@+id/btnFormat" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="123" />
-            <Button android:id="@+id/btnCut" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Cut" />
-            <Button android:id="@+id/btnCopy" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Copy" />
-            <Button android:id="@+id/btnPaste" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Paste" />
-            <Button android:id="@+id/btnPasteSpecial" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Paste special" />
-        </LinearLayout>
-    </HorizontalScrollView>
+    <FrameLayout
+        android:id="@+id/ribbonHost"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#F8F9FA" />
 
     <com.officelite.app.sheet.SpreadsheetView
         android:id="@+id/grid"

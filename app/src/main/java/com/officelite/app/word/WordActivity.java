@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.pdf.PdfDocument;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.Layout;
 import android.text.Spannable;
@@ -16,12 +17,15 @@ import android.text.TextPaint;
 import android.text.TextWatcher;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.AlignmentSpan;
+import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.text.style.UnderlineSpan;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -41,18 +45,25 @@ import com.officelite.app.core.DocModel;
 import com.officelite.app.core.DocxReader;
 import com.officelite.app.core.DocxWriter;
 import com.officelite.app.util.FileUtil;
+import com.officelite.app.util.RecentFiles;
+import com.officelite.app.util.Ribbon;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.DateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 
 public class WordActivity extends AppCompatActivity {
+    public static final String EXTRA_TEMPLATE = "template";
+
 
     private static final String BULLET = "• ";
 
-    private EditText editor;
+    private RichEditText editor;
     private TextView statusText;
 
     private Uri currentUri;
@@ -60,12 +71,38 @@ public class WordActivity extends AppCompatActivity {
     private boolean dirty;
     private boolean loading;
 
+    private static final int[] FONT_SIZES = {8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72};
+    private static final String[] COLOR_NAMES = {"Automatic (black)", "Red", "Blue", "Green", "Orange", "Purple",
+            "Gray", "White"};
+    private static final int[] COLORS = {0x000000, 0xD32F2F, 0x1565C0, 0x2E7D32, 0xEF6C00, 0x6A1B9A, 0x757575,
+            0xFFFFFF};
+    private static final String[] HL_NAMES = {"No highlight", "Yellow", "Green", "Cyan", "Pink", "Orange"};
+    private static final int[] HL_COLORS = {0, 0xFFFF00, 0x7CFC00, 0x00FFFF, 0xFFB6C1, 0xFFA500};
+
+    private static final class Snapshot {
+        final SpannableStringBuilder text;
+        final int selStart, selEnd;
+
+        Snapshot(SpannableStringBuilder text, int selStart, int selEnd) {
+            this.text = text;
+            this.selStart = selStart;
+            this.selEnd = selEnd;
+        }
+    }
+
+    private final ArrayDeque<Snapshot> undoStack = new ArrayDeque<>();
+    private final ArrayDeque<Snapshot> redoStack = new ArrayDeque<>();
+    private long lastUndoPush;
+    private Button fontButton, sizeButton;
+    private View chrome;
+    private boolean fullScreen;
+
     private enum Pending { SAVE, PDF }
 
     private Pending pending = Pending.SAVE;
 
-    private final ActivityResultLauncher<String> openLauncher =
-            registerForActivityResult(new ActivityResultContracts.GetContent(), this::onOpenPicked);
+    private final ActivityResultLauncher<String[]> openLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onOpenPicked);
     private final ActivityResultLauncher<String> createDocxLauncher =
             registerForActivityResult(new ActivityResultContracts.CreateDocument(FileUtil.DOCX_MIME), this::onCreatePicked);
     private final ActivityResultLauncher<String> createPdfLauncher =
@@ -84,11 +121,13 @@ public class WordActivity extends AppCompatActivity {
         setSupportActionBar(tb);
 
         editor = findViewById(R.id.editor);
+        chrome = findViewById(R.id.ribbonHost);
         statusText = findViewById(R.id.statusText);
 
         editor.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+                if (!loading) pushUndo(false);
             }
 
             @Override
@@ -102,24 +141,16 @@ public class WordActivity extends AppCompatActivity {
             }
         });
 
-        findViewById(R.id.btnBold).setOnClickListener(v -> toggleStyle(Typeface.BOLD));
-        findViewById(R.id.btnItalic).setOnClickListener(v -> toggleStyle(Typeface.ITALIC));
-        findViewById(R.id.btnUnderline).setOnClickListener(v -> toggleUnderline());
-        findViewById(R.id.btnSizeUp).setOnClickListener(v -> changeSize(2));
-        findViewById(R.id.btnSizeDown).setOnClickListener(v -> changeSize(-2));
-        findViewById(R.id.btnColor).setOnClickListener(v -> pickColor());
-        findViewById(R.id.btnLeft).setOnClickListener(v -> setAlign(Layout.Alignment.ALIGN_NORMAL));
-        findViewById(R.id.btnCenter).setOnClickListener(v -> setAlign(Layout.Alignment.ALIGN_CENTER));
-        findViewById(R.id.btnRight).setOnClickListener(v -> setAlign(Layout.Alignment.ALIGN_OPPOSITE));
-        findViewById(R.id.btnBullet).setOnClickListener(v -> toggleBullets());
-        findViewById(R.id.btnH1).setOnClickListener(v -> applyHeading(20, true));
-        findViewById(R.id.btnH2).setOnClickListener(v -> applyHeading(16, true));
-        findViewById(R.id.btnNormal).setOnClickListener(v -> applyHeading(DocBridge.DEFAULT_PT, false));
-        findViewById(R.id.btnFind).setOnClickListener(v -> showFind());
+        editor.setSelectionListener((st, en) -> updateRibbonState());
+        buildRibbon();
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                if (fullScreen) {
+                    toggleFullScreen();
+                    return;
+                }
                 confirmDiscard(() -> finish());
             }
         });
@@ -127,6 +158,12 @@ public class WordActivity extends AppCompatActivity {
         if (getIntent() != null && getIntent().getData() != null) {
             loadUri(getIntent().getData());
         } else {
+            int tpl = getIntent() == null ? 0 : getIntent().getIntExtra(EXTRA_TEMPLATE, 0);
+            if (tpl > 0) {
+                loading = true;
+                editor.setText(DocBridge.toSpannable(com.officelite.app.core.Templates.doc(tpl)));
+                loading = false;
+            }
             updateTitle();
             updateStatus();
         }
@@ -146,7 +183,7 @@ public class WordActivity extends AppCompatActivity {
         if (id == R.id.action_new) {
             confirmDiscard(this::newDocument);
         } else if (id == R.id.action_open) {
-            confirmDiscard(() -> openLauncher.launch("*/*"));
+            confirmDiscard(() -> openLauncher.launch(new String[]{"*/*"}));
         } else if (id == R.id.action_save) {
             save();
         } else if (id == R.id.action_save_as) {
@@ -169,6 +206,8 @@ public class WordActivity extends AppCompatActivity {
         loading = true;
         editor.setText("");
         loading = false;
+        undoStack.clear();
+        redoStack.clear();
         currentUri = null;
         docName = "Untitled";
         dirty = false;
@@ -186,8 +225,11 @@ public class WordActivity extends AppCompatActivity {
             loading = true;
             editor.setText(DocBridge.toSpannable(m));
             loading = false;
+            undoStack.clear();
+            redoStack.clear();
             currentUri = uri;
             docName = FileUtil.baseName(FileUtil.displayName(this, uri));
+            RecentFiles.add(this, uri, FileUtil.displayName(this, uri));
             dirty = false;
             updateTitle();
             updateStatus();
@@ -217,6 +259,7 @@ public class WordActivity extends AppCompatActivity {
         } else if (writeDocx(uri)) {
             currentUri = uri;
             docName = FileUtil.baseName(FileUtil.displayName(this, uri));
+            RecentFiles.add(this, uri, FileUtil.displayName(this, uri));
             updateTitle();
         }
     }
@@ -298,15 +341,154 @@ public class WordActivity extends AppCompatActivity {
                 .show();
     }
 
-    // ----------------------------------------------------------- formatting
+    // ----------------------------------------------------------- undo / redo
 
-    private boolean hasSelection() {
-        if (editor.getSelectionStart() == editor.getSelectionEnd()) {
-            Toast.makeText(this, "Select some text first", Toast.LENGTH_SHORT).show();
-            return false;
-        }
-        return true;
+    private void pushUndo(boolean force) {
+        long now = SystemClock.uptimeMillis();
+        if (!force && now - lastUndoPush < 800 && !undoStack.isEmpty()) return;
+        lastUndoPush = now;
+        undoStack.push(new Snapshot(new SpannableStringBuilder(editor.getText()),
+                editor.getSelectionStart(), editor.getSelectionEnd()));
+        while (undoStack.size() > 60) undoStack.removeLast();
+        redoStack.clear();
     }
+
+    private void restore(Snapshot s) {
+        loading = true;
+        editor.setText(s.text);
+        loading = false;
+        int len = editor.length();
+        editor.setSelection(Math.max(0, Math.min(s.selStart, len)), Math.max(0, Math.min(s.selEnd, len)));
+        dirty = true;
+        updateStatus();
+        updateRibbonState();
+    }
+
+    private void undo() {
+        if (undoStack.isEmpty()) {
+            Toast.makeText(this, "Nothing to undo", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        redoStack.push(new Snapshot(new SpannableStringBuilder(editor.getText()),
+                editor.getSelectionStart(), editor.getSelectionEnd()));
+        restore(undoStack.pop());
+        lastUndoPush = 0;
+    }
+
+    private void redo() {
+        if (redoStack.isEmpty()) {
+            Toast.makeText(this, "Nothing to redo", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        undoStack.push(new Snapshot(new SpannableStringBuilder(editor.getText()),
+                editor.getSelectionStart(), editor.getSelectionEnd()));
+        restore(redoStack.pop());
+        lastUndoPush = 0;
+    }
+
+    // ----------------------------------------------------------------- ribbon
+
+    private void buildRibbon() {
+        Ribbon ribbon = new Ribbon(this, (LinearLayout) findViewById(R.id.ribbonTabs),
+                (FrameLayout) findViewById(R.id.ribbonHost), 0xFF1A56B0);
+
+        Ribbon.Page home = ribbon.page("Home");
+        home.button("Undo", this::undo);
+        home.button("Redo", this::redo);
+        home.separator();
+        fontButton = home.button("Calibri", this::chooseFont);
+        sizeButton = home.button("11", this::chooseSize);
+        home.button("A−", () -> stepSize(-1));
+        home.button("A+", () -> stepSize(1));
+        home.separator();
+        home.styledButton("B", Typeface.BOLD, () -> toggleStyle(Typeface.BOLD));
+        home.styledButton("I", Typeface.ITALIC, () -> toggleStyle(Typeface.ITALIC));
+        home.button("U", this::toggleUnderline);
+        home.button("Colour", this::chooseColor);
+        home.button("Highlight", this::chooseHighlight);
+        home.separator();
+        home.button("Left", () -> setAlign(Layout.Alignment.ALIGN_NORMAL));
+        home.button("Centre", () -> setAlign(Layout.Alignment.ALIGN_CENTER));
+        home.button("Right", () -> setAlign(Layout.Alignment.ALIGN_OPPOSITE));
+        home.separator();
+        home.button("Bullets", this::toggleBullets);
+        home.button("Numbering", this::toggleNumbering);
+        home.separator();
+        home.button("Title", () -> applyHeading(20, true));
+        home.button("Heading", () -> applyHeading(16, true));
+        home.button("Normal", () -> applyHeading(DocBridge.DEFAULT_PT, false));
+        home.button("Clear format", this::clearFormatting);
+
+        Ribbon.Page insert = ribbon.page("Insert");
+        insert.button("Date", () -> insertText(DateFormat.getDateInstance(DateFormat.LONG).format(new Date())));
+        insert.button("Time", () -> insertText(DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date())));
+        insert.button("Symbol", this::chooseSymbol);
+        insert.button("Line", () -> insertText("\n──────────────────\n"));
+        insert.button("Tab", () -> insertText("\t"));
+        insert.button("Table (3x3)", () -> insertText("\n\t\t\n\t\t\n\t\t\n"));
+
+        Ribbon.Page edit = ribbon.page("Edit");
+        edit.button("Select all", () -> editor.selectAll());
+        edit.button("Cut", () -> editor.onTextContextMenuItem(android.R.id.cut));
+        edit.button("Copy", () -> editor.onTextContextMenuItem(android.R.id.copy));
+        edit.button("Paste", () -> editor.onTextContextMenuItem(android.R.id.paste));
+        edit.separator();
+        edit.button("Find & replace", this::showFind);
+        edit.button("UPPERCASE", () -> changeCase(0));
+        edit.button("lowercase", () -> changeCase(1));
+        edit.button("Capitalise", () -> changeCase(2));
+
+        Ribbon.Page view = ribbon.page("View");
+        view.button("Word count", this::showWordCount);
+        view.button("Full screen", this::toggleFullScreen);
+        view.button("Text size +", () -> baseTextSize(2));
+        view.button("Text size −", () -> baseTextSize(-2));
+    }
+
+    private float baseSp = 15f;
+
+    private void baseTextSize(float delta) {
+        baseSp = Math.max(10f, Math.min(32f, baseSp + delta));
+        editor.setTextSize(baseSp);
+    }
+
+    private void toggleFullScreen() {
+        fullScreen = !fullScreen;
+        View tabs = findViewById(R.id.ribbonTabs);
+        View bar = findViewById(R.id.toolbar);
+        int vis = fullScreen ? View.GONE : View.VISIBLE;
+        tabs.setVisibility(vis);
+        chrome.setVisibility(vis);
+        bar.setVisibility(vis);
+        statusText.setVisibility(vis);
+        if (fullScreen) Toast.makeText(this, "Press back to leave full screen", Toast.LENGTH_SHORT).show();
+    }
+
+    private void showWordCount() {
+        String t = editor.getText().toString().trim();
+        int words = t.isEmpty() ? 0 : t.split("\\s+").length;
+        int paras = editor.getText().toString().split("\n", -1).length;
+        new AlertDialog.Builder(this).setTitle("Word count")
+                .setMessage(words + " words\n" + editor.length() + " characters\n" + paras + " paragraphs")
+                .setPositiveButton("OK", null).show();
+    }
+
+    private void updateRibbonState() {
+        if (fontButton == null || sizeButton == null) return;
+        int pos = Math.max(0, Math.min(selStart(), editor.length()));
+        String font = "Calibri";
+        Editable ed = editor.getText();
+        int from = Math.max(0, pos - 1), to = Math.min(ed.length(), pos + 1);
+        if (to > from) {
+            for (DocFontSpan f : ed.getSpans(from, to, DocFontSpan.class)) {
+                if (ed.getSpanStart(f) <= pos && ed.getSpanEnd(f) >= pos) font = f.name;
+            }
+        }
+        fontButton.setText(font);
+        sizeButton.setText(String.valueOf(sizeAt(pos)));
+    }
+
+    // ----------------------------------------------------------- formatting
 
     private int selStart() {
         return Math.min(editor.getSelectionStart(), editor.getSelectionEnd());
@@ -314,6 +496,25 @@ public class WordActivity extends AppCompatActivity {
 
     private int selEnd() {
         return Math.max(editor.getSelectionStart(), editor.getSelectionEnd());
+    }
+
+    /**
+     * The range a character format applies to: the selection, or the word under the cursor.
+     * If neither exists the range is empty (a "typing" format at the cursor).
+     */
+    private int[] formatRange() {
+        int s = selStart(), e = selEnd();
+        if (s != e) return new int[]{s, e};
+        CharSequence t = editor.getText();
+        int a = s, b = s;
+        while (a > 0 && Character.isLetterOrDigit(t.charAt(a - 1))) a--;
+        while (b < t.length() && Character.isLetterOrDigit(t.charAt(b))) b++;
+        return new int[]{a, b};
+    }
+
+    private void applySpan(Object span, int s, int e) {
+        int flags = s == e ? Spanned.SPAN_INCLUSIVE_INCLUSIVE : DocBridge.FLAGS;
+        editor.getText().setSpan(span, s, e, flags);
     }
 
     private static Object copyOf(Object span) {
@@ -324,12 +525,15 @@ public class WordActivity extends AppCompatActivity {
             return new AbsoluteSizeSpan(a.getSize(), a.getDip());
         }
         if (span instanceof ForegroundColorSpan) return new ForegroundColorSpan(((ForegroundColorSpan) span).getForegroundColor());
+        if (span instanceof BackgroundColorSpan) return new BackgroundColorSpan(((BackgroundColorSpan) span).getBackgroundColor());
+        if (span instanceof DocFontSpan) return new DocFontSpan(((DocFontSpan) span).name);
         if (span instanceof AlignmentSpan.Standard) return new AlignmentSpan.Standard(((AlignmentSpan.Standard) span).getAlignment());
         return null;
     }
 
     /** Removes matching spans from [s,e), keeping the parts that stick out on either side. */
     private void clearSpans(Class<?> cls, int s, int e, SpanTest test) {
+        if (e <= s) return;
         Editable ed = editor.getText();
         for (Object sp : ed.getSpans(s, e, cls)) {
             if (test != null && !test.matches(sp)) continue;
@@ -347,6 +551,7 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private boolean covered(Class<?> cls, int s, int e, SpanTest test) {
+        if (e <= s) return false;
         Editable ed = editor.getText();
         boolean[] on = new boolean[e - s];
         for (Object sp : ed.getSpans(s, e, cls)) {
@@ -359,69 +564,119 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void toggleStyle(final int style) {
-        if (!hasSelection()) return;
-        int s = selStart(), e = selEnd();
+        pushUndo(true);
+        int[] r = formatRange();
         SpanTest t = sp -> (((StyleSpan) sp).getStyle() & style) != 0;
-        if (covered(StyleSpan.class, s, e, t)) {
-            clearSpans(StyleSpan.class, s, e, t);
+        if (covered(StyleSpan.class, r[0], r[1], t)) {
+            clearSpans(StyleSpan.class, r[0], r[1], t);
         } else {
-            editor.getText().setSpan(new StyleSpan(style), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            applySpan(new StyleSpan(style), r[0], r[1]);
         }
-        markChanged(s, e);
+        afterFormat(r);
     }
 
     private void toggleUnderline() {
-        if (!hasSelection()) return;
-        int s = selStart(), e = selEnd();
-        if (covered(UnderlineSpan.class, s, e, null)) {
-            clearSpans(UnderlineSpan.class, s, e, null);
+        pushUndo(true);
+        int[] r = formatRange();
+        if (covered(UnderlineSpan.class, r[0], r[1], null)) {
+            clearSpans(UnderlineSpan.class, r[0], r[1], null);
         } else {
-            editor.getText().setSpan(new UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            applySpan(new UnderlineSpan(), r[0], r[1]);
         }
-        markChanged(s, e);
+        afterFormat(r);
     }
 
     private int sizeAt(int pos) {
         Editable ed = editor.getText();
-        for (AbsoluteSizeSpan a : ed.getSpans(pos, pos + 1, AbsoluteSizeSpan.class)) {
-            if (ed.getSpanStart(a) <= pos && ed.getSpanEnd(a) > pos) {
+        for (AbsoluteSizeSpan a : ed.getSpans(Math.max(0, pos - 1), Math.min(ed.length(), pos + 1), AbsoluteSizeSpan.class)) {
+            int st = ed.getSpanStart(a), en = ed.getSpanEnd(a);
+            if ((st <= pos && en > pos) || (en == pos && st < pos)) {
                 return Math.round(a.getSize() / DocBridge.SCALE);
             }
         }
         return DocBridge.DEFAULT_PT;
     }
 
-    private void changeSize(int delta) {
-        if (!hasSelection()) return;
-        int s = selStart(), e = selEnd();
-        applySize(s, e, Math.max(6, Math.min(72, sizeAt(s) + delta)));
-        markChanged(s, e);
-    }
-
     private void applySize(int s, int e, int pt) {
         clearSpans(AbsoluteSizeSpan.class, s, e, null);
-        if (pt != DocBridge.DEFAULT_PT && e > s) {
-            editor.getText().setSpan(new AbsoluteSizeSpan(Math.round(pt * DocBridge.SCALE), true), s, e,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (pt != DocBridge.DEFAULT_PT || e == s) {
+            applySpan(new AbsoluteSizeSpan(Math.round(pt * DocBridge.SCALE), true), s, e);
         }
     }
 
-    private void pickColor() {
-        if (!hasSelection()) return;
-        final String[] names = {"Black", "Red", "Blue", "Green", "Orange", "Purple", "Gray"};
-        final int[] colors = {0x000000, 0xD32F2F, 0x1565C0, 0x2E7D32, 0xEF6C00, 0x6A1B9A, 0x757575};
-        new AlertDialog.Builder(this)
-                .setTitle("Text colour")
-                .setItems(names, (d, which) -> {
-                    int s = selStart(), e = selEnd();
-                    clearSpans(ForegroundColorSpan.class, s, e, null);
-                    if (colors[which] != 0) {
-                        editor.getText().setSpan(new ForegroundColorSpan(0xFF000000 | colors[which]), s, e,
-                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    private void setSize(int pt) {
+        pushUndo(true);
+        int[] r = formatRange();
+        applySize(r[0], r[1], pt);
+        afterFormat(r);
+    }
+
+    private void stepSize(int dir) {
+        int[] r = formatRange();
+        int cur = sizeAt(r[0] == r[1] ? r[0] : r[0] + 1);
+        int idx = 0;
+        for (int i = 0; i < FONT_SIZES.length; i++) {
+            if (FONT_SIZES[i] <= cur) idx = i;
+        }
+        if (dir > 0 && FONT_SIZES[idx] == cur) idx++;
+        else if (dir < 0 && FONT_SIZES[idx] == cur) idx--;
+        idx = Math.max(0, Math.min(FONT_SIZES.length - 1, idx));
+        setSize(FONT_SIZES[idx]);
+    }
+
+    private void chooseSize() {
+        final String[] names = new String[FONT_SIZES.length];
+        for (int i = 0; i < names.length; i++) names[i] = String.valueOf(FONT_SIZES[i]);
+        new AlertDialog.Builder(this).setTitle("Font size")
+                .setItems(names, (d, which) -> setSize(FONT_SIZES[which])).show();
+    }
+
+    private void chooseFont() {
+        new AlertDialog.Builder(this).setTitle("Font")
+                .setItems(DocFontSpan.CHOICES, (d, which) -> {
+                    pushUndo(true);
+                    int[] r = formatRange();
+                    clearSpans(DocFontSpan.class, r[0], r[1], null);
+                    applySpan(new DocFontSpan(DocFontSpan.CHOICES[which]), r[0], r[1]);
+                    afterFormat(r);
+                }).show();
+    }
+
+    private void chooseColor() {
+        new AlertDialog.Builder(this).setTitle("Text colour")
+                .setItems(COLOR_NAMES, (d, which) -> {
+                    pushUndo(true);
+                    int[] r = formatRange();
+                    clearSpans(ForegroundColorSpan.class, r[0], r[1], null);
+                    if (COLORS[which] != 0 || r[0] == r[1]) {
+                        applySpan(new ForegroundColorSpan(0xFF000000 | COLORS[which]), r[0], r[1]);
                     }
-                    markChanged(s, e);
-                })
-                .show();
+                    afterFormat(r);
+                }).show();
+    }
+
+    private void chooseHighlight() {
+        new AlertDialog.Builder(this).setTitle("Highlight")
+                .setItems(HL_NAMES, (d, which) -> {
+                    pushUndo(true);
+                    int[] r = formatRange();
+                    clearSpans(BackgroundColorSpan.class, r[0], r[1], null);
+                    if (HL_COLORS[which] != 0) {
+                        applySpan(new BackgroundColorSpan(0xFF000000 | HL_COLORS[which]), r[0], r[1]);
+                    }
+                    afterFormat(r);
+                }).show();
+    }
+
+    private void clearFormatting() {
+        pushUndo(true);
+        int[] r = formatRange();
+        if (r[0] == r[1]) return;
+        for (Class<?> c : new Class<?>[]{StyleSpan.class, UnderlineSpan.class, AbsoluteSizeSpan.class,
+                ForegroundColorSpan.class, BackgroundColorSpan.class, DocFontSpan.class}) {
+            clearSpans(c, r[0], r[1], null);
+        }
+        afterFormat(r);
     }
 
     /** Start of the paragraph holding offset p. */
@@ -441,6 +696,7 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void setAlign(Layout.Alignment a) {
+        pushUndo(true);
         int s = paraStart(selStart());
         int e = paraEnd(selEnd());
         Editable ed = editor.getText();
@@ -449,7 +705,7 @@ public class WordActivity extends AppCompatActivity {
         if (a != Layout.Alignment.ALIGN_NORMAL && eInc > s) {
             ed.setSpan(new AlignmentSpan.Standard(a), s, eInc, Spanned.SPAN_PARAGRAPH);
         }
-        markChanged(s, e);
+        afterFormat(new int[]{s, e});
     }
 
     private void applyHeading(int pt, boolean bold) {
@@ -459,14 +715,15 @@ public class WordActivity extends AppCompatActivity {
             Toast.makeText(this, "Type some text on the line first", Toast.LENGTH_SHORT).show();
             return;
         }
+        pushUndo(true);
         applySize(s, e, pt);
         SpanTest boldTest = sp -> (((StyleSpan) sp).getStyle() & Typeface.BOLD) != 0;
         clearSpans(StyleSpan.class, s, e, boldTest);
-        if (bold) editor.getText().setSpan(new StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        markChanged(s, e);
+        if (bold) applySpan(new StyleSpan(Typeface.BOLD), s, e);
+        afterFormat(new int[]{s, e});
     }
 
-    private void toggleBullets() {
+    private List<Integer> paragraphStarts() {
         Editable ed = editor.getText();
         int s = paraStart(selStart());
         int e = paraEnd(selEnd());
@@ -478,30 +735,120 @@ public class WordActivity extends AppCompatActivity {
             if (end >= e || end >= ed.length()) break;
             p = end + 1;
         }
-        boolean allBulleted = true;
+        return starts;
+    }
+
+    private static boolean startsWith(CharSequence t, int at, String prefix) {
+        return t.length() >= at + prefix.length() && t.subSequence(at, at + prefix.length()).toString().equals(prefix);
+    }
+
+    /** Length of a "1. " style prefix at the paragraph start, or 0. */
+    private static int numberPrefixLength(CharSequence t, int at) {
+        int i = at;
+        while (i < t.length() && Character.isDigit(t.charAt(i))) i++;
+        if (i == at) return 0;
+        if (i + 1 < t.length() && t.charAt(i) == '.' && t.charAt(i + 1) == ' ') return i + 2 - at;
+        return 0;
+    }
+
+    private void toggleBullets() {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        List<Integer> starts = paragraphStarts();
+        boolean all = true;
         for (int st : starts) {
-            if (!startsWithBullet(ed, st)) {
-                allBulleted = false;
+            if (!startsWith(ed, st, BULLET)) {
+                all = false;
                 break;
             }
         }
         for (int i = starts.size() - 1; i >= 0; i--) {
             int st = starts.get(i);
-            if (allBulleted) ed.delete(st, st + BULLET.length());
-            else if (!startsWithBullet(ed, st)) ed.insert(st, BULLET);
+            int num = numberPrefixLength(ed, st);
+            if (all) {
+                ed.delete(st, st + BULLET.length());
+            } else if (!startsWith(ed, st, BULLET)) {
+                if (num > 0) ed.delete(st, st + num);
+                ed.insert(st, BULLET);
+            }
         }
         dirty = true;
     }
 
-    private static boolean startsWithBullet(CharSequence t, int at) {
-        return t.length() >= at + BULLET.length() && t.subSequence(at, at + BULLET.length()).toString().equals(BULLET);
+    private void toggleNumbering() {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        List<Integer> starts = paragraphStarts();
+        boolean all = true;
+        for (int st : starts) {
+            if (numberPrefixLength(ed, st) == 0) {
+                all = false;
+                break;
+            }
+        }
+        for (int i = starts.size() - 1; i >= 0; i--) {
+            int st = starts.get(i);
+            int num = numberPrefixLength(ed, st);
+            if (all) {
+                ed.delete(st, st + num);
+            } else {
+                if (num > 0) ed.delete(st, st + num);
+                else if (startsWith(ed, st, BULLET)) ed.delete(st, st + BULLET.length());
+                ed.insert(st, (i + 1) + ". ");
+            }
+        }
+        dirty = true;
     }
 
-    private void markChanged(int s, int e) {
+    private void changeCase(int mode) {
+        int s = selStart(), e = selEnd();
+        if (s == e) {
+            Toast.makeText(this, "Select some text first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pushUndo(true);
+        Editable ed = editor.getText();
+        String src = ed.subSequence(s, e).toString();
+        String out;
+        if (mode == 0) out = src.toUpperCase();
+        else if (mode == 1) out = src.toLowerCase();
+        else {
+            StringBuilder sb = new StringBuilder();
+            boolean start = true;
+            for (int i = 0; i < src.length(); i++) {
+                char ch = src.charAt(i);
+                sb.append(start ? Character.toUpperCase(ch) : Character.toLowerCase(ch));
+                start = !Character.isLetter(ch) && ch != '\'';
+            }
+            out = sb.toString();
+        }
+        // Same length, so spans stay put: overwrite character by character.
+        for (int i = 0; i < out.length() && i < e - s; i++) {
+            if (ed.charAt(s + i) != out.charAt(i)) ed.replace(s + i, s + i + 1, String.valueOf(out.charAt(i)));
+        }
+        editor.setSelection(s, e);
+    }
+
+    private void chooseSymbol() {
+        final String[] symbols = {"•", "→", "✓", "★", "©", "®", "™", "₹",
+                "°", "±", "×", "÷", "≤", "≥", "≠", "∞", "π", "½"};
+        new AlertDialog.Builder(this).setTitle("Symbol")
+                .setItems(symbols, (d, which) -> insertText(symbols[which])).show();
+    }
+
+    private void insertText(String t) {
+        pushUndo(true);
+        int s = selStart(), e = selEnd();
+        editor.getText().replace(s, e, t);
         dirty = true;
-        // Re-select so the editor redraws with the new spans.
-        editor.setSelection(Math.min(s, editor.length()), Math.min(e, editor.length()));
+    }
+
+    private void afterFormat(int[] r) {
+        dirty = true;
+        int len = editor.length();
+        editor.setSelection(Math.min(r[0], len), Math.min(r[1], len));
         editor.invalidate();
+        updateRibbonState();
     }
 
     // ------------------------------------------------------- find / replace

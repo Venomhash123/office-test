@@ -127,7 +127,8 @@ public class FormulaEngine {
     }
 
     private void applyError(Cell cell, String code) {
-        if ("#NAME?".equals(code) && cell.importedCache != null) {
+        if (cell.importedCache != null && ("#NAME?".equals(code)
+                || ("#VALUE!".equals(code) || "#ERROR!".equals(code)) && cell.rawContent.indexOf('{') >= 0)) {
             String v = cell.importedCache;
             if (NUMERIC_TEXT.matcher(v.trim()).matches()) {
                 cell.computedNumber = Double.parseDouble(v.trim());
@@ -1193,6 +1194,16 @@ public class FormulaEngine {
 
         double evalMore(String name) {
             switch (name) {
+                case "WEEKDAY": {
+                    List<Double> a = parseArgList(false);
+                    if (skip > 0) return 0;
+                    if (a.isEmpty() || a.size() > 2) throw new FormulaError("#VALUE!");
+                    int dow = (int) Math.floorMod((long) Math.floor(a.get(0)) - 1, 7L); // 0 = Sunday
+                    int type = a.size() > 1 ? a.get(1).intValue() : 1;
+                    if (type == 2) return (dow + 6) % 7 + 1;
+                    if (type == 3) return (dow + 6) % 7;
+                    return dow + 1;
+                }
                 case "LEN": {
                     List<Object> a = anyArgs();
                     if (skip > 0) return 0;

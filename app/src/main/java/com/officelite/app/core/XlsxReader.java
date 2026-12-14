@@ -32,11 +32,13 @@ public class XlsxReader {
     private static final long MAX_ENTRY_BYTES = 80L * 1024 * 1024;
 
     private static final class Xf {
-        int numFmtId, fontId, fillId;
+        int numFmtId, fontId, fillId, borderId, hAlign;
     }
 
     private Map<Integer, String> numFmts = new HashMap<>();
-    private List<boolean[]> fonts = new ArrayList<>(); // {bold, italic}
+    private List<boolean[]> fonts = new ArrayList<>(); // {bold, italic, underline}
+    private List<int[]> fontExtra = new ArrayList<>(); // {size, colour}
+    private List<Boolean> borders = new ArrayList<>();
     private List<Integer> fills = new ArrayList<>();
     private List<Xf> xfs = new ArrayList<>();
 
@@ -152,6 +154,8 @@ public class XlsxReader {
     private void parseStyles(byte[] xml) throws IOException {
         numFmts.clear();
         fonts.clear();
+        fontExtra.clear();
+        borders.clear();
         fills.clear();
         xfs.clear();
         if (xml == null) return;
@@ -169,7 +173,27 @@ public class XlsxReader {
         Element fontsEl = firstElement(d, "fonts");
         if (fontsEl != null) {
             for (Element f : childElements(fontsEl, "font")) {
-                fonts.add(new boolean[]{flag(f, "b"), flag(f, "i")});
+                fonts.add(new boolean[]{flag(f, "b"), flag(f, "i"), flag(f, "u")});
+                int size = 0, colour = 0;
+                Element sz = firstChild(f, "sz");
+                if (sz != null) {
+                    try {
+                        size = (int) Math.round(Double.parseDouble(sz.getAttribute("val")));
+                    } catch (NumberFormatException ignored) {
+                        size = 0;
+                    }
+                    if (size == 11) size = 0;
+                }
+                Element col = firstChild(f, "color");
+                if (col != null && col.hasAttribute("rgb")) {
+                    try {
+                        int rgb = (int) Long.parseLong(col.getAttribute("rgb"), 16) & 0xFFFFFF;
+                        if (rgb != 0) colour = rgb | 0xFF000000;
+                    } catch (NumberFormatException ignored) {
+                        colour = 0;
+                    }
+                }
+                fontExtra.add(new int[]{size, colour});
             }
         }
         Element fillsEl = firstElement(d, "fills");
@@ -190,6 +214,17 @@ public class XlsxReader {
                 fills.add(color);
             }
         }
+        Element bordersEl = firstElement(d, "borders");
+        if (bordersEl != null) {
+            for (Element b : childElements(bordersEl, "border")) {
+                boolean any = false;
+                for (String side : new String[]{"left", "right", "top", "bottom"}) {
+                    Element se = firstChild(b, side);
+                    if (se != null && !se.getAttribute("style").isEmpty()) any = true;
+                }
+                borders.add(any);
+            }
+        }
         Element xfsEl = firstElement(d, "cellXfs");
         if (xfsEl != null) {
             for (Element x : childElements(xfsEl, "xf")) {
@@ -197,6 +232,13 @@ public class XlsxReader {
                 xf.numFmtId = intAttr(x, "numFmtId");
                 xf.fontId = intAttr(x, "fontId");
                 xf.fillId = intAttr(x, "fillId");
+                xf.borderId = intAttr(x, "borderId");
+                Element al = firstChild(x, "alignment");
+                if (al != null) {
+                    String h = al.getAttribute("horizontal");
+                    xf.hAlign = h.equals("left") ? 1 : h.equals("center") || h.equals("centerContinuous") ? 2
+                            : h.equals("right") ? 3 : 0;
+                }
                 xfs.add(xf);
             }
         }
@@ -272,7 +314,14 @@ public class XlsxReader {
         if (xf.fontId >= 0 && xf.fontId < fonts.size()) {
             cell.bold = fonts.get(xf.fontId)[0];
             cell.italic = fonts.get(xf.fontId)[1];
+            cell.underline = fonts.get(xf.fontId)[2];
+            if (xf.fontId < fontExtra.size()) {
+                cell.fontSize = fontExtra.get(xf.fontId)[0];
+                cell.textColor = fontExtra.get(xf.fontId)[1];
+            }
         }
+        cell.hAlign = xf.hAlign;
+        if (xf.borderId > 0 && xf.borderId < borders.size()) cell.border = borders.get(xf.borderId);
         if (xf.fillId >= 0 && xf.fillId < fills.size()) cell.bgColor = fills.get(xf.fillId);
     }
 
@@ -326,6 +375,8 @@ public class XlsxReader {
                 }
                 if (text != null && !text.isEmpty()) {
                     cell.rawContent = "=" + text;
+                    // A formula stored in a Text-formatted cell is still a formula in the file.
+                    if (cell.format == CellFormat.TEXT) cell.format = CellFormat.GENERAL;
                     if (v != null) {
                         cell.importedCache = "b".equals(type) ? (v.trim().equals("1") ? "TRUE" : "FALSE") : v;
                     }
@@ -373,6 +424,32 @@ public class XlsxReader {
         int cols = Math.max(Workbook.DEFAULT_COLS, maxCol + 11);
         Sheet sheet = new Sheet(name == null || name.isEmpty() ? "Sheet" : name, rows, cols);
         for (Object[] o : loaded) sheet.set((Integer) o[0], (Integer) o[1], (Cell) o[2]);
+
+        NodeList colNodes = doc.getElementsByTagName("col");
+        for (int i = 0; i < colNodes.getLength(); i++) {
+            Element ce = (Element) colNodes.item(i);
+            try {
+                int min = Integer.parseInt(ce.getAttribute("min")) - 1;
+                int max = Math.min(Integer.parseInt(ce.getAttribute("max")) - 1, min + 200);
+                double chars = Double.parseDouble(ce.getAttribute("width"));
+                float dp = (float) Math.max(20, Math.min(600, chars * 10 + 12));
+                for (int c = Math.max(0, min); c <= max && c < cols; c++) sheet.colWidths.put(c, dp);
+            } catch (NumberFormatException ignored) {
+                // skip malformed column definition
+            }
+        }
+        NodeList rowNodes = doc.getElementsByTagName("row");
+        for (int i = 0; i < rowNodes.getLength(); i++) {
+            Element re = (Element) rowNodes.item(i);
+            if (!"1".equals(re.getAttribute("customHeight")) || re.getAttribute("ht").isEmpty()) continue;
+            try {
+                int r = Integer.parseInt(re.getAttribute("r")) - 1;
+                float dp = (float) Math.max(12, Math.min(400, Double.parseDouble(re.getAttribute("ht")) * 2.5));
+                if (r >= 0 && r < rows) sheet.rowHeights.put(r, dp);
+            } catch (NumberFormatException ignored) {
+                // skip malformed row definition
+            }
+        }
         return sheet;
     }
 

@@ -13,6 +13,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RadioGroup;
 import android.widget.TextView;
@@ -36,6 +37,8 @@ import com.officelite.app.core.Workbook;
 import com.officelite.app.core.XlsxReader;
 import com.officelite.app.core.XlsxWriter;
 import com.officelite.app.util.FileUtil;
+import com.officelite.app.util.RecentFiles;
+import com.officelite.app.util.Ribbon;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -68,6 +71,8 @@ public class SheetActivity extends AppCompatActivity {
             "Orange", "Light gray"};
     private static final int[] COLORS = {0, 0xFFFFF59D, 0xFFC8E6C9, 0xFFBBDEFB, 0xFFFFCDD2, 0xFFFFE0B2, 0xFFE0E0E0};
 
+    public static final String EXTRA_TEMPLATE = "template";
+
     private Workbook workbook = new Workbook();
     private SpreadsheetView grid;
     private TextView cellRefLabel;
@@ -85,8 +90,8 @@ public class SheetActivity extends AppCompatActivity {
     private boolean dirty;
     private Pending pending = Pending.SAVE;
 
-    private final ActivityResultLauncher<String> openLauncher =
-            registerForActivityResult(new ActivityResultContracts.GetContent(), this::onOpenPicked);
+    private final ActivityResultLauncher<String[]> openLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onOpenPicked);
 
     private final ActivityResultLauncher<String> createLauncher =
             registerForActivityResult(new ActivityResultContracts.CreateDocument(FileUtil.XLSX_MIME), this::onCreatePicked);
@@ -105,22 +110,28 @@ public class SheetActivity extends AppCompatActivity {
         formulaBar = findViewById(R.id.formulaBar);
         tabs = findViewById(R.id.tabsContainer);
 
-        grid.setListener(this::onSelectionChanged);
+        grid.setListener(new SpreadsheetView.Listener() {
+            @Override
+            public void onSelectionChanged() {
+                SheetActivity.this.onSelectionChanged();
+            }
+
+            @Override
+            public void onLayoutChanged() {
+                markDirty();
+            }
+
+            @Override
+            public void onZoomChanged() {
+                updateZoomLabel();
+            }
+        });
         grid.setData(workbook, workbook.sheets.get(0));
         rebuildTabs();
         updateTitle();
 
         bind(R.id.btnCommit, v -> commitFormulaBar());
-        bind(R.id.btnUndo, v -> undo());
-        bind(R.id.btnRedo, v -> redo());
-        bind(R.id.btnBold, v -> toggleBold());
-        bind(R.id.btnItalic, v -> toggleItalic());
-        bind(R.id.btnFill, v -> chooseFill());
-        bind(R.id.btnFormat, v -> chooseFormat());
-        bind(R.id.btnCut, v -> copyOrCut(true));
-        bind(R.id.btnCopy, v -> copyOrCut(false));
-        bind(R.id.btnPaste, v -> pasteNormal());
-        bind(R.id.btnPasteSpecial, v -> showPasteSpecial());
+        buildRibbon();
 
         formulaBar.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_DONE) {
@@ -132,6 +143,12 @@ public class SheetActivity extends AppCompatActivity {
 
         if (getIntent() != null && getIntent().getData() != null) {
             loadUri(getIntent().getData());
+        } else if (getIntent() != null && getIntent().getIntExtra(EXTRA_TEMPLATE, 0) > 0) {
+            workbook = com.officelite.app.core.Templates.sheet(getIntent().getIntExtra(EXTRA_TEMPLATE, 0));
+            grid.setData(workbook, workbook.sheets.get(0));
+            rebuildTabs();
+            currentName = workbook.sheets.get(0).name;
+            updateTitle();
         }
     }
 
@@ -166,6 +183,7 @@ public class SheetActivity extends AppCompatActivity {
             ref += ":" + Sheet.cellRef(grid.selMaxRow(), grid.selMaxCol());
         }
         cellRefLabel.setText(ref);
+        updateSizeLabel();
         formulaBar.setText(grid.activeCellRawContent());
         updateStatus();
     }
@@ -285,6 +303,156 @@ public class SheetActivity extends AppCompatActivity {
                     final CellFormat f = FORMATS[which];
                     withSelection(c -> c.format = f);
                 }).show();
+    }
+
+    // ---------------- ribbon ----------------
+
+    private static final int[] FONT_SIZES = {8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72};
+    private static final String[] TEXT_COLOR_NAMES = {"Automatic (black)", "Red", "Blue", "Green", "Orange",
+            "Purple", "Gray", "White"};
+    private static final int[] TEXT_COLORS = {0, 0xFFD32F2F, 0xFF1565C0, 0xFF2E7D32, 0xFFEF6C00, 0xFF6A1B9A,
+            0xFF757575, 0xFFFFFFFF};
+
+    private Button sizeButton, zoomButton;
+
+    private void buildRibbon() {
+        Ribbon ribbon = new Ribbon(this, (LinearLayout) findViewById(R.id.ribbonTabs),
+                (FrameLayout) findViewById(R.id.ribbonHost), 0xFF1E6B3C);
+
+        Ribbon.Page home = ribbon.page("Home");
+        home.button("Undo", this::undo);
+        home.button("Redo", this::redo);
+        home.separator();
+        home.button("Cut", () -> copyOrCut(true));
+        home.button("Copy", () -> copyOrCut(false));
+        home.button("Paste", this::pasteNormal);
+        home.button("Paste special", this::showPasteSpecial);
+        home.separator();
+        home.styledButton("B", Typeface.BOLD, this::toggleBold);
+        home.styledButton("I", Typeface.ITALIC, this::toggleItalic);
+        home.button("U", this::toggleUnderline);
+        home.separator();
+        home.button("A\u2212", () -> stepFontSize(-1));
+        sizeButton = home.button("11", this::chooseFontSize);
+        home.button("A+", () -> stepFontSize(1));
+        home.separator();
+        home.button("Text colour", this::chooseTextColor);
+        home.button("Fill", this::chooseFill);
+        home.button("Border", this::toggleBorder);
+        home.separator();
+        home.button("Left", () -> setAlign(1));
+        home.button("Centre", () -> setAlign(2));
+        home.button("Right", () -> setAlign(3));
+
+        Ribbon.Page format = ribbon.page("Format");
+        for (int i = 0; i < FORMATS.length; i++) {
+            final CellFormat f = FORMATS[i];
+            format.button(FORMAT_NAMES[i], () -> withSelection(c -> c.format = f));
+        }
+        format.separator();
+        format.button("Clear formatting", () -> withSelection(c -> {
+            c.format = CellFormat.GENERAL;
+            c.bold = false;
+            c.italic = false;
+            c.underline = false;
+            c.bgColor = 0;
+            c.textColor = 0;
+            c.fontSize = 0;
+            c.hAlign = 0;
+            c.border = false;
+        }));
+
+        Ribbon.Page data = ribbon.page("Data");
+        data.button("Sort A\u2192Z", () -> sort(true));
+        data.button("Sort Z\u2192A", () -> sort(false));
+        data.separator();
+        data.button("Fill down", () -> fill(true));
+        data.button("Fill right", () -> fill(false));
+        data.separator();
+        data.button("Insert row", () -> structure(true, true));
+        data.button("Insert column", () -> structure(false, true));
+        data.button("Delete row", () -> structure(true, false));
+        data.button("Delete column", () -> structure(false, false));
+        data.separator();
+        data.button("Clear", this::clearSelection);
+        data.button("Functions", this::showFunctions);
+
+        Ribbon.Page view = ribbon.page("View");
+        view.button("Zoom \u2212", () -> grid.zoomBy(1f / 1.2f));
+        zoomButton = view.button("100%", () -> grid.setZoom(1f));
+        view.button("Zoom +", () -> grid.zoomBy(1.2f));
+        view.separator();
+        view.button("Auto-fit column", () -> grid.autoFitSelection());
+        view.button("Auto-fit all", () -> grid.autoFitAll());
+        view.button("Column width", this::chooseColumnWidth);
+        view.button("Row height", this::chooseRowHeight);
+        view.separator();
+        view.button("Select all", () -> grid.selectAll());
+    }
+
+    private void updateZoomLabel() {
+        if (zoomButton != null) zoomButton.setText(Math.round(grid.getZoom() * 100) + "%");
+    }
+
+    private void updateSizeLabel() {
+        if (sizeButton == null) return;
+        int fs = grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).fontSize;
+        sizeButton.setText(String.valueOf(fs == 0 ? 11 : fs));
+    }
+
+    private void applyFontSize(final int pt) {
+        withSelection(c -> c.fontSize = pt == 11 ? 0 : pt);
+        grid.fitRowsToFont(pt);
+        updateSizeLabel();
+    }
+
+    private void stepFontSize(int dir) {
+        int fs = grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).fontSize;
+        int cur = fs == 0 ? 11 : fs;
+        int idx = 0;
+        for (int i = 0; i < FONT_SIZES.length; i++) {
+            if (FONT_SIZES[i] <= cur) idx = i;
+        }
+        if (dir > 0 && FONT_SIZES[idx] == cur) idx++;
+        else if (dir < 0 && FONT_SIZES[idx] == cur) idx--;
+        idx = Math.max(0, Math.min(FONT_SIZES.length - 1, idx));
+        applyFontSize(FONT_SIZES[idx]);
+    }
+
+    private void chooseFontSize() {
+        final String[] names = new String[FONT_SIZES.length];
+        for (int i = 0; i < names.length; i++) names[i] = String.valueOf(FONT_SIZES[i]);
+        new AlertDialog.Builder(this).setTitle("Font size")
+                .setItems(names, (d, which) -> applyFontSize(FONT_SIZES[which])).show();
+    }
+
+    private void chooseTextColor() {
+        new AlertDialog.Builder(this).setTitle("Text colour")
+                .setItems(TEXT_COLOR_NAMES, (d, which) -> {
+                    final int color = TEXT_COLORS[which];
+                    withSelection(c -> c.textColor = color);
+                }).show();
+    }
+
+    private void toggleUnderline() {
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).underline;
+        withSelection(c -> c.underline = v);
+    }
+
+    private void toggleBorder() {
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).border;
+        withSelection(c -> c.border = v);
+    }
+
+    private void setAlign(final int a) {
+        withSelection(c -> c.hAlign = a);
+    }
+
+    private void chooseRowHeight() {
+        final String[] names = {"Compact", "Normal", "Tall", "Extra tall"};
+        final int[] heights = {28, 38, 56, 80};
+        new AlertDialog.Builder(this).setTitle("Row height")
+                .setItems(names, (d, which) -> grid.setRowHeightDp(heights[which])).show();
     }
 
     // ---------------- clipboard ----------------
@@ -507,6 +675,7 @@ public class SheetActivity extends AppCompatActivity {
     private void duplicateSheet(Sheet s) {
         Sheet copy = new Sheet(s.name, s.rowCount, s.colCount);
         copy.restore(s.snapshot());
+        copy.copySizesFrom(s);
         String base = s.name + " (2)";
         String n = base;
         int i = 3;
@@ -565,6 +734,7 @@ public class SheetActivity extends AppCompatActivity {
             currentUri = null;
             uriWritable = false;
             currentName = FileUtil.baseName(FileUtil.displayName(this, uri));
+            RecentFiles.add(this, uri, FileUtil.displayName(this, uri));
             dirty = false;
             updateTitle();
         } catch (Exception e) {
@@ -588,6 +758,7 @@ public class SheetActivity extends AppCompatActivity {
             currentUri = uri;
             uriWritable = true;
             currentName = FileUtil.baseName(FileUtil.displayName(this, uri));
+            RecentFiles.add(this, uri, FileUtil.displayName(this, uri));
             dirty = false;
             updateTitle();
         }
@@ -645,7 +816,7 @@ public class SheetActivity extends AppCompatActivity {
                 updateTitle();
             });
         } else if (id == R.id.action_open) {
-            confirmDiscard(() -> openLauncher.launch("*/*"));
+            confirmDiscard(() -> openLauncher.launch(new String[]{"*/*"}));
         } else if (id == R.id.action_save) {
             save();
         } else if (id == R.id.action_save_as) {

@@ -9,6 +9,8 @@ import android.text.TextWatcher;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -25,12 +27,16 @@ import com.officelite.app.core.Deck;
 import com.officelite.app.core.PptxReader;
 import com.officelite.app.core.PptxWriter;
 import com.officelite.app.util.FileUtil;
+import com.officelite.app.util.RecentFiles;
+import com.officelite.app.util.Ribbon;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
 public class SlidesActivity extends AppCompatActivity {
+    public static final String EXTRA_TEMPLATE = "template";
+
 
     private Deck deck = new Deck();
     private int index;
@@ -47,8 +53,8 @@ public class SlidesActivity extends AppCompatActivity {
 
     private Pending pending = Pending.SAVE;
 
-    private final ActivityResultLauncher<String> openLauncher =
-            registerForActivityResult(new ActivityResultContracts.GetContent(), this::onOpenPicked);
+    private final ActivityResultLauncher<String[]> openLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onOpenPicked);
     private final ActivityResultLauncher<String> createPptxLauncher =
             registerForActivityResult(new ActivityResultContracts.CreateDocument(FileUtil.PPTX_MIME), this::onCreatePicked);
     private final ActivityResultLauncher<String> createPdfLauncher =
@@ -86,13 +92,7 @@ public class SlidesActivity extends AppCompatActivity {
 
         findViewById(R.id.btnPrev).setOnClickListener(v -> goTo(index - 1));
         findViewById(R.id.btnNext).setOnClickListener(v -> goTo(index + 1));
-        findViewById(R.id.btnAdd).setOnClickListener(v -> addSlide());
-        findViewById(R.id.btnDup).setOnClickListener(v -> duplicateSlide());
-        findViewById(R.id.btnDelete).setOnClickListener(v -> deleteSlide());
-        findViewById(R.id.btnMoveEarlier).setOnClickListener(v -> moveSlide(-1));
-        findViewById(R.id.btnMoveLater).setOnClickListener(v -> moveSlide(1));
-        findViewById(R.id.btnTheme).setOnClickListener(v -> pickTheme());
-        findViewById(R.id.btnPresent).setOnClickListener(v -> present());
+        buildRibbon();
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -103,6 +103,9 @@ public class SlidesActivity extends AppCompatActivity {
 
         if (getIntent() != null && getIntent().getData() != null) {
             loadUri(getIntent().getData());
+        } else if (getIntent() != null && getIntent().getIntExtra(EXTRA_TEMPLATE, 0) > 0) {
+            deck = com.officelite.app.core.Templates.deck(getIntent().getIntExtra(EXTRA_TEMPLATE, 0));
+            index = 0;
         }
         bind();
         updateTitle();
@@ -196,6 +199,66 @@ public class SlidesActivity extends AppCompatActivity {
                 .show();
     }
 
+    private static final String[] COLOR_NAMES = {"White", "Black", "Dark blue", "Red", "Green", "Orange", "Yellow",
+            "Gray", "Light gray"};
+    private static final int[] COLORS = {0xFFFFFF, 0x000000, 0x1F3A5F, 0xC62828, 0x2E7D32, 0xEF6C00, 0xFFD600,
+            0x757575, 0xEEEEEE};
+
+    private void buildRibbon() {
+        Ribbon ribbon = new Ribbon(this, (LinearLayout) findViewById(R.id.ribbonTabs),
+                (FrameLayout) findViewById(R.id.ribbonHost), 0xFFC2410C);
+
+        Ribbon.Page home = ribbon.page("Home");
+        home.button("New slide", this::addSlide);
+        home.button("Duplicate", this::duplicateSlide);
+        home.button("Delete", this::deleteSlide);
+        home.separator();
+        home.button("Move earlier", () -> moveSlide(-1));
+        home.button("Move later", () -> moveSlide(1));
+        home.separator();
+        home.button("Previous", () -> goTo(index - 1));
+        home.button("Next", () -> goTo(index + 1));
+
+        Ribbon.Page design = ribbon.page("Design");
+        design.button("Theme", this::pickTheme);
+        design.button("Background", () -> pickColor("Background colour", 0));
+        design.button("Title colour", () -> pickColor("Title colour", 1));
+        design.button("Text colour", () -> pickColor("Text colour", 2));
+        design.separator();
+        design.button("Apply to all slides", this::applyColorsToAll);
+
+        Ribbon.Page show = ribbon.page("Slide show");
+        show.button("From this slide", this::present);
+        show.button("From start", () -> {
+            index = 0;
+            bind();
+            present();
+        });
+    }
+
+    /** which: 0 background, 1 title colour, 2 body colour. */
+    private void pickColor(String title, final int which) {
+        new AlertDialog.Builder(this).setTitle(title).setItems(COLOR_NAMES, (d, w) -> {
+            Deck.Slide s = current();
+            if (which == 0) s.bgColor = COLORS[w];
+            else if (which == 1) s.titleColor = COLORS[w];
+            else s.bodyColor = COLORS[w];
+            dirty = true;
+            slideView.invalidate();
+        }).show();
+    }
+
+    private void applyColorsToAll() {
+        Deck.Slide cur = current();
+        for (Deck.Slide s : deck.slides) {
+            s.bgColor = cur.bgColor;
+            s.titleColor = cur.titleColor;
+            s.bodyColor = cur.bodyColor;
+        }
+        dirty = true;
+        Toast.makeText(this, "Applied to all slides", Toast.LENGTH_SHORT).show();
+    }
+
     private void present() {
         DeckHolder.deck = deck;
         DeckHolder.index = index;
@@ -226,7 +289,7 @@ public class SlidesActivity extends AppCompatActivity {
                 updateTitle();
             });
         } else if (id == R.id.action_open) {
-            confirmDiscard(() -> openLauncher.launch("*/*"));
+            confirmDiscard(() -> openLauncher.launch(new String[]{"*/*"}));
         } else if (id == R.id.action_save) {
             save();
         } else if (id == R.id.action_save_as) {
@@ -258,6 +321,7 @@ public class SlidesActivity extends AppCompatActivity {
             index = 0;
             currentUri = uri;
             deckName = FileUtil.baseName(FileUtil.displayName(this, uri));
+            RecentFiles.add(this, uri, FileUtil.displayName(this, uri));
             dirty = false;
             updateTitle();
         } catch (Exception ex) {
@@ -279,6 +343,7 @@ public class SlidesActivity extends AppCompatActivity {
         } else if (writePptx(uri)) {
             currentUri = uri;
             deckName = FileUtil.baseName(FileUtil.displayName(this, uri));
+            RecentFiles.add(this, uri, FileUtil.displayName(this, uri));
             updateTitle();
         }
     }

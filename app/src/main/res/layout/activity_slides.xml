@@ -15,6 +15,19 @@
         android:theme="@style/ThemeOverlay.AppCompat.Dark.ActionBar"
         app:popupTheme="@style/ThemeOverlay.AppCompat.Light" />
 
+    <LinearLayout
+        android:id="@+id/ribbonTabs"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:background="#E8EAED" />
+
+    <FrameLayout
+        android:id="@+id/ribbonHost"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#F8F9FA" />
+
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -62,26 +75,6 @@
                     android:minWidth="0dp"
                     android:text="Next" />
             </LinearLayout>
-
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:scrollbars="none">
-
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <Button android:id="@+id/btnAdd" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="0dp" android:text="Add" />
-                    <Button android:id="@+id/btnDup" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="0dp" android:text="Duplicate" />
-                    <Button android:id="@+id/btnDelete" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="0dp" android:text="Delete" />
-                    <Button android:id="@+id/btnMoveEarlier" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="0dp" android:text="Move earlier" />
-                    <Button android:id="@+id/btnMoveLater" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="0dp" android:text="Move later" />
-                    <Button android:id="@+id/btnTheme" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="0dp" android:text="Theme" />
-                    <Button android:id="@+id/btnPresent" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="0dp" android:text="Present" />
-                </LinearLayout>
-            </HorizontalScrollView>
 
             <EditText
                 android:id="@+id/editTitle"

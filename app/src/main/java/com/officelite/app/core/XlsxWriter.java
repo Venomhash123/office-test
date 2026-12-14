@@ -41,11 +41,11 @@ public class XlsxWriter {
         xfs.clear();
         fontKeys.clear();
         fills.clear();
-        fontKeys.add("0,0");
+        fontKeys.add("0|0|0|11|0");
         fills.add(0);
         fills.add(-1); // gray125 placeholder required by the spec
         xfKeys.add("0|0|0|0");
-        xfs.add(new int[]{0, 0, 0});
+        xfs.add(new int[]{0, 0, 0, 0, 0});
 
         List<String> names = uniqueNames(wb);
         List<String> sheetXml = new ArrayList<>();
@@ -91,7 +91,18 @@ public class XlsxWriter {
 
     private String sheetXml(Sheet sheet, boolean valuesOnly) {
         StringBuilder sb = new StringBuilder(HEAD);
-        sb.append("<worksheet xmlns=\"").append(NS).append("\"><sheetData>");
+        sb.append("<worksheet xmlns=\"").append(NS).append("\">");
+        if (!sheet.colWidths.isEmpty()) {
+            sb.append("<cols>");
+            for (Map.Entry<Integer, Float> e : new TreeMap<>(sheet.colWidths).entrySet()) {
+                double chars = Math.max(1.0, (e.getValue() - 12.0) / 10.0);
+                sb.append("<col min=\"").append(e.getKey() + 1).append("\" max=\"").append(e.getKey() + 1)
+                        .append("\" width=\"").append(String.format(java.util.Locale.US, "%.2f", chars))
+                        .append("\" customWidth=\"1\"/>");
+            }
+            sb.append("</cols>");
+        }
+        sb.append("<sheetData>");
         TreeMap<Long, Cell> sorted = new TreeMap<>(sheet.rawMap());
         int currentRow = -1;
         for (Map.Entry<Long, Cell> e : sorted.entrySet()) {
@@ -100,7 +111,13 @@ public class XlsxWriter {
             int r = Sheet.rowOf(e.getKey()), c = Sheet.colOf(e.getKey());
             if (r != currentRow) {
                 if (currentRow >= 0) sb.append("</row>");
-                sb.append("<row r=\"").append(r + 1).append("\">");
+                sb.append("<row r=\"").append(r + 1).append("\"");
+                Float rh = sheet.rowHeights.get(r);
+                if (rh != null) {
+                    sb.append(" ht=\"").append(String.format(java.util.Locale.US, "%.1f", rh / 2.5))
+                            .append("\" customHeight=\"1\"");
+                }
+                sb.append(">");
                 currentRow = r;
             }
             appendCell(sb, cell, Sheet.cellRef(r, c), valuesOnly);
@@ -164,11 +181,14 @@ public class XlsxWriter {
 
     private int styleIndex(Cell cell) {
         if (!cell.hasStyle()) return 0;
-        String key = cell.format.ordinal() + "|" + (cell.bold ? 1 : 0) + "|" + (cell.italic ? 1 : 0) + "|" + cell.bgColor;
+        String key = cell.format.ordinal() + "|" + (cell.bold ? 1 : 0) + "|" + (cell.italic ? 1 : 0) + "|" + cell.bgColor
+                + "|" + (cell.underline ? 1 : 0) + "|" + cell.textColor + "|" + cell.fontSize + "|" + cell.hAlign
+                + "|" + (cell.border ? 1 : 0);
         int idx = xfKeys.indexOf(key);
         if (idx >= 0) return idx;
 
-        String fk = (cell.bold ? "1" : "0") + "," + (cell.italic ? "1" : "0");
+        String fk = (cell.bold ? "1" : "0") + "|" + (cell.italic ? "1" : "0") + "|" + (cell.underline ? "1" : "0")
+                + "|" + (cell.fontSize == 0 ? 11 : cell.fontSize) + "|" + cell.textColor;
         int fontId = fontKeys.indexOf(fk);
         if (fontId < 0) {
             fontKeys.add(fk);
@@ -183,7 +203,7 @@ public class XlsxWriter {
             }
         }
         xfKeys.add(key);
-        xfs.add(new int[]{numFmtId(cell.format), fontId, fillId});
+        xfs.add(new int[]{numFmtId(cell.format), fontId, fillId, cell.hAlign, cell.border ? 1 : 0});
         return xfKeys.size() - 1;
     }
 
@@ -207,10 +227,15 @@ public class XlsxWriter {
                 .append("<numFmt numFmtId=\"165\" formatCode=\"yyyy\\-mm\\-dd\"/></numFmts>");
         sb.append("<fonts count=\"").append(fontKeys.size()).append("\">");
         for (String fk : fontKeys) {
+            String[] p = fk.split("\\|");
             sb.append("<font>");
-            if (fk.startsWith("1")) sb.append("<b/>");
-            if (fk.endsWith("1")) sb.append("<i/>");
-            sb.append("<sz val=\"11\"/><name val=\"Calibri\"/></font>");
+            if (p[0].equals("1")) sb.append("<b/>");
+            if (p[1].equals("1")) sb.append("<i/>");
+            if (p[2].equals("1")) sb.append("<u/>");
+            sb.append("<sz val=\"").append(p[3]).append("\"/>");
+            int tc = Integer.parseInt(p[4]);
+            if (tc != 0) sb.append("<color rgb=\"").append(String.format("%08X", tc | 0xFF000000)).append("\"/>");
+            sb.append("<name val=\"Calibri\"/></font>");
         }
         sb.append("</fonts><fills count=\"").append(fills.size()).append("\">");
         for (int i = 0; i < fills.size(); i++) {
@@ -221,13 +246,21 @@ public class XlsxWriter {
                     .append(String.format("%08X", col | 0xFF000000))
                     .append("\"/><bgColor indexed=\"64\"/></patternFill></fill>");
         }
-        sb.append("</fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>");
+        sb.append("</fills><borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border>")
+                .append("<border><left style=\"thin\"><color auto=\"1\"/></left><right style=\"thin\"><color auto=\"1\"/></right>")
+                .append("<top style=\"thin\"><color auto=\"1\"/></top><bottom style=\"thin\"><color auto=\"1\"/></bottom><diagonal/></border></borders>");
         sb.append("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
         sb.append("<cellXfs count=\"").append(xfs.size()).append("\">");
         for (int[] x : xfs) {
             sb.append("<xf numFmtId=\"").append(x[0]).append("\" fontId=\"").append(x[1])
-                    .append("\" fillId=\"").append(x[2]).append("\" borderId=\"0\" xfId=\"0\"")
-                    .append(" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\"/>");
+                    .append("\" fillId=\"").append(x[2]).append("\" borderId=\"").append(x[4]).append("\" xfId=\"0\"")
+                    .append(" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"");
+            if (x[3] != 0) {
+                String h = x[3] == 1 ? "left" : x[3] == 2 ? "center" : "right";
+                sb.append(" applyAlignment=\"1\"><alignment horizontal=\"").append(h).append("\"/></xf>");
+            } else {
+                sb.append("/>");
+            }
         }
         sb.append("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>");
         sb.append("</styleSheet>");

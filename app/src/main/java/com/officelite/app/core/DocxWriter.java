@@ -62,11 +62,20 @@ public class DocxWriter {
                 if (r.text.isEmpty()) continue;
                 sb.append("<w:r>");
                 StringBuilder rp = new StringBuilder();
+                if (r.font != null && !r.font.isEmpty()) {
+                    String fn = XlsxWriter.xml(r.font);
+                    rp.append("<w:rFonts w:ascii=\"").append(fn).append("\" w:hAnsi=\"").append(fn)
+                            .append("\" w:cs=\"").append(fn).append("\"/>");
+                }
                 if (r.bold) rp.append("<w:b/>");
                 if (r.italic) rp.append("<w:i/>");
                 if (r.color != 0) rp.append("<w:color w:val=\"").append(String.format("%06X", r.color & 0xFFFFFF)).append("\"/>");
                 if (r.sizePt > 0) rp.append("<w:sz w:val=\"").append(r.sizePt * 2).append("\"/>");
                 if (r.underline) rp.append("<w:u w:val=\"single\"/>");
+                if (r.highlight != 0) {
+                    rp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"")
+                            .append(String.format("%06X", r.highlight & 0xFFFFFF)).append("\"/>");
+                }
                 if (rp.length() > 0) sb.append("<w:rPr>").append(rp).append("</w:rPr>");
                 appendText(sb, r.text);
                 sb.append("</w:r>");

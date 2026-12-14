@@ -15,35 +15,20 @@
         android:theme="@style/ThemeOverlay.AppCompat.Dark.ActionBar"
         app:popupTheme="@style/ThemeOverlay.AppCompat.Light" />
 
-    <HorizontalScrollView
+    <LinearLayout
+        android:id="@+id/ribbonTabs"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#F8F9FA"
-        android:scrollbars="none">
+        android:orientation="horizontal"
+        android:background="#E8EAED" />
 
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
+    <FrameLayout
+        android:id="@+id/ribbonHost"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#F8F9FA" />
 
-            <Button android:id="@+id/btnBold" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="B" android:textStyle="bold" />
-            <Button android:id="@+id/btnItalic" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="I" android:textStyle="italic" />
-            <Button android:id="@+id/btnUnderline" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="U" />
-            <Button android:id="@+id/btnSizeUp" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="A+" />
-            <Button android:id="@+id/btnSizeDown" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="A-" />
-            <Button android:id="@+id/btnColor" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Color" />
-            <Button android:id="@+id/btnLeft" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Left" />
-            <Button android:id="@+id/btnCenter" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Center" />
-            <Button android:id="@+id/btnRight" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Right" />
-            <Button android:id="@+id/btnBullet" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Bullets" />
-            <Button android:id="@+id/btnH1" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="H1" />
-            <Button android:id="@+id/btnH2" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="H2" />
-            <Button android:id="@+id/btnNormal" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Normal" />
-            <Button android:id="@+id/btnFind" style="?android:attr/buttonBarButtonStyle" android:layout_width="wrap_content" android:layout_height="40dp" android:minWidth="0dp" android:text="Find" />
-        </LinearLayout>
-    </HorizontalScrollView>
-
-    <EditText
+    <com.officelite.app.word.RichEditText
         android:id="@+id/editor"
         android:layout_width="match_parent"
         android:layout_height="0dp"

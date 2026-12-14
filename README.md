@@ -2,10 +2,11 @@
 
 A small, fully offline office suite for Android 7.0+ (API 24). Original code, no external document libraries.
 
-- **Sheets** (.xlsx): formulas, formatting, sheet tabs, undo/redo, fill, sort, insert/delete rows and columns,
+- **WPS-style ribbon** (Home / Insert / View tabs) in all three apps, home screen with **recent files** and **ready templates**.
+- **Sheets** (.xlsx): pinch zoom, auto-fit columns/rows, drag-resize, font size/colour, borders, alignment, formulas, formatting, sheet tabs, undo/redo, fill, sort, insert/delete rows and columns,
   full **Paste Special** (all, values, values+formats, formulas, formats, link, add/subtract/multiply/divide,
   skip blanks, transpose), **extract one sheet as values only**, **save whole workbook as values only**.
-- **Docs** (.docx): bold, italic, underline, size, colour, alignment, bullets, headings, find/replace, PDF export.
+- **Docs** (.docx): font name, font size, bold, italic, underline, colour, highlight, undo/redo, numbering, alignment, bullets, headings, find/replace, PDF export.
 - **Slides** (.pptx): title + bullet slides, themes, reorder, duplicate, full-screen presenter, PDF export.
 
 ## Build the APK with GitHub
