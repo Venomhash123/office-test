@@ -301,19 +301,9 @@ public class SheetActivity extends AppCompatActivity {
 
     // ---------------- ranges (multi-select aware, clamped to the used area) ----------------
 
-    /** Selected ranges; whole rows/columns/sheet are clamped to the used area (padded for formatting). */
-    private List<int[]> effectiveRanges(boolean pad) {
-        Sheet sh = grid.getSheet();
-        List<int[]> out = new ArrayList<>();
-        for (int[] rg : grid.selectionRanges()) {
-            int[] e = sh.effectiveRange(rg[0], rg[1], rg[2], rg[3]);
-            if (pad) {
-                if (rg[2] >= sh.rowCount - 1) e[2] = Math.min(rg[2], Math.max(e[2], rg[0] + 199));
-                if (rg[3] >= sh.colCount - 1) e[3] = Math.min(rg[3], Math.max(e[3], rg[1] + 25));
-            }
-            out.add(e);
-        }
-        return out;
+    /** The selected ranges, exactly as selected (operations never spill outside the selection). */
+    private List<int[]> effectiveRanges(boolean unused) {
+        return grid.selectionRanges();
     }
 
     private static long area(List<int[]> ranges) {
@@ -326,32 +316,17 @@ public class SheetActivity extends AppCompatActivity {
 
     private void withSelection(CellOp op) {
         Sheet s = grid.getSheet();
-        List<int[]> orig = grid.selectionRanges();
-        // whole columns / rows get a column / row style (like Excel), so empty cells and later typing are formatted too
-        List<int[]> cellRanges = new ArrayList<>();
-        boolean touchedTemplates = false;
-        List<int[]> eff = effectiveRanges(false);
-        List<int[]> pad = effectiveRanges(true);
-        for (int i = 0; i < orig.size(); i++) {
-            int[] rg = orig.get(i);
-            boolean allRows = rg[0] == 0 && rg[2] >= s.rowCount - 1;
-            boolean allCols = rg[1] == 0 && rg[3] >= s.colCount - 1;
-            if (allRows) {
-                cellRanges.add(eff.get(i));
-            } else if (allCols && rg[2] - rg[0] + 1 <= 5000) {
-                cellRanges.add(eff.get(i));
-            } else {
-                cellRanges.add(pad.get(i));
-            }
-        }
-        if (area(cellRanges) > Sheet.MAX_OP_CELLS) {
+        List<int[]> ranges = grid.selectionRanges();
+        if (area(ranges) > Sheet.MAX_OP_CELLS) {
             toast("Selection too large - select a smaller area");
             return;
         }
         pushUndo();
-        for (int[] rg : orig) {
+        boolean touchedTemplates = false;
+        for (int[] rg : ranges) {
             boolean allRows = rg[0] == 0 && rg[2] >= s.rowCount - 1;
             boolean allCols = rg[1] == 0 && rg[3] >= s.colCount - 1;
+            // whole columns / rows also get a column / row style so empty cells and later typing match
             if (allRows) {
                 for (int c = rg[1]; c <= rg[3]; c++) {
                     Cell t = s.colStyles.get(c);
@@ -361,7 +336,7 @@ public class SheetActivity extends AppCompatActivity {
                     else s.colStyles.remove(c);
                 }
                 touchedTemplates = true;
-            } else if (allCols && rg[2] - rg[0] + 1 <= 5000) {
+            } else if (allCols) {
                 for (int r = rg[0]; r <= rg[2]; r++) {
                     Cell t = s.rowStyles.get(r);
                     if (t == null) t = new Cell();
@@ -371,13 +346,24 @@ public class SheetActivity extends AppCompatActivity {
                 }
                 touchedTemplates = true;
             }
-        }
-        for (int[] rg : cellRanges) {
-            for (int r = rg[0]; r <= rg[2]; r++) {
-                for (int c = rg[1]; c <= rg[3]; c++) {
-                    Cell cell = s.get(r, c);
+            long cells = (long) (rg[2] - rg[0] + 1) * (rg[3] - rg[1] + 1);
+            if (cells > s.cellCount() * 2L + 1000 && (allRows || allCols)) {
+                // style already covers the empty cells; only touch the cells that hold data
+                for (Long k : s.snapshotKeys()) {
+                    int r = Sheet.rowOf(k), c = Sheet.colOf(k);
+                    if (r < rg[0] || r > rg[2] || c < rg[1] || c > rg[3]) continue;
+                    Cell cell = s.getIfPresent(r, c);
+                    if (cell == null) continue;
                     op.apply(cell);
                     s.set(r, c, cell);
+                }
+            } else {
+                for (int r = rg[0]; r <= rg[2]; r++) {
+                    for (int c = rg[1]; c <= rg[3]; c++) {
+                        Cell cell = s.get(r, c);
+                        op.apply(cell);
+                        s.set(r, c, cell);
+                    }
                 }
             }
         }
@@ -588,8 +574,8 @@ public class SheetActivity extends AppCompatActivity {
         }
         int[] rg = effectiveRanges(false).get(0);
         long n = area(java.util.Collections.singletonList(rg));
-        if (n > Sheet.MAX_OP_CELLS) {
-            toast("Range too large to copy");
+        if (n > 300000) {
+            toast("Range too large to copy - select a smaller area");
             return;
         }
         if (cut) clipboard.cutRange(s, rg[0], rg[1], rg[2], rg[3]);
@@ -882,7 +868,7 @@ public class SheetActivity extends AppCompatActivity {
         return new int[]{row, col};
     }
 
-    /** Jump to a cell or range: B7, A1:C5, A:C (columns), 3:9 (rows), XFD1048576. */
+    /** Jump to a cell or range: B7, A1:C5, A:C (columns), 3:9 (rows). */
     private void showGoTo() {
         final EditText input = new EditText(this);
         input.setSingleLine(true);

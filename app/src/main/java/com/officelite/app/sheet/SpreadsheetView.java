@@ -337,7 +337,7 @@ public class SpreadsheetView extends View {
 
     /** Whole-sheet selections would create millions of entries; limit to the used area then. */
     private int clampSizeEnd(boolean rows, int a, int b) {
-        if (b - a + 1 <= 5000) return b;
+        if (b - a + 1 <= 50000) return b;
         int used = rows ? sheet.usedMaxRow() : sheet.usedMaxCol();
         return Math.max(a, Math.min(b, used));
     }
@@ -456,7 +456,7 @@ public class SpreadsheetView extends View {
         if (sheet == null) return;
         c0 = Math.max(0, c0);
         c1 = Math.min(sheet.colCount - 1, c1);
-        if (c1 - c0 > 5000) c1 = Math.max(c0, Math.min(c1, sheet.usedMaxCol()));
+        if (c1 - c0 > 50000) c1 = Math.max(c0, Math.min(c1, sheet.usedMaxCol()));
         before();
         float[] best = new float[c1 - c0 + 1];
         for (Long k : sheet.snapshotKeys()) {
@@ -503,7 +503,7 @@ public class SpreadsheetView extends View {
         for (Integer r : sheet.rowHeights.keySet()) {
             if (r >= r0 && r <= r1) touch.add(r);
         }
-        if (r1 - r0 < 5000) {
+        if (r1 - r0 < 50000) {
             for (int r = r0; r <= r1; r++) touch.add(r);
         }
         for (int r : touch) {
@@ -536,7 +536,7 @@ public class SpreadsheetView extends View {
         if (sheet == null) return false;
         before();
         for (int[] rg : selectionRanges()) {
-            int end = rg[2] - rg[0] + 1 > 5000 ? Math.max(sheet.usedMaxRow(), rg[0] + 199) : rg[2];
+            int end = rg[2] - rg[0] + 1 > 50000 ? Math.max(sheet.usedMaxRow(), rg[0] + 199) : rg[2];
             sheet.setRowsHidden(rg[0], Math.min(end, rg[2]), true);
         }
         relayout();
@@ -548,7 +548,7 @@ public class SpreadsheetView extends View {
         if (sheet == null) return false;
         before();
         for (int[] rg : selectionRanges()) {
-            int end = rg[3] - rg[1] + 1 > 2000 ? Math.max(sheet.usedMaxCol(), rg[1] + 25) : rg[3];
+            int end = rg[3] - rg[1] + 1 > 5000 ? Math.max(sheet.usedMaxCol(), rg[1] + 25) : rg[3];
             sheet.setColsHidden(rg[1], Math.min(end, rg[3]), true);
         }
         relayout();

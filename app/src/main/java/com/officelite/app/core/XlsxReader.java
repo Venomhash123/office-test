@@ -424,8 +424,8 @@ public class XlsxReader {
             loaded.add(new Object[]{rc[0], rc[1], cell});
         }
 
-        int rows = Workbook.MAX_ROWS;
-        int cols = Workbook.MAX_COLS;
+        int rows = Math.max(Workbook.MAX_ROWS, maxRow + 1);
+        int cols = Math.max(Workbook.MAX_COLS, maxCol + 1);
         Sheet sheet = new Sheet(name == null || name.isEmpty() ? "Sheet" : name, rows, cols);
         for (Object[] o : loaded) sheet.set((Integer) o[0], (Integer) o[1], (Cell) o[2]);
 

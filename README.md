@@ -21,14 +21,14 @@ You can also open the folder in Android Studio and press Run.
 
 ## Sheets: core grid
 
-- Excel-size grid: 1,048,576 rows x 16,384 columns (A..XFD). Storage is sparse, so empty space costs nothing. Use
-  **View > Go to** (or tap the cell-reference box) to jump: `B7`, `A1:C5`, `A:C`, `3:9`, `XFD1048576`.
+- Phone-sized grid: 10,000 rows x 100 columns (A..CV), set by `Workbook.MAX_ROWS` / `MAX_COLS`. Opened files that use more
+  cells get as much room as they need. Use **View > Go to** (or tap the cell-reference box) to jump: `B7`, `A1:C5`, `A:C`, `3:9`.
 - Selection: single cell, range (drag after long-press), row / column (tap header), select all, and **multiple ranges**
   (Home > Multi-select, then tap / drag / tap headers to add ranges). Format, clear and size commands apply to every range;
   copy / cut need a single range.
 - Selecting whole rows / columns / the sheet and formatting it sets a **column / row style** (like Excel): empty cells show it
-  and anything typed later inherits it. Row styles apply up to 5,000 rows at once. Other bulk operations (clear, copy,
-  sort, fill) work on the used area only, so nothing walks a million rows.
+  and anything typed later inherits it. Every operation (format, clear, copy, sort,
+  fill, hide, size) acts exactly on the selected area.
 - Cut / copy / paste and Paste Special; Undo / Redo up to 200 steps. Each step stores only the cells it changed (plus
   one baseline copy), so big sheets do not eat memory.
 - Fill handle (blue square at the selection corner): drag to auto-fill. Numbers continue as a linear trend, `Item 1`,

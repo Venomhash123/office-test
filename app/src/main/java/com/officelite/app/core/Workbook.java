@@ -7,9 +7,12 @@ import java.util.Locale;
 /** An ordered list of sheets. */
 public class Workbook {
 
-    /** Excel's limits: 1,048,576 rows x 16,384 columns (A..XFD). Storage is sparse. */
-    public static final int MAX_ROWS = 1_048_576;
-    public static final int MAX_COLS = 16_384;
+    /**
+     * Grid size of a new sheet, sized for a phone: 10,000 rows x 100 columns (A..CV). Opened
+     * files that use more are given as much room as they need. Change here to resize.
+     */
+    public static final int MAX_ROWS = 10_000;
+    public static final int MAX_COLS = 100;
     public static final int DEFAULT_ROWS = MAX_ROWS;
     public static final int DEFAULT_COLS = MAX_COLS;
 
