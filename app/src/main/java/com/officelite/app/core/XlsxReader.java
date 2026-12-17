@@ -438,6 +438,16 @@ public class XlsxReader {
                 if (isTrue(ce.getAttribute("hidden"))) {
                     for (int c = Math.max(0, min); c <= maxAll && c < cols; c++) sheet.hiddenCols.add(c);
                 }
+                if (ce.hasAttribute("style")) {
+                    int st = intAttr(ce, "style");
+                    if (st > 0) {
+                        Cell tpl = new Cell();
+                        applyStyle(tpl, st);
+                        if (tpl.hasStyle()) {
+                            for (int c = Math.max(0, min); c <= maxAll && c < cols; c++) sheet.colStyles.put(c, tpl.copy());
+                        }
+                    }
+                }
                 if (ce.getAttribute("width").isEmpty()) continue;
                 int max = Math.min(maxAll, min + 200);
                 double chars = Double.parseDouble(ce.getAttribute("width"));
@@ -450,6 +460,16 @@ public class XlsxReader {
         NodeList rowNodes = doc.getElementsByTagName("row");
         for (int i = 0; i < rowNodes.getLength(); i++) {
             Element re = (Element) rowNodes.item(i);
+            if (isTrue(re.getAttribute("customFormat")) && re.hasAttribute("s")) {
+                try {
+                    int sr = Integer.parseInt(re.getAttribute("r")) - 1;
+                    Cell tpl = new Cell();
+                    applyStyle(tpl, intAttr(re, "s"));
+                    if (sr >= 0 && sr < rows && tpl.hasStyle()) sheet.rowStyles.put(sr, tpl);
+                } catch (NumberFormatException ignored) {
+                    // skip malformed row
+                }
+            }
             if (isTrue(re.getAttribute("hidden"))) {
                 try {
                     int hr = Integer.parseInt(re.getAttribute("r")) - 1;

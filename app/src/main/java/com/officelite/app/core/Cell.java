@@ -58,6 +58,13 @@ public class Cell {
         return c;
     }
 
+    /** Same stored content and style (derived fields are ignored). */
+    public boolean sameStored(Cell o) {
+        return o != null && rawContent.equals(o.rawContent) && format == o.format && bold == o.bold
+                && italic == o.italic && bgColor == o.bgColor && underline == o.underline
+                && textColor == o.textColor && fontSize == o.fontSize && hAlign == o.hAlign && border == o.border;
+    }
+
     public boolean isEmpty() {
         return rawContent == null || rawContent.isEmpty();
     }

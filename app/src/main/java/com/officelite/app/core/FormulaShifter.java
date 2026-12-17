@@ -68,6 +68,24 @@ public final class FormulaShifter {
     /** Shifts relative references by (dRow, dCol), as when pasting a formula elsewhere. */
     public static String shift(String formula, final int dRow, final int dCol) {
         if (dRow == 0 && dCol == 0) return formula;
+        formula = transform(formula, WHOLE_COLS, new Mapper() {
+            public String map(Matcher m) {
+                boolean a1 = !m.group(1).isEmpty(), a2 = !m.group(3).isEmpty();
+                int c1 = Sheet.lettersToCol(m.group(2)) + (a1 ? 0 : dCol);
+                int c2 = Sheet.lettersToCol(m.group(4)) + (a2 ? 0 : dCol);
+                if (c1 < 0 || c2 < 0) return "#REF!";
+                return m.group(1) + Sheet.colToLetters(c1) + ":" + m.group(3) + Sheet.colToLetters(c2);
+            }
+        });
+        formula = transform(formula, WHOLE_ROWS, new Mapper() {
+            public String map(Matcher m) {
+                boolean a1 = !m.group(1).isEmpty(), a2 = !m.group(3).isEmpty();
+                int r1 = Integer.parseInt(m.group(2)) + (a1 ? 0 : dRow);
+                int r2 = Integer.parseInt(m.group(4)) + (a2 ? 0 : dRow);
+                if (r1 < 1 || r2 < 1) return "#REF!";
+                return m.group(1) + r1 + ":" + m.group(3) + r2;
+            }
+        });
         return transform(formula, SHIFT_PATTERN, new Mapper() {
             public String map(Matcher m) {
                 StringBuilder sb = new StringBuilder();
@@ -90,69 +108,17 @@ public final class FormulaShifter {
         });
     }
 
-    public static String onInsert(String formula, final boolean rows, final int at, final int n) {
-        return transform(formula, STRUCT_PATTERN, new Mapper() {
-            public String map(Matcher m) {
-                StringBuilder sb = new StringBuilder();
-                for (int g = 1; g <= 2; g++) {
-                    String ref = m.group(g);
-                    if (ref == null) continue;
-                    Matcher pm = PARTS.matcher(ref);
-                    pm.matches();
-                    boolean ca = !pm.group(1).isEmpty(), ra = !pm.group(3).isEmpty();
-                    int col = Sheet.lettersToCol(pm.group(2));
-                    int row = Integer.parseInt(pm.group(4)) - 1;
-                    if (rows && row >= at) row += n;
-                    if (!rows && col >= at) col += n;
-                    if (g == 2) sb.append(':');
-                    sb.append(fmt(ca, col, ra, row));
-                }
-                return sb.toString();
-            }
-        });
+    private static final Pattern WHOLE_COLS = Pattern.compile(
+            "(?<![A-Za-z0-9_.$])(\\$?)([A-Za-z]{1,3}):(\\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_(])");
+    private static final Pattern WHOLE_ROWS = Pattern.compile(
+            "(?<![A-Za-z0-9_.$])(\\$?)([0-9]+):(\\$?)([0-9]+)(?![A-Za-z0-9_(.])");
+
+    /** Row/column insert on the formula's own sheet (also handles A:A and 1:1). */
+    public static String onInsert(String formula, boolean rows, int at, int n) {
+        return RefAdjust.apply(formula, RefAdjust.insert(rows, at, n), null);
     }
 
-    public static String onDelete(String formula, final boolean rows, final int at, final int n) {
-        return transform(formula, STRUCT_PATTERN, new Mapper() {
-            public String map(Matcher m) {
-                String r1 = m.group(1), r2 = m.group(2);
-                Matcher p1 = PARTS.matcher(r1);
-                p1.matches();
-                boolean ca1 = !p1.group(1).isEmpty(), ra1 = !p1.group(3).isEmpty();
-                int col1 = Sheet.lettersToCol(p1.group(2));
-                int row1 = Integer.parseInt(p1.group(4)) - 1;
-                if (r2 == null) {
-                    int pos = rows ? row1 : col1;
-                    if (pos >= at && pos < at + n) return "#REF!";
-                    if (pos >= at + n) pos -= n;
-                    return rows ? fmt(ca1, col1, ra1, pos) : fmt(ca1, pos, ra1, row1);
-                }
-                Matcher p2 = PARTS.matcher(r2);
-                p2.matches();
-                boolean ca2 = !p2.group(1).isEmpty(), ra2 = !p2.group(3).isEmpty();
-                int col2 = Sheet.lettersToCol(p2.group(2));
-                int row2 = Integer.parseInt(p2.group(4)) - 1;
-                int s = rows ? row1 : col1, e = rows ? row2 : col2;
-                int lo = Math.min(s, e), hi = Math.max(s, e);
-                int newLo = lo < at ? lo : (lo < at + n ? at : lo - n);
-                int newHi = hi < at ? hi : (hi < at + n ? at - 1 : hi - n);
-                if (newLo > newHi) return "#REF!";
-                if (s <= e) {
-                    s = newLo;
-                    e = newHi;
-                } else {
-                    s = newHi;
-                    e = newLo;
-                }
-                if (rows) {
-                    row1 = s;
-                    row2 = e;
-                } else {
-                    col1 = s;
-                    col2 = e;
-                }
-                return fmt(ca1, col1, ra1, row1) + ":" + fmt(ca2, col2, ra2, row2);
-            }
-        });
+    public static String onDelete(String formula, boolean rows, int at, int n) {
+        return RefAdjust.apply(formula, RefAdjust.delete(rows, at, n), null);
     }
 }

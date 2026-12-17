@@ -35,6 +35,7 @@ import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.RangeOps;
 import com.officelite.app.core.Sheet;
+import com.officelite.app.core.UndoManager;
 import com.officelite.app.core.Workbook;
 import com.officelite.app.core.XlsxReader;
 import com.officelite.app.core.XlsxWriter;
@@ -46,7 +47,6 @@ import com.officelite.app.util.Ribbon;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -61,12 +61,6 @@ public class SheetActivity extends AppCompatActivity {
 
     private interface TextCallback {
         void onText(String text);
-    }
-
-    private static final class Snap {
-        Sheet sheet;
-        Sheet.State data;
-        int cells;
     }
 
     private static final String[] FORMAT_NAMES = {"General", "Number (0.00)", "Integer", "Currency (₹)",
@@ -87,8 +81,7 @@ public class SheetActivity extends AppCompatActivity {
     private LinearLayout tabs;
 
     private final ClipboardManager clipboard = new ClipboardManager();
-    private final ArrayDeque<Snap> undoStack = new ArrayDeque<>();
-    private final ArrayDeque<Snap> redoStack = new ArrayDeque<>();
+    private final UndoManager um = new UndoManager(200, 3_000_000L);
 
     private Uri currentUri;
     private boolean uriWritable;
@@ -259,58 +252,45 @@ public class SheetActivity extends AppCompatActivity {
 
     // ---------------- undo / redo ----------------
 
-    private static final int MAX_UNDO = 100;
-    /** Snapshots are full copies, so total stored cells are bounded to protect memory. */
-    private static final long UNDO_CELL_BUDGET = 400_000L;
-
-    private Snap takeSnap(Sheet sh) {
-        Snap sn = new Snap();
-        sn.sheet = sh;
-        sn.data = sh.saveState();
-        sn.cells = sn.data.cellCount();
-        return sn;
-    }
-
-    private void trim(ArrayDeque<Snap> d) {
-        while (d.size() > MAX_UNDO) d.removeLast();
-        long total = 0;
-        for (Snap x : d) total += x.cells + 50;
-        while (d.size() > 1 && total > UNDO_CELL_BUDGET) {
-            Snap x = d.removeLast();
-            total -= x.cells + 50;
-        }
-    }
-
+    /** Marks the start of an edit of the active sheet (undo stores only the cells that change). */
     private void pushUndo() {
-        undoStack.push(takeSnap(grid.getSheet()));
-        trim(undoStack);
-        redoStack.clear();
+        um.checkpoint(grid.getSheet());
+        markDirty();
+    }
+
+    /** Edit that may also rewrite formulas on other sheets (row/column/cell insert and delete). */
+    private void pushUndoAllSheets() {
+        List<Sheet> all = new ArrayList<>();
+        all.add(grid.getSheet());
+        for (Sheet sh : workbook.sheets) {
+            if (sh != grid.getSheet()) all.add(sh);
+        }
+        um.checkpoint(all);
         markDirty();
     }
 
     private void undo() {
-        if (undoStack.isEmpty()) {
+        Sheet sh = um.undo();
+        if (sh == null) {
             toast("Nothing to undo");
             return;
         }
-        applySnap(undoStack.pop(), redoStack);
+        afterUndoRedo(sh);
     }
 
     private void redo() {
-        if (redoStack.isEmpty()) {
+        Sheet sh = um.redo();
+        if (sh == null) {
             toast("Nothing to redo");
             return;
         }
-        applySnap(redoStack.pop(), undoStack);
+        afterUndoRedo(sh);
     }
 
-    private void applySnap(Snap s, ArrayDeque<Snap> other) {
-        if (!workbook.sheets.contains(s.sheet)) return;
-        other.push(takeSnap(s.sheet));
-        trim(other);
-        s.sheet.restoreState(s.data);
-        if (s.sheet != grid.getSheet()) {
-            grid.setData(workbook, s.sheet);
+    private void afterUndoRedo(Sheet sh) {
+        if (!workbook.sheets.contains(sh)) return;
+        if (sh != grid.getSheet()) {
+            grid.setData(workbook, sh);
             rebuildTabs();
         }
         grid.refreshLayout();
@@ -345,14 +325,54 @@ public class SheetActivity extends AppCompatActivity {
     // ---------------- formatting ----------------
 
     private void withSelection(CellOp op) {
-        List<int[]> ranges = effectiveRanges(true);
-        if (area(ranges) > Sheet.MAX_OP_CELLS) {
+        Sheet s = grid.getSheet();
+        List<int[]> orig = grid.selectionRanges();
+        // whole columns / rows get a column / row style (like Excel), so empty cells and later typing are formatted too
+        List<int[]> cellRanges = new ArrayList<>();
+        boolean touchedTemplates = false;
+        List<int[]> eff = effectiveRanges(false);
+        List<int[]> pad = effectiveRanges(true);
+        for (int i = 0; i < orig.size(); i++) {
+            int[] rg = orig.get(i);
+            boolean allRows = rg[0] == 0 && rg[2] >= s.rowCount - 1;
+            boolean allCols = rg[1] == 0 && rg[3] >= s.colCount - 1;
+            if (allRows) {
+                cellRanges.add(eff.get(i));
+            } else if (allCols && rg[2] - rg[0] + 1 <= 5000) {
+                cellRanges.add(eff.get(i));
+            } else {
+                cellRanges.add(pad.get(i));
+            }
+        }
+        if (area(cellRanges) > Sheet.MAX_OP_CELLS) {
             toast("Selection too large - select a smaller area");
             return;
         }
         pushUndo();
-        Sheet s = grid.getSheet();
-        for (int[] rg : ranges) {
+        for (int[] rg : orig) {
+            boolean allRows = rg[0] == 0 && rg[2] >= s.rowCount - 1;
+            boolean allCols = rg[1] == 0 && rg[3] >= s.colCount - 1;
+            if (allRows) {
+                for (int c = rg[1]; c <= rg[3]; c++) {
+                    Cell t = s.colStyles.get(c);
+                    if (t == null) t = new Cell();
+                    op.apply(t);
+                    if (t.hasStyle()) s.colStyles.put(c, t);
+                    else s.colStyles.remove(c);
+                }
+                touchedTemplates = true;
+            } else if (allCols && rg[2] - rg[0] + 1 <= 5000) {
+                for (int r = rg[0]; r <= rg[2]; r++) {
+                    Cell t = s.rowStyles.get(r);
+                    if (t == null) t = new Cell();
+                    op.apply(t);
+                    if (t.hasStyle()) s.rowStyles.put(r, t);
+                    else s.rowStyles.remove(r);
+                }
+                touchedTemplates = true;
+            }
+        }
+        for (int[] rg : cellRanges) {
             for (int r = rg[0]; r <= rg[2]; r++) {
                 for (int c = rg[1]; c <= rg[3]; c++) {
                     Cell cell = s.get(r, c);
@@ -362,6 +382,7 @@ public class SheetActivity extends AppCompatActivity {
             }
         }
         grid.recalculate();
+        if (touchedTemplates) grid.refreshLayout();
         updateStatus();
     }
 
@@ -690,16 +711,16 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void structure(boolean rows, boolean insert) {
-        pushUndo();
+        pushUndoAllSheets();
         Sheet s = grid.getSheet();
         if (rows) {
             int n = grid.selMaxRow() - grid.selMinRow() + 1;
-            if (insert) s.insertRows(grid.selMinRow(), n);
-            else s.deleteRows(grid.selMinRow(), n);
+            if (insert) workbook.insertRows(s, grid.selMinRow(), n);
+            else workbook.deleteRows(s, grid.selMinRow(), n);
         } else {
             int n = grid.selMaxCol() - grid.selMinCol() + 1;
-            if (insert) s.insertCols(grid.selMinCol(), n);
-            else s.deleteCols(grid.selMinCol(), n);
+            if (insert) workbook.insertCols(s, grid.selMinCol(), n);
+            else workbook.deleteCols(s, grid.selMinCol(), n);
         }
         grid.refreshLayout();
         grid.recalculate();
@@ -716,21 +737,36 @@ public class SheetActivity extends AppCompatActivity {
                 : new String[]{"Shift cells up", "Shift cells left"};
         new AlertDialog.Builder(this).setTitle(insert ? "Insert cells" : "Delete cells")
                 .setItems(items, (d, which) -> {
-                    boolean vertical = which == 0;
-                    Sheet s = grid.getSheet();
-                    int r0 = grid.selMinRow(), c0 = grid.selMinCol(), r1 = grid.selMaxRow(), c1 = grid.selMaxCol();
-                    pushUndo();
-                    boolean ok = insert ? s.insertCells(r0, c0, r1, c1, vertical) : s.deleteCells(r0, c0, r1, c1, vertical);
-                    if (!ok) {
-                        undoStack.pop();
-                        toast("Cannot shift: a merged cell would be cut. Unmerge first.");
-                        return;
-                    }
-                    grid.refreshLayout();
-                    grid.recalculate();
-                    onSelectionChanged();
-                    toast("Formulas keep their text; check references that point at shifted cells");
+                    runShift(insert, which == 0, false);
                 }).show();
+    }
+
+    private void runShift(final boolean insert, final boolean vertical, boolean unmergeFirst) {
+        Sheet s = grid.getSheet();
+        int r0 = grid.selMinRow(), c0 = grid.selMinCol(), r1 = grid.selMaxRow(), c1 = grid.selMaxCol();
+        pushUndoAllSheets();
+        boolean ok = insert ? workbook.insertCells(s, r0, c0, r1, c1, vertical)
+                : workbook.deleteCells(s, r0, c0, r1, c1, vertical);
+        if (!ok && unmergeFirst) {
+            // dissolve the merges the shift would cut, then try again
+            for (int[] m : new ArrayList<>(s.merges)) {
+                boolean hits = vertical ? (m[1] <= c1 && m[3] >= c0 && m[2] >= r0)
+                        : (m[0] <= r1 && m[2] >= r0 && m[3] >= c0);
+                if (hits) s.merges.remove(m);
+            }
+            ok = insert ? workbook.insertCells(s, r0, c0, r1, c1, vertical)
+                    : workbook.deleteCells(s, r0, c0, r1, c1, vertical);
+        }
+        if (!ok) {
+            new AlertDialog.Builder(this).setTitle("Merged cells in the way")
+                    .setMessage("The shift would cut a merged cell. Unmerge the affected cells and continue?")
+                    .setPositiveButton("Unmerge and shift", (d, w) -> runShift(insert, vertical, true))
+                    .setNegativeButton("Cancel", null).show();
+            return;
+        }
+        grid.refreshLayout();
+        grid.recalculate();
+        onSelectionChanged();
     }
 
     private void mergeCenter() {
@@ -769,7 +805,6 @@ public class SheetActivity extends AppCompatActivity {
     private void unmerge() {
         int n = grid.unmergeSelection();
         if (n == 0) {
-            undoStack.pop();
             toast("No merged cells in the selection");
         } else {
             toast("Unmerged " + n);
@@ -1054,9 +1089,8 @@ public class SheetActivity extends AppCompatActivity {
                         toast("A workbook needs at least one visible sheet");
                         return;
                     }
-                    undoStack.clear();
-                    redoStack.clear();
-                    markDirty();
+                    um.clear();
+                                        markDirty();
                     Sheet next = workbook.sheets.get(Math.max(0, idx - 1));
                     if (next.hidden) next = workbook.firstVisible();
                     grid.setData(workbook, next);
@@ -1086,9 +1120,8 @@ public class SheetActivity extends AppCompatActivity {
             if (in == null) throw new IOException("Cannot open file");
             Workbook wb = new XlsxReader().read(in);
             workbook = wb;
-            undoStack.clear();
-            redoStack.clear();
-            grid.setData(workbook, workbook.firstVisible());
+            um.clear();
+                        grid.setData(workbook, workbook.firstVisible());
             rebuildTabs();
             currentUri = null;
             uriWritable = false;
@@ -1164,9 +1197,8 @@ public class SheetActivity extends AppCompatActivity {
         if (id == R.id.action_new) {
             confirmDiscard(() -> {
                 workbook = new Workbook();
-                undoStack.clear();
-                redoStack.clear();
-                currentUri = null;
+                um.clear();
+                                currentUri = null;
                 uriWritable = false;
                 currentName = "Workbook";
                 dirty = false;

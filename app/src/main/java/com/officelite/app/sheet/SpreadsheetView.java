@@ -534,11 +534,11 @@ public class SpreadsheetView extends View {
     /** Hides the selected rows. Returns false if the selection is too large or covers everything. */
     public boolean hideSelectedRows() {
         if (sheet == null) return false;
-        for (int[] rg : selectionRanges()) {
-            if (rg[2] - rg[0] + 1 > 100000) return false;
-        }
         before();
-        for (int[] rg : selectionRanges()) sheet.setRowsHidden(rg[0], rg[2], true);
+        for (int[] rg : selectionRanges()) {
+            int end = rg[2] - rg[0] + 1 > 5000 ? Math.max(sheet.usedMaxRow(), rg[0] + 199) : rg[2];
+            sheet.setRowsHidden(rg[0], Math.min(end, rg[2]), true);
+        }
         relayout();
         moveSelectionToVisible();
         return true;
@@ -546,11 +546,11 @@ public class SpreadsheetView extends View {
 
     public boolean hideSelectedCols() {
         if (sheet == null) return false;
-        for (int[] rg : selectionRanges()) {
-            if (rg[3] - rg[1] + 1 > sheet.colCount - 1) return false;
-        }
         before();
-        for (int[] rg : selectionRanges()) sheet.setColsHidden(rg[1], rg[3], true);
+        for (int[] rg : selectionRanges()) {
+            int end = rg[3] - rg[1] + 1 > 2000 ? Math.max(sheet.usedMaxCol(), rg[1] + 25) : rg[3];
+            sheet.setColsHidden(rg[1], Math.min(end, rg[3]), true);
+        }
         relayout();
         moveSelectionToVisible();
         return true;
@@ -1132,7 +1132,22 @@ public class SpreadsheetView extends View {
         canvas.save();
         canvas.clipRect(headerW, headerH, w, h);
 
-        // 1. backgrounds
+        // 1. backgrounds (row / column styles first, then cells on top)
+        final boolean templates = !sheet.colStyles.isEmpty() || !sheet.rowStyles.isEmpty();
+        if (templates) {
+            for (int r = firstRow; r <= lastRow; r++) {
+                float top = ry[r - firstRow], ch = ry[r - firstRow + 1] - top;
+                if (ch <= 0) continue;
+                for (int c = firstCol; c <= lastCol; c++) {
+                    Cell t = sheet.styleTemplate(r, c);
+                    if (t == null || t.bgColor == 0 || coveredBy(vm, r, c)) continue;
+                    Cell own = sheet.getIfPresent(r, c);
+                    if (own != null) continue; // stored cells paint themselves below
+                    fill.setColor(t.bgColor);
+                    canvas.drawRect(cx[c - firstCol], top, cx[c - firstCol + 1], top + ch, fill);
+                }
+            }
+        }
         for (int r = firstRow; r <= lastRow; r++) {
             float top = ry[r - firstRow], ch = ry[r - firstRow + 1] - top;
             if (ch <= 0) continue;
@@ -1172,6 +1187,14 @@ public class SpreadsheetView extends View {
             if (ch <= 0) continue;
             for (int c = firstCol; c <= lastCol; c++) {
                 Cell cell = sheet.getIfPresent(r, c);
+                if (cell == null && templates) {
+                    Cell t = sheet.styleTemplate(r, c);
+                    if (t != null && t.border && !coveredBy(vm, r, c)) {
+                        float l0 = cx[c - firstCol];
+                        canvas.drawRect(l0, top, cx[c - firstCol + 1], top + ch, cellBorder);
+                    }
+                    continue;
+                }
                 if (cell == null || coveredBy(vm, r, c)) continue;
                 float left = cx[c - firstCol], cw = cx[c - firstCol + 1] - left;
                 if (cw <= 0) continue;

@@ -26,6 +26,25 @@ public class Sheet {
     public final List<int[]> merges = new ArrayList<>();
     /** A hidden sheet is not shown as a tab (formulas can still use it). */
     public boolean hidden;
+    /** Style applied to every cell of a whole column / row (Excel column & row formats). */
+    public final Map<Integer, Cell> colStyles = new HashMap<>();
+    public final Map<Integer, Cell> rowStyles = new HashMap<>();
+    /** The edit that last restructured this sheet, so the workbook can fix references in other sheets. */
+    public RefAdjust.Op lastOp;
+
+    /** Style template for a cell that has no stored data (column style wins over row style), or null. */
+    public Cell styleTemplate(int row, int col) {
+        if (colStyles.isEmpty() && rowStyles.isEmpty()) return null;
+        Cell t = colStyles.get(col);
+        return t != null ? t : rowStyles.get(row);
+    }
+
+    private Cell blankCell(int row, int col) {
+        Cell c = new Cell();
+        Cell t = styleTemplate(row, col);
+        if (t != null) c.copyStyleFrom(t);
+        return c;
+    }
 
     /** Operations that would touch more cells than this are refused by the UI. */
     public static final int MAX_OP_CELLS = 1_000_000;
@@ -44,6 +63,10 @@ public class Sheet {
         hiddenCols.addAll(o.hiddenCols);
         merges.clear();
         for (int[] m : o.merges) merges.add(m.clone());
+        colStyles.clear();
+        for (Map.Entry<Integer, Cell> e : o.colStyles.entrySet()) colStyles.put(e.getKey(), e.getValue().copy());
+        rowStyles.clear();
+        for (Map.Entry<Integer, Cell> e : o.rowStyles.entrySet()) rowStyles.put(e.getKey(), e.getValue().copy());
     }
 
     public Sheet(String name, int rowCount, int colCount) {
@@ -67,7 +90,7 @@ public class Sheet {
     /** Returns the stored cell or a fresh unstored empty one. */
     public Cell get(int row, int col) {
         Cell c = cells.get(key(row, col));
-        return c == null ? new Cell() : c;
+        return c == null ? blankCell(row, col) : c;
     }
 
     public Cell getIfPresent(int row, int col) {
@@ -76,7 +99,7 @@ public class Sheet {
 
     public void set(int row, int col, Cell cell) {
         modCount++;
-        if (cell == null || (cell.isEmpty() && !cell.hasStyle())) {
+        if (cell == null || (cell.isEmpty() && !cell.hasStyle() && styleTemplate(row, col) == null)) {
             cells.remove(key(row, col));
         } else {
             cells.put(key(row, col), cell);
@@ -85,7 +108,7 @@ public class Sheet {
 
     public void setRawContent(int row, int col, String rawContent) {
         Cell existing = cells.get(key(row, col));
-        if (existing == null) existing = new Cell();
+        if (existing == null) existing = blankCell(row, col);
         existing.rawContent = rawContent == null ? "" : rawContent;
         existing.importedCache = null;
         set(row, col, existing);
@@ -194,25 +217,30 @@ public class Sheet {
         public List<int[]> merges;
         public Set<Integer> hiddenRows, hiddenCols;
         public Map<Integer, Float> colWidths, rowHeights;
+        public Map<Integer, Cell> colStyles, rowStyles;
         public int cellCount() {
             return cells.size();
         }
     }
 
-    public State saveState() {
+    /** Layout only (no cells): merges, hidden lines, sizes, row/column styles. */
+    public State saveLayout() {
         State st = new State();
-        st.cells = snapshot();
+        st.cells = new HashMap<>();
         st.merges = new ArrayList<>();
         for (int[] m : merges) st.merges.add(m.clone());
         st.hiddenRows = new HashSet<>(hiddenRows);
         st.hiddenCols = new HashSet<>(hiddenCols);
         st.colWidths = new HashMap<>(colWidths);
         st.rowHeights = new HashMap<>(rowHeights);
+        st.colStyles = new HashMap<>();
+        for (Map.Entry<Integer, Cell> e : colStyles.entrySet()) st.colStyles.put(e.getKey(), e.getValue().copy());
+        st.rowStyles = new HashMap<>();
+        for (Map.Entry<Integer, Cell> e : rowStyles.entrySet()) st.rowStyles.put(e.getKey(), e.getValue().copy());
         return st;
     }
 
-    public void restoreState(State st) {
-        restore(st.cells);
+    public void restoreLayout(State st) {
         merges.clear();
         for (int[] m : st.merges) merges.add(m.clone());
         hiddenRows.clear();
@@ -223,6 +251,56 @@ public class Sheet {
         colWidths.putAll(st.colWidths);
         rowHeights.clear();
         rowHeights.putAll(st.rowHeights);
+        colStyles.clear();
+        for (Map.Entry<Integer, Cell> e : st.colStyles.entrySet()) colStyles.put(e.getKey(), e.getValue().copy());
+        rowStyles.clear();
+        for (Map.Entry<Integer, Cell> e : st.rowStyles.entrySet()) rowStyles.put(e.getKey(), e.getValue().copy());
+        modCount++;
+    }
+
+    public boolean sameLayout(State o) {
+        if (merges.size() != o.merges.size()) return false;
+        for (int i = 0; i < merges.size(); i++) {
+            if (!java.util.Arrays.equals(merges.get(i), o.merges.get(i))) return false;
+        }
+        return hiddenRows.equals(o.hiddenRows) && hiddenCols.equals(o.hiddenCols)
+                && colWidths.equals(o.colWidths) && rowHeights.equals(o.rowHeights)
+                && sameStyles(colStyles, o.colStyles) && sameStyles(rowStyles, o.rowStyles);
+    }
+
+    private static boolean sameStyles(Map<Integer, Cell> a, Map<Integer, Cell> b) {
+        if (a.size() != b.size()) return false;
+        for (Map.Entry<Integer, Cell> e : a.entrySet()) {
+            if (!e.getValue().sameStored(b.get(e.getKey()))) return false;
+        }
+        return true;
+    }
+
+    public State saveState() {
+        State st = saveLayout();
+        st.cells = snapshot();
+        return st;
+    }
+
+    public void restoreState(State st) {
+        restore(st.cells);
+        restoreLayout(st);
+    }
+
+    /**
+     * Applies a cell diff (key -> value to put, null = remove) and returns the inverse diff.
+     * Used by undo so a step only stores the cells it changed.
+     */
+    public Map<Long, Cell> swapCells(Map<Long, Cell> diff) {
+        modCount++;
+        Map<Long, Cell> inverse = new HashMap<>();
+        for (Map.Entry<Long, Cell> e : diff.entrySet()) {
+            Cell cur = cells.get(e.getKey());
+            inverse.put(e.getKey(), cur == null ? null : cur.copy());
+            if (e.getValue() == null) cells.remove(e.getKey());
+            else cells.put(e.getKey(), e.getValue().copy());
+        }
+        return inverse;
     }
 
     // ---- merged cells ----
@@ -365,6 +443,17 @@ public class Sheet {
         }
         cells.clear();
         cells.putAll(moved);
+        final RefAdjust.Op op = RefAdjust.cellShift(vertical, insert, start, end, bandStart, bandEnd);
+        lastOp = op;
+        for (Cell cell : cells.values()) {
+            if (cell.isFormula()) {
+                String adj = RefAdjust.apply(cell.rawContent, op, null);
+                if (!adj.equals(cell.rawContent)) {
+                    cell.rawContent = adj;
+                    cell.importedCache = null;
+                }
+            }
+        }
         merges.removeAll(dying);
         int d = insert ? len : -len;
         for (int[] m : moving) {
@@ -416,6 +505,14 @@ public class Sheet {
         }
         hid.clear();
         hid.addAll(nh);
+        Map<Integer, Cell> styles = rows ? rowStyles : colStyles;
+        Map<Integer, Cell> nst = new HashMap<>();
+        for (Map.Entry<Integer, Cell> e : styles.entrySet()) {
+            int np = mapIndex(e.getKey(), at, n, insert);
+            if (np >= 0 && np < limit) nst.put(np, e.getValue());
+        }
+        styles.clear();
+        styles.putAll(nst);
         int lo = rows ? 0 : 1, hi = rows ? 2 : 3;
         for (Iterator<int[]> it = merges.iterator(); it.hasNext(); ) {
             int[] m = it.next();
@@ -444,6 +541,8 @@ public class Sheet {
     private void restructure(boolean rows, int at, int n, boolean insert) {
         modCount++;
         restructureLayout(rows, at, n, insert);
+        final RefAdjust.Op op = insert ? RefAdjust.insert(rows, at, n) : RefAdjust.delete(rows, at, n);
+        lastOp = op;
         Map<Long, Cell> moved = new HashMap<>();
         for (Map.Entry<Long, Cell> e : cells.entrySet()) {
             int r = rowOf(e.getKey()), c = colOf(e.getKey());
@@ -460,15 +559,28 @@ public class Sheet {
             if (newPos >= limit) continue;
             Cell cell = e.getValue();
             if (cell.isFormula()) {
-                cell.rawContent = insert
-                        ? FormulaShifter.onInsert(cell.rawContent, rows, at, n)
-                        : FormulaShifter.onDelete(cell.rawContent, rows, at, n);
+                cell.rawContent = RefAdjust.apply(cell.rawContent, op, null);
                 cell.importedCache = null;
             }
             moved.put(rows ? key(newPos, c) : key(r, newPos), cell);
         }
         cells.clear();
         cells.putAll(moved);
+    }
+
+    /** Fixes references that point at sheet `target` (written Sheet!A1) after it was restructured. */
+    public void applyPrefixed(String target, RefAdjust.Op op) {
+        if (op == null) return;
+        for (Cell cell : cells.values()) {
+            if (cell.isFormula() && cell.rawContent.indexOf('!') >= 0) {
+                String adj = RefAdjust.apply(cell.rawContent, op, target);
+                if (!adj.equals(cell.rawContent)) {
+                    cell.rawContent = adj;
+                    cell.importedCache = null;
+                }
+            }
+        }
+        modCount++;
     }
 
     // ---- A1 helpers ----

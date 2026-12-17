@@ -92,16 +92,19 @@ public class XlsxWriter {
     private String sheetXml(Sheet sheet, boolean valuesOnly) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<worksheet xmlns=\"").append(NS).append("\">");
-        if (!sheet.colWidths.isEmpty() || !sheet.hiddenCols.isEmpty()) {
+        if (!sheet.colWidths.isEmpty() || !sheet.hiddenCols.isEmpty() || !sheet.colStyles.isEmpty()) {
             sb.append("<cols>");
             java.util.TreeSet<Integer> colKeys = new java.util.TreeSet<>(sheet.colWidths.keySet());
             colKeys.addAll(sheet.hiddenCols);
+            colKeys.addAll(sheet.colStyles.keySet());
             for (int col : colKeys) {
                 Float w = sheet.colWidths.get(col);
                 double chars = w == null ? 9.14 : Math.max(1.0, (w - 12.0) / 10.0);
                 sb.append("<col min=\"").append(col + 1).append("\" max=\"").append(col + 1)
                         .append("\" width=\"").append(String.format(java.util.Locale.US, "%.2f", chars)).append("\"");
                 if (w != null) sb.append(" customWidth=\"1\"");
+                Cell ct = sheet.colStyles.get(col);
+                if (ct != null && styleIndex(ct) != 0) sb.append(" style=\"").append(styleIndex(ct)).append("\"");
                 if (sheet.hiddenCols.contains(col)) sb.append(" hidden=\"1\"");
                 sb.append("/>");
             }
@@ -112,11 +115,12 @@ public class XlsxWriter {
         // rows that carry no cells but have a custom height or are hidden still need a <row>
         java.util.TreeSet<Integer> extraRows = new java.util.TreeSet<>(sheet.rowHeights.keySet());
         extraRows.addAll(sheet.hiddenRows);
+        extraRows.addAll(sheet.rowStyles.keySet());
         int currentRow = -1;
         for (Map.Entry<Long, Cell> e : sorted.entrySet()) {
             Cell cell = e.getValue();
-            if (cell.isEmpty() && !cell.hasStyle()) continue;
             int r = Sheet.rowOf(e.getKey()), c = Sheet.colOf(e.getKey());
+            if (cell.isEmpty() && !cell.hasStyle() && sheet.styleTemplate(r, c) == null) continue;
             if (r != currentRow) {
                 if (currentRow >= 0) sb.append("</row>");
                 while (!extraRows.isEmpty() && extraRows.first() < r) {
@@ -157,6 +161,8 @@ public class XlsxWriter {
             sb.append(" ht=\"").append(String.format(java.util.Locale.US, "%.1f", rh / 2.5))
                     .append("\" customHeight=\"1\"");
         }
+        Cell rt = sheet.rowStyles.get(r);
+        if (rt != null && styleIndex(rt) != 0) sb.append(" s=\"").append(styleIndex(rt)).append("\" customFormat=\"1\"");
         if (sheet.hiddenRows.contains(r)) sb.append(" hidden=\"1\"");
         sb.append(">");
     }

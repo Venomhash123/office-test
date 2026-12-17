@@ -26,20 +26,20 @@ You can also open the folder in Android Studio and press Run.
 - Selection: single cell, range (drag after long-press), row / column (tap header), select all, and **multiple ranges**
   (Home > Multi-select, then tap / drag / tap headers to add ranges). Format, clear and size commands apply to every range;
   copy / cut need a single range.
-- Whole-row / column / sheet selections are clamped to the used area for operations (formatting adds a 200-row /
-  26-column margin), so nothing walks a million rows.
-- Cut / copy / paste and Paste Special, Undo / Redo (100 steps, bounded by a 400k-cell memory budget).
+- Selecting whole rows / columns / the sheet and formatting it sets a **column / row style** (like Excel): empty cells show it
+  and anything typed later inherits it. Row styles apply up to 5,000 rows at once. Other bulk operations (clear, copy,
+  sort, fill) work on the used area only, so nothing walks a million rows.
+- Cut / copy / paste and Paste Special; Undo / Redo up to 200 steps. Each step stores only the cells it changed (plus
+  one baseline copy), so big sheets do not eat memory.
 - Fill handle (blue square at the selection corner): drag to auto-fill. Numbers continue as a linear trend, `Item 1`,
   `A-007`, months, weekdays continue, single numbers are copied, formulas get shifted references, styles are copied.
 - Cells tab: insert / delete rows, columns and cells (shift down / right / up / left), Merge & Center / Unmerge,
   hide / unhide rows, columns and sheets (long-press a sheet tab), row height and column width (drag the header border,
   or exact values in points / characters), auto-fit column / row (also double-tap a header border).
-- Merges, hidden rows / columns / sheets, sizes are saved in .xlsx and read back.
+- Formula references are rewritten on every insert / delete, including partial cell shifts, `A:A` / `1:1` ranges and
+  references from other sheets (`Sheet2!A1`). A shift that would cut a merged cell offers to unmerge it first.
+- Merges, hidden rows / columns / sheets, sizes and column / row styles are saved in .xlsx and read back.
 - Formulas accept whole-column and whole-row ranges (`SUM(A:A)`, `SUM(1:1)`).
-
-Known limits: inserting / deleting *cells* (not whole rows / columns) does not rewrite formula references that point at
-the shifted cells; `A:A`-style references are not rewritten when columns are inserted; hiding the whole sheet's rows
-is refused; a merge cannot be cut by a cell shift (unmerge first).
 
 ## Limitations
 

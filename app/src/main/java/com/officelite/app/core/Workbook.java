@@ -58,6 +58,44 @@ public class Workbook {
         return sheets.remove(sheet);
     }
 
+    // Structure edits that also fix references written in other sheets (Sheet1!A1).
+
+    private void fixOthers(Sheet edited) {
+        for (Sheet o : sheets) o.applyPrefixed(edited.name, edited.lastOp);
+    }
+
+    public void insertRows(Sheet s, int at, int n) {
+        s.insertRows(at, n);
+        fixOthers(s);
+    }
+
+    public void deleteRows(Sheet s, int at, int n) {
+        s.deleteRows(at, n);
+        fixOthers(s);
+    }
+
+    public void insertCols(Sheet s, int at, int n) {
+        s.insertCols(at, n);
+        fixOthers(s);
+    }
+
+    public void deleteCols(Sheet s, int at, int n) {
+        s.deleteCols(at, n);
+        fixOthers(s);
+    }
+
+    public boolean insertCells(Sheet s, int r0, int c0, int r1, int c1, boolean shiftDown) {
+        boolean ok = s.insertCells(r0, c0, r1, c1, shiftDown);
+        if (ok) fixOthers(s);
+        return ok;
+    }
+
+    public boolean deleteCells(Sheet s, int r0, int c0, int r1, int c1, boolean shiftUp) {
+        boolean ok = s.deleteCells(r0, c0, r1, c1, shiftUp);
+        if (ok) fixOthers(s);
+        return ok;
+    }
+
     public int visibleCount() {
         int n = 0;
         for (Sheet s : sheets) {
