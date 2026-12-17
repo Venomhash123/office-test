@@ -31,6 +31,10 @@ public class FormulaEngine {
     private static final Pattern CELL = Pattern.compile("^\\$?([A-Z]{1,3})\\$?([0-9]+)(?![A-Z0-9_(])");
     private static final Pattern RANGE = Pattern.compile(
             "^\\$?([A-Z]{1,3})\\$?([0-9]+):\\$?([A-Z]{1,3})\\$?([0-9]+)(?![A-Z0-9_(])");
+    private static final Pattern COLRANGE = Pattern.compile(
+            "^\\$?([A-Z]{1,3}):\\$?([A-Z]{1,3})(?![A-Z0-9_(])");
+    private static final Pattern ROWRANGE = Pattern.compile(
+            "^\\$?([0-9]+):\\$?([0-9]+)(?![A-Z0-9_(.])");
     private static final Pattern NUMBER = Pattern.compile("^(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:E[+-]?[0-9]+)?");
     public static final Pattern NUMERIC_TEXT =
             Pattern.compile("^[-+]?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?$");
@@ -436,6 +440,16 @@ public class FormulaEngine {
                 pos += rm.end();
                 return rect(target, rm.group(1), rm.group(2), rm.group(3), rm.group(4));
             }
+            Matcher colm = COLRANGE.matcher(rest);
+            if (colm.find()) {
+                pos += colm.end();
+                return rect(target, colm.group(1), "1", colm.group(2), String.valueOf(target.rowCount));
+            }
+            Matcher rowm = ROWRANGE.matcher(rest);
+            if (rowm.find()) {
+                pos += rowm.end();
+                return rect(target, "A", rowm.group(1), Sheet.colToLetters(target.colCount - 1), rowm.group(2));
+            }
             Matcher cm = CELL.matcher(rest);
             if (cm.find()) {
                 int after = pos + cm.end();
@@ -464,6 +478,11 @@ public class FormulaEngine {
                 if (skip == 0) throw new FormulaError("#REF!");
                 r.r1 = r.c1 = 0;
                 r.r2 = r.c2 = -1;
+            }
+            // Huge ranges (A:A, 1:1, A1:XFD1048576): only the used area can hold data.
+            if ((long) (r.r2 - r.r1 + 1) * (r.c2 - r.c1 + 1) > 200_000L) {
+                r.r2 = Math.min(r.r2, Math.max(r.r1, t.usedMaxRow()));
+                r.c2 = Math.min(r.c2, Math.max(r.c1, t.usedMaxCol()));
             }
             return r;
         }

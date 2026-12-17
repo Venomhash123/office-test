@@ -65,9 +65,13 @@ public class XlsxReader {
             path = path.replace("xl/../", "");
             byte[] data = files.get(path);
             if (data == null) continue; // chartsheets etc.
-            wb.sheets.add(parseSheet(name, data, shared));
+            Sheet parsed = parseSheet(name, data, shared);
+            String state = se.getAttribute("state");
+            parsed.hidden = "hidden".equals(state) || "veryHidden".equals(state);
+            wb.sheets.add(parsed);
         }
-        if (wb.sheets.isEmpty()) wb.sheets.add(new Sheet("Sheet1", Workbook.DEFAULT_ROWS, Workbook.DEFAULT_COLS));
+        if (wb.sheets.isEmpty()) wb.sheets.add(new Sheet("Sheet1", Workbook.MAX_ROWS, Workbook.MAX_COLS));
+        wb.firstVisible(); // a workbook must show at least one sheet
         return wb;
     }
 
@@ -420,8 +424,8 @@ public class XlsxReader {
             loaded.add(new Object[]{rc[0], rc[1], cell});
         }
 
-        int rows = Math.max(Workbook.DEFAULT_ROWS, maxRow + 101);
-        int cols = Math.max(Workbook.DEFAULT_COLS, maxCol + 11);
+        int rows = Workbook.MAX_ROWS;
+        int cols = Workbook.MAX_COLS;
         Sheet sheet = new Sheet(name == null || name.isEmpty() ? "Sheet" : name, rows, cols);
         for (Object[] o : loaded) sheet.set((Integer) o[0], (Integer) o[1], (Cell) o[2]);
 
@@ -430,7 +434,12 @@ public class XlsxReader {
             Element ce = (Element) colNodes.item(i);
             try {
                 int min = Integer.parseInt(ce.getAttribute("min")) - 1;
-                int max = Math.min(Integer.parseInt(ce.getAttribute("max")) - 1, min + 200);
+                int maxAll = Integer.parseInt(ce.getAttribute("max")) - 1;
+                if (isTrue(ce.getAttribute("hidden"))) {
+                    for (int c = Math.max(0, min); c <= maxAll && c < cols; c++) sheet.hiddenCols.add(c);
+                }
+                if (ce.getAttribute("width").isEmpty()) continue;
+                int max = Math.min(maxAll, min + 200);
                 double chars = Double.parseDouble(ce.getAttribute("width"));
                 float dp = (float) Math.max(20, Math.min(600, chars * 10 + 12));
                 for (int c = Math.max(0, min); c <= max && c < cols; c++) sheet.colWidths.put(c, dp);
@@ -441,6 +450,14 @@ public class XlsxReader {
         NodeList rowNodes = doc.getElementsByTagName("row");
         for (int i = 0; i < rowNodes.getLength(); i++) {
             Element re = (Element) rowNodes.item(i);
+            if (isTrue(re.getAttribute("hidden"))) {
+                try {
+                    int hr = Integer.parseInt(re.getAttribute("r")) - 1;
+                    if (hr >= 0 && hr < rows) sheet.hiddenRows.add(hr);
+                } catch (NumberFormatException ignored) {
+                    // skip malformed row
+                }
+            }
             if (!"1".equals(re.getAttribute("customHeight")) || re.getAttribute("ht").isEmpty()) continue;
             try {
                 int r = Integer.parseInt(re.getAttribute("r")) - 1;
@@ -450,7 +467,23 @@ public class XlsxReader {
                 // skip malformed row definition
             }
         }
+        NodeList mergeNodes = doc.getElementsByTagName("mergeCell");
+        for (int i = 0; i < mergeNodes.getLength(); i++) {
+            String ref = ((Element) mergeNodes.item(i)).getAttribute("ref");
+            int colon = ref.indexOf(':');
+            if (colon < 0) continue;
+            int[] a = parseRef(ref.substring(0, colon)), b = parseRef(ref.substring(colon + 1));
+            if (a == null || b == null) continue;
+            int r0 = Math.min(a[0], b[0]), r1 = Math.max(a[0], b[0]);
+            int c0 = Math.min(a[1], b[1]), c1 = Math.max(a[1], b[1]);
+            if (r1 >= rows || c1 >= cols) continue;
+            if (r0 != r1 || c0 != c1) sheet.merges.add(new int[]{r0, c0, r1, c1});
+        }
         return sheet;
+    }
+
+    private static boolean isTrue(String v) {
+        return "1".equals(v) || "true".equalsIgnoreCase(v);
     }
 
     /** Text that merely looks like a number stays text (IDs like 007). */

@@ -3,6 +3,7 @@ package com.officelite.app.sheet;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.util.AttributeSet;
 import android.view.GestureDetector;
@@ -12,33 +13,54 @@ import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.widget.OverScroller;
 
+import com.officelite.app.core.AxisLayout;
 import com.officelite.app.core.Cell;
+import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.Sheet;
 import com.officelite.app.core.Workbook;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 /**
- * Spreadsheet grid with its own scrolling: pinch zoom, per-column widths (drag the header
- * border or double-tap it to auto-fit), frozen row/column headers, fling, tap to select,
- * long-press + drag to select a range, header taps to select a whole row/column.
- * Only visible cells are drawn, so large sheets stay fast.
+ * Spreadsheet grid for up to 1,048,576 x 16,384 cells. Only visible cells are drawn and row /
+ * column positions come from {@link AxisLayout}, so the grid size costs nothing.
+ *
+ * Features: own scrolling + fling, pinch zoom, tap / long-press-drag / header selection,
+ * multi-range selection ("multi-select" mode), drag-to-resize column and row borders
+ * (double-tap = auto-fit), hidden rows/columns, merged cells and a fill handle that
+ * auto-fills series (the actual fill is done by the activity through the Listener).
  */
 public class SpreadsheetView extends View {
 
     public interface Listener {
         void onSelectionChanged();
 
-        /** Column width, row height or zoom changed. */
+        /** Column width, row height, hidden state or zoom changed. */
         default void onLayoutChanged() {
         }
 
         /** Zoom level changed (pinch or buttons). */
         default void onZoomChanged() {
         }
+
+        /** Called right before the view itself changes sheet structure (sizes, hide...), for undo. */
+        default void onBeforeChange() {
+        }
+
+        /** The fill handle was dragged: fill `count` rows/columns beyond the range in direction dir. */
+        default void onFillRequested(int r0, int c0, int r1, int c1, int dir, int count) {
+        }
     }
 
     public static final float MIN_ZOOM = 0.4f, MAX_ZOOM = 3f;
-    private static final float DEF_COL_DP = 100f, DEF_ROW_DP = 38f;
+    public static final float DEF_COL_DP = 100f, DEF_ROW_DP = 38f;
+    private static final float BIG = 100000f;
 
     private Workbook workbook;
     private Sheet sheet;
@@ -47,13 +69,22 @@ public class SpreadsheetView extends View {
 
     private float density;
     private float headerW, headerH, textPx, pad;
-    private float offX, offY;
+    private double offX, offY;
     private float zoom = 1f;
-    private float[] colX = new float[]{0}, rowY = new float[]{0};
+    private final AxisLayout colsL = new AxisLayout(), rowsL = new AxisLayout();
 
     private int anchorRow, anchorCol, curRow, curCol;
+    /** Earlier ranges of a multi-range selection: {r0, c0, r1, c1}. */
+    private final List<int[]> extra = new ArrayList<>();
+    private boolean multiMode;
     private boolean rangeMode, dragSelecting;
-    private int resizingCol = -1;
+    private int resizingCol = -1, resizingRow = -1;
+    private boolean resizePushed;
+
+    // fill handle drag
+    private boolean fillDragging, fillMoved;
+    private int fillDir = -1, fillCount;
+    private float downX, downY;
 
     private GestureDetector detector;
     private ScaleGestureDetector scaleDetector;
@@ -66,6 +97,7 @@ public class SpreadsheetView extends View {
     private final Paint headerText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cellBorder = new Paint();
+    private final Paint dashed = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public SpreadsheetView(Context context) {
         this(context, null);
@@ -78,7 +110,7 @@ public class SpreadsheetView extends View {
 
     private void init(Context context) {
         density = context.getResources().getDisplayMetrics().density;
-        headerW = 44 * density;
+        headerW = 48 * density;
         headerH = 30 * density;
         textPx = 15 * density;
         pad = 6 * density;
@@ -93,12 +125,17 @@ public class SpreadsheetView extends View {
         cellBorder.setStyle(Paint.Style.STROKE);
         cellBorder.setColor(Color.BLACK);
         cellBorder.setStrokeWidth(Math.max(1f, density));
+        dashed.setStyle(Paint.Style.STROKE);
+        dashed.setColor(Color.rgb(26, 115, 232));
+        dashed.setStrokeWidth(2f * density);
+        dashed.setPathEffect(new DashPathEffect(new float[]{8 * density, 6 * density}, 0));
 
         scroller = new OverScroller(context);
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScaleBegin(ScaleGestureDetector d) {
                 resizingCol = -1;
+                resizingRow = -1;
                 dragSelecting = false;
                 scroller.forceFinished(true);
                 return true;
@@ -114,14 +151,22 @@ public class SpreadsheetView extends View {
             @Override
             public boolean onDown(MotionEvent e) {
                 scroller.forceFinished(true);
-                resizingCol = headerBorderAt(e.getX(), e.getY());
+                resizingCol = headerColBorderAt(e.getX(), e.getY());
+                resizingRow = resizingCol >= 0 ? -1 : headerRowBorderAt(e.getX(), e.getY());
+                resizePushed = false;
                 return true;
             }
 
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 if (resizingCol >= 0) {
+                    pushOnce();
                     resizeColumnBy(resizingCol, -dx);
+                    return true;
+                }
+                if (resizingRow >= 0) {
+                    pushOnce();
+                    resizeRowBy(resizingRow, -dy);
                     return true;
                 }
                 offX += dx;
@@ -133,7 +178,7 @@ public class SpreadsheetView extends View {
 
             @Override
             public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-                if (resizingCol >= 0) return true;
+                if (resizingCol >= 0 || resizingRow >= 0) return true;
                 scroller.fling((int) offX, (int) offY, (int) -vx, (int) -vy, 0, maxOffX(), 0, maxOffY());
                 postInvalidateOnAnimation();
                 return true;
@@ -141,16 +186,21 @@ public class SpreadsheetView extends View {
 
             @Override
             public boolean onSingleTapUp(MotionEvent e) {
-                if (resizingCol < 0) handleTap(e.getX(), e.getY());
+                if (resizingCol < 0 && resizingRow < 0) handleTap(e.getX(), e.getY());
                 return true;
             }
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
                 if (sheet == null) return false;
-                int border = headerBorderAt(e.getX(), e.getY());
-                if (border >= 0) {
-                    autoFitColumns(border, border);
+                int bc = headerColBorderAt(e.getX(), e.getY());
+                if (bc >= 0) {
+                    autoFitColumns(bc, bc);
+                    return true;
+                }
+                int br = headerRowBorderAt(e.getX(), e.getY());
+                if (br >= 0) {
+                    autoFitRows(br, br);
                     return true;
                 }
                 if (e.getY() < headerH && e.getX() > headerW) {
@@ -159,14 +209,31 @@ public class SpreadsheetView extends View {
                     else autoFitColumns(c, c);
                     return true;
                 }
+                if (e.getX() < headerW && e.getY() > headerH) {
+                    int r = rowAt(e.getY());
+                    if (r >= selMinRow() && r <= selMaxRow()) autoFitRows(selMinRow(), selMaxRow());
+                    else autoFitRows(r, r);
+                    return true;
+                }
                 return false;
             }
 
             @Override
             public void onLongPress(MotionEvent e) {
-                if (resizingCol < 0) startDragSelect(e.getX(), e.getY());
+                if (resizingCol < 0 && resizingRow < 0) startDragSelect(e.getX(), e.getY());
             }
         });
+    }
+
+    private void before() {
+        if (listener != null) listener.onBeforeChange();
+    }
+
+    private void pushOnce() {
+        if (!resizePushed) {
+            resizePushed = true;
+            before();
+        }
     }
 
     // ---------------- data ----------------
@@ -178,8 +245,10 @@ public class SpreadsheetView extends View {
         anchorCol = curCol = 0;
         offX = offY = 0;
         rangeMode = false;
+        extra.clear();
         rebuildLayout();
         engine.recalculate(wb);
+        snapToMerges();
         invalidate();
         notifySelection();
     }
@@ -201,39 +270,31 @@ public class SpreadsheetView extends View {
         invalidate();
     }
 
+    /** Re-reads sizes / hidden / merges from the sheet (after undo, paste, structure changes). */
+    public void refreshLayout() {
+        if (sheet == null) return;
+        relayout();
+    }
+
     // ---------------- layout, zoom, sizes ----------------
 
-    private float colWidthPx(int c) {
-        Float w = sheet.colWidths.get(c);
-        return (w != null ? w : DEF_COL_DP) * density * zoom;
-    }
-
-    private float rowHeightPx(int r) {
-        Float h = sheet.rowHeights.get(r);
-        return (h != null ? h : DEF_ROW_DP) * density * zoom;
-    }
-
     private void rebuildLayout() {
-        if (sheet == null) {
-            colX = new float[]{0};
-            rowY = new float[]{0};
-            return;
-        }
-        colX = new float[sheet.colCount + 1];
-        for (int c = 0; c < sheet.colCount; c++) colX[c + 1] = colX[c] + colWidthPx(c);
-        rowY = new float[sheet.rowCount + 1];
-        for (int r = 0; r < sheet.rowCount; r++) rowY[r + 1] = rowY[r] + rowHeightPx(r);
+        if (sheet == null) return;
+        double scale = density * zoom;
+        colsL.rebuild(sheet.colCount, DEF_COL_DP * scale, sheet.colWidths, sheet.hiddenCols, scale);
+        rowsL.rebuild(sheet.rowCount, DEF_ROW_DP * scale, sheet.rowHeights, sheet.hiddenRows, scale);
     }
 
-    private static int indexAt(float[] a, float pos) {
-        int lo = 0, hi = a.length - 2;
-        if (hi < 0) return 0;
-        while (lo < hi) {
-            int mid = (lo + hi + 1) >>> 1;
-            if (a[mid] <= pos) lo = mid;
-            else hi = mid - 1;
-        }
-        return lo;
+    private float X(int c) {
+        return headerW + (float) (colsL.start(c) - offX);
+    }
+
+    private float Y(int r) {
+        return headerH + (float) (rowsL.start(r) - offY);
+    }
+
+    private static float clampPx(float v) {
+        return Math.max(-BIG, Math.min(BIG, v));
     }
 
     public float getZoom() {
@@ -251,8 +312,8 @@ public class SpreadsheetView extends View {
     private void setZoomAround(float z, float fx, float fy) {
         z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
         if (Math.abs(z - zoom) < 0.001f) return;
-        float k = z / zoom;
-        float cx = fx - headerW + offX, cy = fy - headerH + offY;
+        double k = z / zoom;
+        double cx = fx - headerW + offX, cy = fy - headerH + offY;
         zoom = z;
         if (sheet != null) {
             rebuildLayout();
@@ -264,17 +325,46 @@ public class SpreadsheetView extends View {
         if (listener != null) listener.onZoomChanged();
     }
 
-    /** Sets the width of every selected column, in dp at 100% zoom. */
-    public void setColumnWidthDp(int dp) {
+    public float getColumnWidthDp(int c) {
+        Float w = sheet.colWidths.get(c);
+        return w != null ? w : DEF_COL_DP;
+    }
+
+    public float getRowHeightDp(int r) {
+        Float h = sheet.rowHeights.get(r);
+        return h != null ? h : DEF_ROW_DP;
+    }
+
+    /** Whole-sheet selections would create millions of entries; limit to the used area then. */
+    private int clampSizeEnd(boolean rows, int a, int b) {
+        if (b - a + 1 <= 5000) return b;
+        int used = rows ? sheet.usedMaxRow() : sheet.usedMaxCol();
+        return Math.max(a, Math.min(b, used));
+    }
+
+    /** Sets the width (dp at 100% zoom) of the selected columns; dp <= 0 resets to default. */
+    public void setColumnWidthDp(float dp) {
         if (sheet == null) return;
-        for (int c = selMinCol(); c <= selMaxCol(); c++) sheet.colWidths.put(c, (float) dp);
+        before();
+        for (int[] rg : selectionRanges()) {
+            for (int c = rg[1]; c <= clampSizeEnd(false, rg[1], rg[3]); c++) {
+                if (dp <= 0) sheet.colWidths.remove(c);
+                else sheet.colWidths.put(c, Math.max(4f, Math.min(1000f, dp)));
+            }
+        }
         relayout();
     }
 
-    /** Sets the height of every selected row, in dp at 100% zoom. */
-    public void setRowHeightDp(int dp) {
+    /** Sets the height (dp at 100% zoom) of the selected rows; dp <= 0 resets to default. */
+    public void setRowHeightDp(float dp) {
         if (sheet == null) return;
-        for (int r = selMinRow(); r <= selMaxRow(); r++) sheet.rowHeights.put(r, (float) dp);
+        before();
+        for (int[] rg : selectionRanges()) {
+            for (int r = rg[0]; r <= clampSizeEnd(true, rg[0], rg[2]); r++) {
+                if (dp <= 0) sheet.rowHeights.remove(r);
+                else sheet.rowHeights.put(r, Math.max(4f, Math.min(800f, dp)));
+            }
+        }
         relayout();
     }
 
@@ -282,15 +372,17 @@ public class SpreadsheetView extends View {
     public void fitRowsToFont(int fontPt) {
         if (sheet == null) return;
         float need = Math.max(DEF_ROW_DP, (fontPt == 0 ? 11 : fontPt) * 3.1f);
-        for (int r = selMinRow(); r <= selMaxRow(); r++) {
-            Float cur = sheet.rowHeights.get(r);
-            if (cur == null || cur < need) sheet.rowHeights.put(r, need);
+        for (int[] rg : selectionRanges()) {
+            for (int r = rg[0]; r <= clampSizeEnd(true, rg[0], rg[2]); r++) {
+                Float cur = sheet.rowHeights.get(r);
+                if (cur == null || cur < need) sheet.rowHeights.put(r, need);
+            }
         }
         relayout();
     }
 
     private void relayout() {
-        float ox = offX, oy = offY;
+        double ox = offX, oy = offY;
         rebuildLayout();
         offX = ox;
         offY = oy;
@@ -299,34 +391,82 @@ public class SpreadsheetView extends View {
         notifyLayout();
     }
 
-    private int headerBorderAt(float x, float y) {
+    private int headerColBorderAt(float x, float y) {
         if (sheet == null || y > headerH || x <= headerW) return -1;
         float slop = 14 * density;
         int c = colAt(x);
-        float right = headerW + colX[c + 1] - offX, left = headerW + colX[c] - offX;
+        float right = X(c + 1), left = X(c);
         if (Math.abs(x - right) < slop) return c;
-        if (c > 0 && Math.abs(x - left) < slop) return c - 1;
+        if (Math.abs(x - left) < slop) {
+            int p = colsL.nextVisible(c, -1);
+            if (p != c) return p;
+        }
         return -1;
     }
 
+    private int headerRowBorderAt(float x, float y) {
+        if (sheet == null || x > headerW || y <= headerH) return -1;
+        float slop = 12 * density;
+        int r = rowAt(y);
+        float bottom = Y(r + 1), top = Y(r);
+        if (Math.abs(y - bottom) < slop) return r;
+        if (Math.abs(y - top) < slop) {
+            int p = rowsL.nextVisible(r, -1);
+            if (p != r) return p;
+        }
+        return -1;
+    }
+
+    private boolean fullColumnsSelected() {
+        return selMinRow() == 0 && selMaxRow() == sheet.rowCount - 1;
+    }
+
+    private boolean fullRowsSelected() {
+        return selMinCol() == 0 && selMaxCol() == sheet.colCount - 1;
+    }
+
     private void resizeColumnBy(int c, float deltaPx) {
-        float cur = sheet.colWidths.containsKey(c) ? sheet.colWidths.get(c) : DEF_COL_DP;
-        float dp = Math.max(20f, Math.min(600f, cur + deltaPx / (density * zoom)));
-        sheet.colWidths.put(c, dp);
+        float cur = getColumnWidthDp(c);
+        float dp = Math.max(8f, Math.min(1000f, cur + deltaPx / (density * zoom)));
+        if (fullColumnsSelected() && c >= selMinCol() && c <= selMaxCol()) {
+            for (int k = selMinCol(); k <= clampSizeEnd(false, selMinCol(), selMaxCol()); k++) {
+                sheet.colWidths.put(k, dp);
+            }
+        } else {
+            sheet.colWidths.put(c, dp);
+        }
         relayout();
     }
 
-    /** Sizes columns c0..c1 to fit their widest cell. */
+    private void resizeRowBy(int r, float deltaPx) {
+        float cur = getRowHeightDp(r);
+        float dp = Math.max(6f, Math.min(800f, cur + deltaPx / (density * zoom)));
+        if (fullRowsSelected() && r >= selMinRow() && r <= selMaxRow()) {
+            for (int k = selMinRow(); k <= clampSizeEnd(true, selMinRow(), selMaxRow()); k++) {
+                sheet.rowHeights.put(k, dp);
+            }
+        } else {
+            sheet.rowHeights.put(r, dp);
+        }
+        relayout();
+    }
+
+    /** Sizes columns c0..c1 to fit their widest cell (merged cells are ignored). */
     public void autoFitColumns(int c0, int c1) {
         if (sheet == null) return;
         c0 = Math.max(0, c0);
         c1 = Math.min(sheet.colCount - 1, c1);
+        if (c1 - c0 > 5000) c1 = Math.max(c0, Math.min(c1, sheet.usedMaxCol()));
+        before();
         float[] best = new float[c1 - c0 + 1];
         for (Long k : sheet.snapshotKeys()) {
             int c = Sheet.colOf(k);
             if (c < c0 || c > c1) continue;
-            Cell cell = sheet.getIfPresent(Sheet.rowOf(k), c);
+            int r = Sheet.rowOf(k);
+            Cell cell = sheet.getIfPresent(r, c);
             if (cell == null || cell.isEmpty()) continue;
+            int[] m = sheet.mergeAt(r, c);
+            if (m != null && m[1] != m[3]) continue;
             String s = cell.displayText();
             if (s.isEmpty()) continue;
             styleText(measure, cell, 1f);
@@ -334,8 +474,43 @@ public class SpreadsheetView extends View {
             if (w > best[c - c0]) best[c - c0] = w;
         }
         for (int c = c0; c <= c1; c++) {
-            float dp = best[c - c0] == 0 ? DEF_COL_DP : Math.max(40f, Math.min(500f, best[c - c0] / density + 6f));
-            sheet.colWidths.put(c, dp);
+            if (best[c - c0] == 0) {
+                sheet.colWidths.remove(c);
+            } else {
+                sheet.colWidths.put(c, Math.max(40f, Math.min(500f, best[c - c0] / density + 6f)));
+            }
+        }
+        relayout();
+    }
+
+    /** Sizes rows r0..r1 to fit their tallest font (rows without content return to default height). */
+    public void autoFitRows(int r0, int r1) {
+        if (sheet == null) return;
+        r0 = Math.max(0, r0);
+        r1 = Math.min(sheet.rowCount - 1, r1);
+        before();
+        Map<Integer, Integer> maxPt = new HashMap<>();
+        for (Long k : sheet.snapshotKeys()) {
+            int r = Sheet.rowOf(k);
+            if (r < r0 || r > r1) continue;
+            Cell cell = sheet.getIfPresent(r, Sheet.colOf(k));
+            if (cell == null || cell.isEmpty()) continue;
+            int pt = cell.fontSize == 0 ? 11 : cell.fontSize;
+            Integer cur = maxPt.get(r);
+            if (cur == null || pt > cur) maxPt.put(r, pt);
+        }
+        Set<Integer> touch = new HashSet<>(maxPt.keySet());
+        for (Integer r : sheet.rowHeights.keySet()) {
+            if (r >= r0 && r <= r1) touch.add(r);
+        }
+        if (r1 - r0 < 5000) {
+            for (int r = r0; r <= r1; r++) touch.add(r);
+        }
+        for (int r : touch) {
+            Integer pt = maxPt.get(r);
+            float need = pt == null ? DEF_ROW_DP : Math.max(DEF_ROW_DP, pt * 3.1f);
+            if (need <= DEF_ROW_DP + 0.01f) sheet.rowHeights.remove(r);
+            else sheet.rowHeights.put(r, need);
         }
         relayout();
     }
@@ -344,8 +519,116 @@ public class SpreadsheetView extends View {
         autoFitColumns(selMinCol(), selMaxCol());
     }
 
+    public void autoFitSelectedRows() {
+        autoFitRows(selMinRow(), selMaxRow());
+    }
+
     public void autoFitAll() {
-        if (sheet != null) autoFitColumns(0, Math.max(0, sheet.usedMaxCol()));
+        if (sheet == null) return;
+        autoFitColumns(0, Math.max(0, sheet.usedMaxCol()));
+        autoFitRows(0, Math.max(0, sheet.usedMaxRow()));
+    }
+
+    // ---------------- hide / unhide ----------------
+
+    /** Hides the selected rows. Returns false if the selection is too large or covers everything. */
+    public boolean hideSelectedRows() {
+        if (sheet == null) return false;
+        for (int[] rg : selectionRanges()) {
+            if (rg[2] - rg[0] + 1 > 100000) return false;
+        }
+        before();
+        for (int[] rg : selectionRanges()) sheet.setRowsHidden(rg[0], rg[2], true);
+        relayout();
+        moveSelectionToVisible();
+        return true;
+    }
+
+    public boolean hideSelectedCols() {
+        if (sheet == null) return false;
+        for (int[] rg : selectionRanges()) {
+            if (rg[3] - rg[1] + 1 > sheet.colCount - 1) return false;
+        }
+        before();
+        for (int[] rg : selectionRanges()) sheet.setColsHidden(rg[1], rg[3], true);
+        relayout();
+        moveSelectionToVisible();
+        return true;
+    }
+
+    /** Unhides hidden rows inside the selection (select the rows around them first). */
+    public int unhideSelectedRows() {
+        if (sheet == null) return 0;
+        int n = 0;
+        before();
+        for (int[] rg : selectionRanges()) {
+            for (Integer r : new ArrayList<>(sheet.hiddenRows)) {
+                if (r >= rg[0] && r <= rg[2]) {
+                    sheet.hiddenRows.remove(r);
+                    n++;
+                }
+            }
+        }
+        relayout();
+        return n;
+    }
+
+    public int unhideSelectedCols() {
+        if (sheet == null) return 0;
+        int n = 0;
+        before();
+        for (int[] rg : selectionRanges()) {
+            for (Integer c : new ArrayList<>(sheet.hiddenCols)) {
+                if (c >= rg[1] && c <= rg[3]) {
+                    sheet.hiddenCols.remove(c);
+                    n++;
+                }
+            }
+        }
+        relayout();
+        return n;
+    }
+
+    public void unhideAll() {
+        if (sheet == null) return;
+        before();
+        sheet.hiddenRows.clear();
+        sheet.hiddenCols.clear();
+        relayout();
+    }
+
+    private void moveSelectionToVisible() {
+        int r = rowsL.isHidden(anchorRow) ? rowsL.nextVisible(anchorRow, 1) : anchorRow;
+        if (rowsL.isHidden(r)) r = rowsL.nextVisible(anchorRow, -1);
+        int c = colsL.isHidden(anchorCol) ? colsL.nextVisible(anchorCol, 1) : anchorCol;
+        if (colsL.isHidden(c)) c = colsL.nextVisible(anchorCol, -1);
+        selectCell(r, c);
+    }
+
+    // ---------------- merge ----------------
+
+    /** Merges the selected range (Excel "Merge & Center" without the centring). */
+    public boolean mergeSelection() {
+        if (sheet == null) return false;
+        int r0 = selMinRow(), c0 = selMinCol(), r1 = selMaxRow(), c1 = selMaxCol();
+        if (r0 == r1 && c0 == c1) return false;
+        if ((long) (r1 - r0 + 1) * (c1 - c0 + 1) > Sheet.MAX_OP_CELLS) return false;
+        before();
+        boolean ok = sheet.merge(r0, c0, r1, c1);
+        relayout();
+        snapToMerges();
+        invalidate();
+        notifySelection();
+        return ok;
+    }
+
+    public int unmergeSelection() {
+        if (sheet == null) return 0;
+        before();
+        int n = sheet.unmerge(selMinRow(), selMinCol(), selMaxRow(), selMaxCol());
+        invalidate();
+        notifyLayout();
+        return n;
     }
 
     // ---------------- selection API ----------------
@@ -374,6 +657,26 @@ public class SpreadsheetView extends View {
         return Math.max(anchorCol, curCol);
     }
 
+    /** All selected ranges as {r0, c0, r1, c1}; the last one is the current range. */
+    public List<int[]> selectionRanges() {
+        List<int[]> out = new ArrayList<>(extra);
+        out.add(new int[]{selMinRow(), selMinCol(), selMaxRow(), selMaxCol()});
+        return out;
+    }
+
+    public boolean isMultiRange() {
+        return !extra.isEmpty();
+    }
+
+    public void setMultiSelect(boolean on) {
+        multiMode = on;
+        invalidate();
+    }
+
+    public boolean isMultiSelect() {
+        return multiMode;
+    }
+
     public String activeCellRawContent() {
         return sheet == null ? "" : sheet.get(anchorRow, anchorCol).rawContent;
     }
@@ -388,24 +691,79 @@ public class SpreadsheetView extends View {
     }
 
     public void selectCell(int row, int col) {
+        extra.clear();
         anchorRow = curRow = clamp(row, 0, sheet.rowCount - 1);
         anchorCol = curCol = clamp(col, 0, sheet.colCount - 1);
+        snapToMerges();
         ensureVisible(anchorRow, anchorCol);
         invalidate();
         notifySelection();
     }
 
+    /** Moves the active cell, skipping hidden rows / columns. */
     public void moveSelection(int dRow, int dCol) {
-        selectCell(anchorRow + dRow, anchorCol + dCol);
+        int r = anchorRow, c = anchorCol;
+        if (dRow != 0) r = rowsL.nextVisible(anchorRow, dRow > 0 ? 1 : -1);
+        if (dCol != 0) c = colsL.nextVisible(anchorCol, dCol > 0 ? 1 : -1);
+        selectCell(r, c);
+    }
+
+    /** Selects a range and scrolls so its top-left cell is visible (centred when far away). */
+    public void selectRange(int r0, int c0, int r1, int c1, boolean center) {
+        if (sheet == null) return;
+        extra.clear();
+        anchorRow = clamp(Math.min(r0, r1), 0, sheet.rowCount - 1);
+        anchorCol = clamp(Math.min(c0, c1), 0, sheet.colCount - 1);
+        curRow = clamp(Math.max(r0, r1), 0, sheet.rowCount - 1);
+        curCol = clamp(Math.max(c0, c1), 0, sheet.colCount - 1);
+        snapToMerges();
+        if (center) scrollToCenter(anchorRow, anchorCol);
+        else ensureVisible(anchorRow, anchorCol);
+        invalidate();
+        notifySelection();
     }
 
     public void selectAll() {
+        extra.clear();
         anchorRow = 0;
         anchorCol = 0;
         curRow = sheet.rowCount - 1;
         curCol = sheet.colCount - 1;
         invalidate();
         notifySelection();
+    }
+
+    private void snapToMerges() {
+        if (sheet == null || sheet.merges.isEmpty()) return;
+        int r0 = selMinRow(), r1 = selMaxRow(), c0 = selMinCol(), c1 = selMaxCol();
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (int[] m : sheet.merges) {
+                if (m[0] <= r1 && m[2] >= r0 && m[1] <= c1 && m[3] >= c0) {
+                    if (m[0] < r0) {
+                        r0 = m[0];
+                        changed = true;
+                    }
+                    if (m[2] > r1) {
+                        r1 = m[2];
+                        changed = true;
+                    }
+                    if (m[1] < c0) {
+                        c0 = m[1];
+                        changed = true;
+                    }
+                    if (m[3] > c1) {
+                        c1 = m[3];
+                        changed = true;
+                    }
+                }
+            }
+        }
+        anchorRow = r0;
+        anchorCol = c0;
+        curRow = r1;
+        curCol = c1;
     }
 
     private void notifySelection() {
@@ -423,11 +781,11 @@ public class SpreadsheetView extends View {
     // ---------------- scrolling ----------------
 
     private int maxOffX() {
-        return (int) Math.max(0, colX[colX.length - 1] - (getWidth() - headerW));
+        return (int) Math.max(0, Math.min(Integer.MAX_VALUE - 1, colsL.total() - (getWidth() - headerW)));
     }
 
     private int maxOffY() {
-        return (int) Math.max(0, rowY[rowY.length - 1] - (getHeight() - headerH));
+        return (int) Math.max(0, Math.min(Integer.MAX_VALUE - 1, rowsL.total() - (getHeight() - headerH)));
     }
 
     private void clampScroll() {
@@ -453,25 +811,39 @@ public class SpreadsheetView extends View {
     }
 
     private void ensureVisible(int row, int col) {
-        float viewW = getWidth() - headerW, viewH = getHeight() - headerH;
+        double viewW = getWidth() - headerW, viewH = getHeight() - headerH;
         if (viewW <= 0 || viewH <= 0) return;
-        float left = colX[col], right = colX[col + 1];
+        double left = colsL.start(col), right = colsL.start(col + 1);
         if (left < offX) offX = left;
-        else if (right > offX + viewW) offX = right - viewW;
-        float top = rowY[row], bottom = rowY[row + 1];
+        else if (right > offX + viewW) offX = Math.min(left, right - viewW);
+        double top = rowsL.start(row), bottom = rowsL.start(row + 1);
         if (top < offY) offY = top;
-        else if (bottom > offY + viewH) offY = bottom - viewH;
+        else if (bottom > offY + viewH) offY = Math.min(top, bottom - viewH);
+        clampScroll();
+    }
+
+    private void scrollToCenter(int row, int col) {
+        double viewW = getWidth() - headerW, viewH = getHeight() - headerH;
+        if (viewW <= 0 || viewH <= 0) return;
+        offX = colsL.start(col) - (viewW - colsL.size(col)) / 2;
+        offY = rowsL.start(row) - (viewH - rowsL.size(row)) / 2;
         clampScroll();
     }
 
     // ---------------- touch ----------------
 
     private int colAt(float x) {
-        return clamp(indexAt(colX, x - headerW + offX), 0, sheet.colCount - 1);
+        return clamp(colsL.indexAt(x - headerW + offX), 0, sheet.colCount - 1);
     }
 
     private int rowAt(float y) {
-        return clamp(indexAt(rowY, y - headerH + offY), 0, sheet.rowCount - 1);
+        return clamp(rowsL.indexAt(y - headerH + offY), 0, sheet.rowCount - 1);
+    }
+
+    /** Starts a new selection: keeps the old one as an extra range in multi-select mode. */
+    private void beginNewSelection() {
+        if (multiMode) extra.add(new int[]{selMinRow(), selMinCol(), selMaxRow(), selMaxCol()});
+        else extra.clear();
     }
 
     private void handleTap(float x, float y) {
@@ -481,16 +853,20 @@ public class SpreadsheetView extends View {
             selectAll();
         } else if (inColHeader) {
             int c = colAt(x);
+            beginNewSelection();
             anchorRow = 0;
             curRow = sheet.rowCount - 1;
             anchorCol = curCol = c;
+            snapToMerges();
             invalidate();
             notifySelection();
         } else if (inRowHeader) {
             int r = rowAt(y);
+            beginNewSelection();
             anchorCol = 0;
             curCol = sheet.colCount - 1;
             anchorRow = curRow = r;
+            snapToMerges();
             invalidate();
             notifySelection();
         } else {
@@ -499,6 +875,14 @@ public class SpreadsheetView extends View {
                 curRow = r;
                 curCol = c;
                 rangeMode = false;
+                snapToMerges();
+                invalidate();
+                notifySelection();
+            } else if (multiMode) {
+                beginNewSelection();
+                anchorRow = curRow = r;
+                anchorCol = curCol = c;
+                snapToMerges();
                 invalidate();
                 notifySelection();
             } else {
@@ -509,6 +893,7 @@ public class SpreadsheetView extends View {
 
     private void startDragSelect(float x, float y) {
         if (sheet == null || x < headerW || y < headerH) return;
+        beginNewSelection();
         anchorRow = curRow = rowAt(y);
         anchorCol = curCol = colAt(x);
         dragSelecting = true;
@@ -517,24 +902,114 @@ public class SpreadsheetView extends View {
         notifySelection();
     }
 
-    private void extendTo(float x, float y) {
+    private void autoScrollNear(float x, float y) {
         float edge = 40 * density, step = 18 * density;
         if (x > getWidth() - edge) offX += step;
         else if (x < headerW + edge) offX -= step;
         if (y > getHeight() - edge) offY += step;
         else if (y < headerH + edge) offY -= step;
         clampScroll();
+    }
+
+    private void extendTo(float x, float y) {
+        autoScrollNear(x, y);
         curRow = rowAt(Math.max(y, headerH));
         curCol = colAt(Math.max(x, headerW));
+        snapToMerges();
         invalidate();
+    }
+
+    // ---- fill handle ----
+
+    private boolean handleVisible() {
+        return sheet != null && extra.isEmpty() && !rangeMode
+                && selMaxRow() < sheet.rowCount - 1 && selMaxCol() < sheet.colCount - 1;
+    }
+
+    private boolean hitFillHandle(float x, float y) {
+        if (!handleVisible()) return false;
+        float hx = X(selMaxCol() + 1), hy = Y(selMaxRow() + 1);
+        float slop = 22 * density;
+        return Math.abs(x - hx) < slop && Math.abs(y - hy) < slop && x > headerW && y > headerH;
+    }
+
+    private void updateFillTarget(float x, float y) {
+        autoScrollNear(x, y);
+        float bottom = Y(selMaxRow() + 1), top = Y(selMinRow());
+        float right = X(selMaxCol() + 1), left = X(selMinCol());
+        float dDown = y - bottom, dUp = top - y, dRight = x - right, dLeft = left - x;
+        float best = Math.max(Math.max(dDown, dUp), Math.max(dRight, dLeft));
+        fillDir = -1;
+        fillCount = 0;
+        if (best < 6 * density) return;
+        int r = rowAt(Math.max(y, headerH)), c = colAt(Math.max(x, headerW));
+        if (best == dDown) {
+            fillDir = FillSeries.DOWN;
+            fillCount = r - selMaxRow();
+        } else if (best == dUp) {
+            fillDir = FillSeries.UP;
+            fillCount = selMinRow() - r;
+        } else if (best == dRight) {
+            fillDir = FillSeries.RIGHT;
+            fillCount = c - selMaxCol();
+        } else {
+            fillDir = FillSeries.LEFT;
+            fillCount = selMinCol() - c;
+        }
+        if (fillCount <= 0) {
+            fillDir = -1;
+            fillCount = 0;
+        }
+    }
+
+    private void finishFill() {
+        fillDragging = false;
+        int dir = fillDir, count = fillCount;
+        fillDir = -1;
+        fillCount = 0;
+        invalidate();
+        if (fillMoved && dir >= 0 && count > 0 && listener != null) {
+            listener.onFillRequested(selMinRow(), selMinCol(), selMaxRow(), selMaxCol(), dir, count);
+        }
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        int a = ev.getActionMasked();
+        if (sheet != null && a == MotionEvent.ACTION_DOWN && hitFillHandle(ev.getX(), ev.getY())) {
+            fillDragging = true;
+            fillMoved = false;
+            fillDir = -1;
+            fillCount = 0;
+            downX = ev.getX();
+            downY = ev.getY();
+            scroller.forceFinished(true);
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            return true;
+        }
+        if (fillDragging) {
+            if (a == MotionEvent.ACTION_MOVE) {
+                if (!fillMoved && Math.hypot(ev.getX() - downX, ev.getY() - downY) > 8 * density) fillMoved = true;
+                if (fillMoved) {
+                    updateFillTarget(ev.getX(), ev.getY());
+                    invalidate();
+                }
+                return true;
+            }
+            if (a == MotionEvent.ACTION_UP) {
+                finishFill();
+                return true;
+            }
+            if (a == MotionEvent.ACTION_CANCEL) {
+                fillMoved = false;
+                finishFill();
+                return true;
+            }
+            return true;
+        }
         scaleDetector.onTouchEvent(ev);
         if (scaleDetector.isInProgress() || ev.getPointerCount() > 1) return true;
         if (dragSelecting) {
-            int a = ev.getActionMasked();
             if (a == MotionEvent.ACTION_MOVE) {
                 extendTo(ev.getX(), ev.getY());
                 return true;
@@ -546,8 +1021,10 @@ public class SpreadsheetView extends View {
             }
         }
         boolean handled = detector.onTouchEvent(ev) || super.onTouchEvent(ev);
-        int a = ev.getActionMasked();
-        if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) resizingCol = -1;
+        if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+            resizingCol = -1;
+            resizingRow = -1;
+        }
         return handled;
     }
 
@@ -601,93 +1078,152 @@ public class SpreadsheetView extends View {
 
     /** Right edge text may overflow to: through following empty cells. */
     private float overflowLimit(int r, int c, float viewRight) {
-        float limit = headerW + colX[c + 1] - offX;
+        float limit = X(c + 1);
         int c2 = c + 1;
         while (c2 < sheet.colCount && limit < viewRight && c2 < c + 40) {
             Cell n = sheet.getIfPresent(r, c2);
             if (n != null && !n.isEmpty()) break;
-            limit += colX[c2 + 1] - colX[c2];
+            limit += (float) colsL.size(c2);
             c2++;
         }
         return limit;
     }
 
+    private boolean inRanges(int idx, boolean cols) {
+        int lo = cols ? selMinCol() : selMinRow(), hi = cols ? selMaxCol() : selMaxRow();
+        if (idx >= lo && idx <= hi) return true;
+        for (int[] e : extra) {
+            if (cols ? (idx >= e[1] && idx <= e[3]) : (idx >= e[0] && idx <= e[2])) return true;
+        }
+        return false;
+    }
+
+    private void drawSelectionRect(Canvas canvas, int r0, int c0, int r1, int c1, boolean current) {
+        float sl = clampPx(X(c0)), st = clampPx(Y(r0)), sr = clampPx(X(c1 + 1)), sb = clampPx(Y(r1 + 1));
+        boolean multi = r0 != r1 || c0 != c1;
+        if (multi) {
+            fill.setColor(Color.argb(40, 26, 115, 232));
+            canvas.drawRect(sl, st, sr, sb, fill);
+        }
+        border.setStrokeWidth(current ? (multi ? 2 * density : 2.5f * density) : 1.5f * density);
+        canvas.drawRect(sl, st, sr, sb, border);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         if (sheet == null) return;
-        int w = getWidth(), h = getHeight();
+        final int w = getWidth(), h = getHeight();
         canvas.drawColor(Color.WHITE);
 
-        int firstCol = indexAt(colX, offX);
-        int lastCol = indexAt(colX, offX + w - headerW);
-        int firstRow = indexAt(rowY, offY);
-        int lastRow = indexAt(rowY, offY + h - headerH);
-        int sMinR = selMinRow(), sMaxR = selMaxRow(), sMinC = selMinCol(), sMaxC = selMaxCol();
+        final int firstCol = colsL.indexAt(offX);
+        final int lastCol = colsL.indexAt(offX + w - headerW);
+        final int firstRow = rowsL.indexAt(offY);
+        final int lastRow = rowsL.indexAt(offY + h - headerH);
+        final int nc = lastCol - firstCol + 2, nr = lastRow - firstRow + 2;
+        final float[] cx = new float[nc], ry = new float[nr];
+        for (int i = 0; i < nc; i++) cx[i] = X(firstCol + i);
+        for (int i = 0; i < nr; i++) ry[i] = Y(firstRow + i);
+
+        List<int[]> vm = new ArrayList<>();
+        for (int[] m : sheet.merges) {
+            if (m[0] <= lastRow && m[2] >= firstRow && m[1] <= lastCol && m[3] >= firstCol) vm.add(m);
+        }
 
         canvas.save();
         canvas.clipRect(headerW, headerH, w, h);
 
         // 1. backgrounds
         for (int r = firstRow; r <= lastRow; r++) {
-            float top = headerH + rowY[r] - offY, ch = rowY[r + 1] - rowY[r];
+            float top = ry[r - firstRow], ch = ry[r - firstRow + 1] - top;
+            if (ch <= 0) continue;
             for (int c = firstCol; c <= lastCol; c++) {
                 Cell cell = sheet.getIfPresent(r, c);
-                if (cell == null || cell.bgColor == 0) continue;
-                float left = headerW + colX[c] - offX;
+                if (cell == null || cell.bgColor == 0 || coveredBy(vm, r, c)) continue;
+                float left = cx[c - firstCol];
                 fill.setColor(cell.bgColor);
-                canvas.drawRect(left, top, left + colX[c + 1] - colX[c], top + ch, fill);
+                canvas.drawRect(left, top, cx[c - firstCol + 1], top + ch, fill);
             }
         }
 
         // 2. grid lines
-        for (int r = firstRow; r <= lastRow + 1 && r < rowY.length; r++) {
-            float y = headerH + rowY[r] - offY;
+        for (int r = firstRow; r <= lastRow + 1; r++) {
+            float y = ry[r - firstRow];
             canvas.drawLine(headerW, y, w, y, line);
         }
-        for (int c = firstCol; c <= lastCol + 1 && c < colX.length; c++) {
-            float x = headerW + colX[c] - offX;
+        for (int c = firstCol; c <= lastCol + 1; c++) {
+            float x = cx[c - firstCol];
             canvas.drawLine(x, headerH, x, h, line);
         }
 
-        // 3. text and cell borders
+        // 3. merged cells (cover the grid lines inside them)
+        for (int[] m : vm) {
+            float ml = clampPx(X(m[1])), mt = clampPx(Y(m[0])), mr = clampPx(X(m[3] + 1)), mb = clampPx(Y(m[2] + 1));
+            Cell ac = sheet.getIfPresent(m[0], m[1]);
+            fill.setColor(ac != null && ac.bgColor != 0 ? ac.bgColor : Color.WHITE);
+            canvas.drawRect(ml, mt, mr, mb, fill);
+            canvas.drawRect(ml, mt, mr, mb, outline());
+            if (ac != null && !ac.isEmpty()) drawCellText(canvas, ac, ml, mt, mr - ml, mb - mt, mr);
+            if (ac != null && ac.border) canvas.drawRect(ml, mt, mr, mb, cellBorder);
+        }
+
+        // 4. text and cell borders
         for (int r = firstRow; r <= lastRow; r++) {
-            float top = headerH + rowY[r] - offY, ch = rowY[r + 1] - rowY[r];
+            float top = ry[r - firstRow], ch = ry[r - firstRow + 1] - top;
+            if (ch <= 0) continue;
             for (int c = firstCol; c <= lastCol; c++) {
                 Cell cell = sheet.getIfPresent(r, c);
-                if (cell == null) continue;
-                float left = headerW + colX[c] - offX, cw = colX[c + 1] - colX[c];
-                if (!cell.isEmpty()) {
-                    drawCellText(canvas, cell, left, top, cw, ch, overflowLimit(r, c, w));
-                }
+                if (cell == null || coveredBy(vm, r, c)) continue;
+                float left = cx[c - firstCol], cw = cx[c - firstCol + 1] - left;
+                if (cw <= 0) continue;
+                if (!cell.isEmpty()) drawCellText(canvas, cell, left, top, cw, ch, overflowLimit(r, c, w));
                 if (cell.border) canvas.drawRect(left, top, left + cw, top + ch, cellBorder);
             }
         }
 
-        // 4. selection
-        float sl = headerW + colX[sMinC] - offX, st = headerH + rowY[sMinR] - offY;
-        float sr = headerW + colX[sMaxC + 1] - offX, sb = headerH + rowY[sMaxR + 1] - offY;
-        boolean multi = sMinR != sMaxR || sMinC != sMaxC;
-        if (multi) {
-            fill.setColor(Color.argb(40, 26, 115, 232));
-            canvas.drawRect(sl, st, sr, sb, fill);
+        // 5. selection
+        for (int[] e : extra) drawSelectionRect(canvas, e[0], e[1], e[2], e[3], false);
+        int sMinR = selMinRow(), sMaxR = selMaxRow(), sMinC = selMinCol(), sMaxC = selMaxCol();
+        boolean multiCells = sMinR != sMaxR || sMinC != sMaxC;
+        drawSelectionRect(canvas, sMinR, sMinC, sMaxR, sMaxC, true);
+        if (multiCells) {
             // keep the active cell un-tinted
-            float al = headerW + colX[anchorCol] - offX, at = headerH + rowY[anchorRow] - offY;
-            float aw = colX[anchorCol + 1] - colX[anchorCol], ah = rowY[anchorRow + 1] - rowY[anchorRow];
+            int[] am = sheet.mergeAt(anchorRow, anchorCol);
+            int ar0 = am != null ? am[0] : anchorRow, ac0 = am != null ? am[1] : anchorCol;
+            int ar1 = am != null ? am[2] : anchorRow, ac1 = am != null ? am[3] : anchorCol;
+            float al = clampPx(X(ac0)), at = clampPx(Y(ar0)), ar = clampPx(X(ac1 + 1)), ab = clampPx(Y(ar1 + 1));
             Cell ac = sheet.getIfPresent(anchorRow, anchorCol);
             fill.setColor(ac != null && ac.bgColor != 0 ? ac.bgColor : Color.WHITE);
-            canvas.drawRect(al + 2, at + 2, al + aw - 2, at + ah - 2, fill);
-            if (ac != null) drawCellText(canvas, ac, al, at, aw, ah, al + aw);
+            canvas.drawRect(al + 2, at + 2, ar - 2, ab - 2, fill);
+            if (ac != null) drawCellText(canvas, ac, al, at, ar - al, ab - at, ar);
         }
-        border.setStrokeWidth(multi ? 2 * density : 2.5f * density);
-        canvas.drawRect(sl, st, sr, sb, border);
+
+        // 6. fill handle and its drag preview
+        if (handleVisible() || fillDragging) {
+            if (fillDragging && fillDir >= 0 && fillCount > 0) {
+                int pr0 = sMinR, pc0 = sMinC, pr1 = sMaxR, pc1 = sMaxC;
+                if (fillDir == FillSeries.DOWN) pr1 = Math.min(sheet.rowCount - 1, sMaxR + fillCount);
+                else if (fillDir == FillSeries.UP) pr0 = Math.max(0, sMinR - fillCount);
+                else if (fillDir == FillSeries.RIGHT) pc1 = Math.min(sheet.colCount - 1, sMaxC + fillCount);
+                else pc0 = Math.max(0, sMinC - fillCount);
+                canvas.drawRect(clampPx(X(pc0)), clampPx(Y(pr0)), clampPx(X(pc1 + 1)), clampPx(Y(pr1 + 1)), dashed);
+            }
+            float hx = X(sMaxC + 1), hy = Y(sMaxR + 1);
+            float hs = 5 * density;
+            fill.setColor(Color.WHITE);
+            canvas.drawRect(hx - hs - 1.5f * density, hy - hs - 1.5f * density,
+                    hx + hs + 1.5f * density, hy + hs + 1.5f * density, fill);
+            fill.setColor(Color.rgb(26, 115, 232));
+            canvas.drawRect(hx - hs, hy - hs, hx + hs, hy + hs, fill);
+        }
         canvas.restore();
 
         // ---- column header ----
         fill.setColor(Color.rgb(241, 243, 244));
         canvas.drawRect(headerW, 0, w, headerH, fill);
         for (int c = firstCol; c <= lastCol; c++) {
-            float left = headerW + colX[c] - offX, cw = colX[c + 1] - colX[c];
-            boolean selected = c >= sMinC && c <= sMaxC;
+            float left = cx[c - firstCol], cw = cx[c - firstCol + 1] - left;
+            if (cw <= 0) continue;
+            boolean selected = inRanges(c, true);
             if (selected) {
                 fill.setColor(Color.rgb(211, 227, 253));
                 canvas.drawRect(left, 0, left + cw, headerH, fill);
@@ -696,6 +1232,7 @@ public class SpreadsheetView extends View {
             canvas.drawText(Sheet.colToLetters(c), left + cw / 2f,
                     headerH / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
             canvas.drawLine(left, 0, left, headerH, line);
+            if (c > 0 && colsL.isHidden(c - 1)) drawHiddenMark(canvas, left, headerH, true);
         }
         canvas.drawLine(headerW, headerH, w, headerH, line);
 
@@ -703,8 +1240,9 @@ public class SpreadsheetView extends View {
         fill.setColor(Color.rgb(241, 243, 244));
         canvas.drawRect(0, headerH, headerW, h, fill);
         for (int r = firstRow; r <= lastRow; r++) {
-            float top = headerH + rowY[r] - offY, ch = rowY[r + 1] - rowY[r];
-            boolean selected = r >= sMinR && r <= sMaxR;
+            float top = ry[r - firstRow], ch = ry[r - firstRow + 1] - top;
+            if (ch <= 0) continue;
+            boolean selected = inRanges(r, false);
             if (selected) {
                 fill.setColor(Color.rgb(211, 227, 253));
                 canvas.drawRect(0, top, headerW, top + ch, fill);
@@ -713,6 +1251,7 @@ public class SpreadsheetView extends View {
             canvas.drawText(String.valueOf(r + 1), headerW / 2f,
                     top + ch / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
             canvas.drawLine(0, top, headerW, top, line);
+            if (r > 0 && rowsL.isHidden(r - 1)) drawHiddenMark(canvas, top, headerW, false);
         }
         canvas.drawLine(headerW, headerH, headerW, h, line);
         headerText.setFakeBoldText(false);
@@ -720,5 +1259,33 @@ public class SpreadsheetView extends View {
         // corner
         fill.setColor(Color.rgb(232, 234, 237));
         canvas.drawRect(0, 0, headerW, headerH, fill);
+    }
+
+    private Paint outlinePaint;
+
+    private Paint outline() {
+        if (outlinePaint == null) {
+            outlinePaint = new Paint();
+            outlinePaint.setStyle(Paint.Style.STROKE);
+            outlinePaint.setColor(Color.rgb(218, 220, 224));
+            outlinePaint.setStrokeWidth(1f);
+        }
+        return outlinePaint;
+    }
+
+    /** Small marker on the header border where rows / columns are hidden. */
+    private void drawHiddenMark(Canvas canvas, float pos, float span, boolean vertical) {
+        fill.setColor(Color.rgb(26, 115, 232));
+        float t = 2.5f * density;
+        if (vertical) canvas.drawRect(pos - t, 0, pos + t, span, fill);
+        else canvas.drawRect(0, pos - t, span, pos + t, fill);
+    }
+
+    private static boolean coveredBy(List<int[]> merges, int r, int c) {
+        for (int i = 0; i < merges.size(); i++) {
+            int[] m = merges.get(i);
+            if (r >= m[0] && r <= m[2] && c >= m[1] && c <= m[3]) return true;
+        }
+        return false;
     }
 }

@@ -7,8 +7,11 @@ import java.util.Locale;
 /** An ordered list of sheets. */
 public class Workbook {
 
-    public static final int DEFAULT_ROWS = 1000;
-    public static final int DEFAULT_COLS = 52;
+    /** Excel's limits: 1,048,576 rows x 16,384 columns (A..XFD). Storage is sparse. */
+    public static final int MAX_ROWS = 1_048_576;
+    public static final int MAX_COLS = 16_384;
+    public static final int DEFAULT_ROWS = MAX_ROWS;
+    public static final int DEFAULT_COLS = MAX_COLS;
 
     public final List<Sheet> sheets = new ArrayList<>();
 
@@ -51,7 +54,37 @@ public class Workbook {
 
     public boolean remove(Sheet sheet) {
         if (sheets.size() <= 1) return false;
+        if (!sheet.hidden && visibleCount() <= 1) return false; // keep one visible sheet
         return sheets.remove(sheet);
+    }
+
+    public int visibleCount() {
+        int n = 0;
+        for (Sheet s : sheets) {
+            if (!s.hidden) n++;
+        }
+        return n;
+    }
+
+    /** Hides a sheet; refuses to hide the last visible one. */
+    public boolean hideSheet(Sheet sheet) {
+        if (sheet.hidden) return true;
+        if (visibleCount() <= 1) return false;
+        sheet.hidden = true;
+        return true;
+    }
+
+    public void unhideSheet(Sheet sheet) {
+        sheet.hidden = false;
+    }
+
+    /** First visible sheet (or the first sheet if all were somehow hidden). */
+    public Sheet firstVisible() {
+        for (Sheet s : sheets) {
+            if (!s.hidden) return s;
+        }
+        sheets.get(0).hidden = false;
+        return sheets.get(0);
     }
 
     /** Excel sheet-name rules: max 31 chars, none of [ ] : * ? / \ */

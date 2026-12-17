@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -30,6 +31,7 @@ import com.officelite.app.R;
 import com.officelite.app.core.Cell;
 import com.officelite.app.core.CellFormat;
 import com.officelite.app.core.ClipboardManager;
+import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.RangeOps;
 import com.officelite.app.core.Sheet;
@@ -45,6 +47,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 public class SheetActivity extends AppCompatActivity {
@@ -61,7 +65,8 @@ public class SheetActivity extends AppCompatActivity {
 
     private static final class Snap {
         Sheet sheet;
-        Map<Long, Cell> data;
+        Sheet.State data;
+        int cells;
     }
 
     private static final String[] FORMAT_NAMES = {"General", "Number (0.00)", "Integer", "Currency (₹)",
@@ -129,8 +134,19 @@ public class SheetActivity extends AppCompatActivity {
             public void onZoomChanged() {
                 updateZoomLabel();
             }
+
+            @Override
+            public void onBeforeChange() {
+                pushUndo();
+            }
+
+            @Override
+            public void onFillRequested(int r0, int c0, int r1, int c1, int dir, int count) {
+                doFill(r0, c0, r1, c1, dir, count);
+            }
         });
-        grid.setData(workbook, workbook.sheets.get(0));
+        cellRefLabel.setOnClickListener(v -> showGoTo());
+        grid.setData(workbook, workbook.firstVisible());
         rebuildTabs();
         updateTitle();
 
@@ -149,7 +165,7 @@ public class SheetActivity extends AppCompatActivity {
             loadUri(getIntent().getData());
         } else if (getIntent() != null && getIntent().getIntExtra(EXTRA_TEMPLATE, 0) > 0) {
             workbook = com.officelite.app.core.Templates.sheet(getIntent().getIntExtra(EXTRA_TEMPLATE, 0));
-            grid.setData(workbook, workbook.sheets.get(0));
+            grid.setData(workbook, workbook.firstVisible());
             rebuildTabs();
             currentName = workbook.sheets.get(0).name;
             updateTitle();
@@ -183,11 +199,20 @@ public class SheetActivity extends AppCompatActivity {
 
     // ---------------- selection / formula bar ----------------
 
+    private String rangeLabel(int r0, int c0, int r1, int c1) {
+        Sheet sh = grid.getSheet();
+        boolean allRows = r0 == 0 && r1 >= sh.rowCount - 1, allCols = c0 == 0 && c1 >= sh.colCount - 1;
+        if (allRows && allCols) return "All";
+        if (allRows) return Sheet.colToLetters(c0) + ":" + Sheet.colToLetters(c1);
+        if (allCols) return (r0 + 1) + ":" + (r1 + 1);
+        String ref = Sheet.cellRef(r0, c0);
+        if (r0 != r1 || c0 != c1) ref += ":" + Sheet.cellRef(r1, c1);
+        return ref;
+    }
+
     private void onSelectionChanged() {
-        String ref = Sheet.cellRef(grid.selMinRow(), grid.selMinCol());
-        if (grid.selMinRow() != grid.selMaxRow() || grid.selMinCol() != grid.selMaxCol()) {
-            ref += ":" + Sheet.cellRef(grid.selMaxRow(), grid.selMaxCol());
-        }
+        String ref = rangeLabel(grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol());
+        if (grid.isMultiRange()) ref += " +" + (grid.selectionRanges().size() - 1);
         cellRefLabel.setText(ref);
         updateSizeLabel();
         formulaBar.setText(grid.activeCellRawContent());
@@ -196,12 +221,19 @@ public class SheetActivity extends AppCompatActivity {
 
     private void updateStatus() {
         Sheet s = grid.getSheet();
-        int r0 = grid.selMinRow(), r1 = grid.selMaxRow(), c0 = grid.selMinCol(), c1 = grid.selMaxCol();
+        List<int[]> ranges = grid.selectionRanges();
         int count = 0, nums = 0;
         double sum = 0;
         for (Map.Entry<Long, Cell> e : s.entries()) {
             int r = Sheet.rowOf(e.getKey()), c = Sheet.colOf(e.getKey());
-            if (r < r0 || r > r1 || c < c0 || c > c1) continue;
+            boolean in = false;
+            for (int[] rg : ranges) {
+                if (r >= rg[0] && r <= rg[2] && c >= rg[1] && c <= rg[3]) {
+                    in = true;
+                    break;
+                }
+            }
+            if (!in) continue;
             Cell cell = e.getValue();
             if (cell.isEmpty()) continue;
             count++;
@@ -227,12 +259,31 @@ public class SheetActivity extends AppCompatActivity {
 
     // ---------------- undo / redo ----------------
 
+    private static final int MAX_UNDO = 100;
+    /** Snapshots are full copies, so total stored cells are bounded to protect memory. */
+    private static final long UNDO_CELL_BUDGET = 400_000L;
+
+    private Snap takeSnap(Sheet sh) {
+        Snap sn = new Snap();
+        sn.sheet = sh;
+        sn.data = sh.saveState();
+        sn.cells = sn.data.cellCount();
+        return sn;
+    }
+
+    private void trim(ArrayDeque<Snap> d) {
+        while (d.size() > MAX_UNDO) d.removeLast();
+        long total = 0;
+        for (Snap x : d) total += x.cells + 50;
+        while (d.size() > 1 && total > UNDO_CELL_BUDGET) {
+            Snap x = d.removeLast();
+            total -= x.cells + 50;
+        }
+    }
+
     private void pushUndo() {
-        Snap s = new Snap();
-        s.sheet = grid.getSheet();
-        s.data = s.sheet.snapshot();
-        undoStack.push(s);
-        while (undoStack.size() > 30) undoStack.removeLast();
+        undoStack.push(takeSnap(grid.getSheet()));
+        trim(undoStack);
         redoStack.clear();
         markDirty();
     }
@@ -255,30 +306,59 @@ public class SheetActivity extends AppCompatActivity {
 
     private void applySnap(Snap s, ArrayDeque<Snap> other) {
         if (!workbook.sheets.contains(s.sheet)) return;
-        Snap inverse = new Snap();
-        inverse.sheet = s.sheet;
-        inverse.data = s.sheet.snapshot();
-        other.push(inverse);
-        s.sheet.restore(s.data);
+        other.push(takeSnap(s.sheet));
+        trim(other);
+        s.sheet.restoreState(s.data);
         if (s.sheet != grid.getSheet()) {
             grid.setData(workbook, s.sheet);
             rebuildTabs();
         }
+        grid.refreshLayout();
         grid.recalculate();
         onSelectionChanged();
         markDirty();
     }
 
+    // ---------------- ranges (multi-select aware, clamped to the used area) ----------------
+
+    /** Selected ranges; whole rows/columns/sheet are clamped to the used area (padded for formatting). */
+    private List<int[]> effectiveRanges(boolean pad) {
+        Sheet sh = grid.getSheet();
+        List<int[]> out = new ArrayList<>();
+        for (int[] rg : grid.selectionRanges()) {
+            int[] e = sh.effectiveRange(rg[0], rg[1], rg[2], rg[3]);
+            if (pad) {
+                if (rg[2] >= sh.rowCount - 1) e[2] = Math.min(rg[2], Math.max(e[2], rg[0] + 199));
+                if (rg[3] >= sh.colCount - 1) e[3] = Math.min(rg[3], Math.max(e[3], rg[1] + 25));
+            }
+            out.add(e);
+        }
+        return out;
+    }
+
+    private static long area(List<int[]> ranges) {
+        long t = 0;
+        for (int[] rg : ranges) t += (long) (rg[2] - rg[0] + 1) * (rg[3] - rg[1] + 1);
+        return t;
+    }
+
     // ---------------- formatting ----------------
 
     private void withSelection(CellOp op) {
+        List<int[]> ranges = effectiveRanges(true);
+        if (area(ranges) > Sheet.MAX_OP_CELLS) {
+            toast("Selection too large - select a smaller area");
+            return;
+        }
         pushUndo();
         Sheet s = grid.getSheet();
-        for (int r = grid.selMinRow(); r <= grid.selMaxRow(); r++) {
-            for (int c = grid.selMinCol(); c <= grid.selMaxCol(); c++) {
-                Cell cell = s.get(r, c);
-                op.apply(cell);
-                s.set(r, c, cell);
+        for (int[] rg : ranges) {
+            for (int r = rg[0]; r <= rg[2]; r++) {
+                for (int c = rg[1]; c <= rg[3]; c++) {
+                    Cell cell = s.get(r, c);
+                    op.apply(cell);
+                    s.set(r, c, cell);
+                }
             }
         }
         grid.recalculate();
@@ -333,6 +413,7 @@ public class SheetActivity extends AppCompatActivity {
         home.button("Copy", () -> copyOrCut(false));
         home.button("Paste", this::pasteNormal);
         home.button("Paste special", this::showPasteSpecial);
+        multiButton = home.button("Multi-select", this::toggleMulti);
         home.separator();
         home.styledButton("B", Typeface.BOLD, this::toggleBold);
         home.styledButton("I", Typeface.ITALIC, this::toggleItalic);
@@ -349,6 +430,33 @@ public class SheetActivity extends AppCompatActivity {
         home.button("Left", () -> setAlign(1));
         home.button("Centre", () -> setAlign(2));
         home.button("Right", () -> setAlign(3));
+
+        Ribbon.Page cells = ribbon.page("Cells");
+        cells.button("Insert row", () -> structure(true, true));
+        cells.button("Insert column", () -> structure(false, true));
+        cells.button("Insert cells\u2026", () -> shiftCellsDialog(true));
+        cells.separator();
+        cells.button("Delete row", () -> structure(true, false));
+        cells.button("Delete column", () -> structure(false, false));
+        cells.button("Delete cells\u2026", () -> shiftCellsDialog(false));
+        cells.separator();
+        cells.button("Merge & Center", this::mergeCenter);
+        cells.button("Unmerge", this::unmerge);
+        cells.separator();
+        cells.button("Hide rows", () -> hideRows(true));
+        cells.button("Unhide rows", () -> hideRows(false));
+        cells.button("Hide columns", () -> hideCols(true));
+        cells.button("Unhide columns", () -> hideCols(false));
+        cells.button("Unhide all", () -> {
+            grid.unhideAll();
+            onSelectionChanged();
+        });
+        cells.separator();
+        cells.button("Row height\u2026", this::chooseRowHeight);
+        cells.button("Column width\u2026", this::chooseColumnWidth);
+        cells.button("Auto-fit column", () -> grid.autoFitSelection());
+        cells.button("Auto-fit row", () -> grid.autoFitSelectedRows());
+        cells.button("Auto-fit all", () -> grid.autoFitAll());
 
         Ribbon.Page format = ribbon.page("Format");
         for (int i = 0; i < FORMATS.length; i++) {
@@ -375,11 +483,6 @@ public class SheetActivity extends AppCompatActivity {
         data.button("Fill down", () -> fill(true));
         data.button("Fill right", () -> fill(false));
         data.separator();
-        data.button("Insert row", () -> structure(true, true));
-        data.button("Insert column", () -> structure(false, true));
-        data.button("Delete row", () -> structure(true, false));
-        data.button("Delete column", () -> structure(false, false));
-        data.separator();
         data.button("Clear", this::clearSelection);
         data.button("Functions", this::showFunctions);
 
@@ -388,12 +491,12 @@ public class SheetActivity extends AppCompatActivity {
         zoomButton = view.button("100%", () -> grid.setZoom(1f));
         view.button("Zoom +", () -> grid.zoomBy(1.2f));
         view.separator();
-        view.button("Auto-fit column", () -> grid.autoFitSelection());
-        view.button("Auto-fit all", () -> grid.autoFitAll());
-        view.button("Column width", this::chooseColumnWidth);
-        view.button("Row height", this::chooseRowHeight);
-        view.separator();
         view.button("Select all", () -> grid.selectAll());
+        view.button("Go to\u2026", this::showGoTo);
+        view.button("Unhide all", () -> {
+            grid.unhideAll();
+            onSelectionChanged();
+        });
     }
 
     private void updateZoomLabel() {
@@ -454,23 +557,22 @@ public class SheetActivity extends AppCompatActivity {
         withSelection(c -> c.hAlign = a);
     }
 
-    private void chooseRowHeight() {
-        final String[] names = {"Compact", "Normal", "Tall", "Extra tall"};
-        final int[] heights = {28, 38, 56, 80};
-        new AlertDialog.Builder(this).setTitle("Row height")
-                .setItems(names, (d, which) -> grid.setRowHeightDp(heights[which])).show();
-    }
-
     // ---------------- clipboard ----------------
 
     private void copyOrCut(boolean cut) {
         Sheet s = grid.getSheet();
-        if (cut) {
-            clipboard.cutRange(s, grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol());
-        } else {
-            clipboard.copyRange(s, grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol());
+        if (grid.isMultiRange()) {
+            toast("Copy and cut work on one range at a time");
+            return;
         }
-        int n = (grid.selMaxRow() - grid.selMinRow() + 1) * (grid.selMaxCol() - grid.selMinCol() + 1);
+        int[] rg = effectiveRanges(false).get(0);
+        long n = area(java.util.Collections.singletonList(rg));
+        if (n > Sheet.MAX_OP_CELLS) {
+            toast("Range too large to copy");
+            return;
+        }
+        if (cut) clipboard.cutRange(s, rg[0], rg[1], rg[2], rg[3]);
+        else clipboard.copyRange(s, rg[0], rg[1], rg[2], rg[3]);
         toast((cut ? "Cut " : "Copied ") + n + " cell(s)");
     }
 
@@ -531,29 +633,53 @@ public class SheetActivity extends AppCompatActivity {
 
     private void clearSelection() {
         pushUndo();
-        grid.getSheet().clearContents(grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol());
+        for (int[] rg : effectiveRanges(false)) {
+            grid.getSheet().clearContents(rg[0], rg[1], rg[2], rg[3]);
+        }
         grid.recalculate();
         onSelectionChanged();
     }
 
     private void fill(boolean down) {
+        int[] rg = effectiveRanges(false).get(0);
+        if (area(java.util.Collections.singletonList(rg)) > Sheet.MAX_OP_CELLS) {
+            toast("Range too large");
+            return;
+        }
         pushUndo();
         Sheet s = grid.getSheet();
-        if (down) RangeOps.fillDown(s, grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol());
-        else RangeOps.fillRight(s, grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol());
+        if (down) RangeOps.fillDown(s, rg[0], rg[1], rg[2], rg[3]);
+        else RangeOps.fillRight(s, rg[0], rg[1], rg[2], rg[3]);
         grid.recalculate();
         updateStatus();
     }
 
+    /** Drag of the fill handle: auto-fill series (numbers, Item 1.., months, weekdays, formulas). */
+    private void doFill(int r0, int c0, int r1, int c1, int dir, int count) {
+        if (count > 200000) count = 200000;
+        pushUndo();
+        Sheet s = grid.getSheet();
+        int[] t = FillSeries.fill(s, r0, c0, r1, c1, dir, count);
+        grid.recalculate();
+        if (t == null) {
+            toast("Nothing to fill");
+            return;
+        }
+        grid.selectRange(Math.min(r0, t[0]), Math.min(c0, t[1]), Math.max(r1, t[2]), Math.max(c1, t[3]), false);
+    }
+
     private void sort(boolean asc) {
         Sheet s = grid.getSheet();
-        int r0 = grid.selMinRow(), r1 = grid.selMaxRow(), c0 = grid.selMinCol(), c1 = grid.selMaxCol();
+        int[] rg = effectiveRanges(false).get(0);
+        int r0 = rg[0], r1 = rg[2], c0 = rg[1], c1 = rg[3];
         int key = c0;
         if (r0 == r1 && c0 == c1) {
             r0 = 0;
             r1 = Math.max(0, s.usedMaxRow());
             c0 = 0;
             c1 = Math.max(0, s.usedMaxCol());
+            key = grid.getActiveCol();
+        } else if (grid.getActiveCol() >= c0 && grid.getActiveCol() <= c1) {
             key = grid.getActiveCol();
         }
         pushUndo();
@@ -575,15 +701,202 @@ public class SheetActivity extends AppCompatActivity {
             if (insert) s.insertCols(grid.selMinCol(), n);
             else s.deleteCols(grid.selMinCol(), n);
         }
+        grid.refreshLayout();
         grid.recalculate();
         onSelectionChanged();
     }
 
+    /** Insert / delete a block of cells and shift the neighbours. */
+    private void shiftCellsDialog(final boolean insert) {
+        if (grid.isMultiRange()) {
+            toast("Select one range");
+            return;
+        }
+        final String[] items = insert ? new String[]{"Shift cells down", "Shift cells right"}
+                : new String[]{"Shift cells up", "Shift cells left"};
+        new AlertDialog.Builder(this).setTitle(insert ? "Insert cells" : "Delete cells")
+                .setItems(items, (d, which) -> {
+                    boolean vertical = which == 0;
+                    Sheet s = grid.getSheet();
+                    int r0 = grid.selMinRow(), c0 = grid.selMinCol(), r1 = grid.selMaxRow(), c1 = grid.selMaxCol();
+                    pushUndo();
+                    boolean ok = insert ? s.insertCells(r0, c0, r1, c1, vertical) : s.deleteCells(r0, c0, r1, c1, vertical);
+                    if (!ok) {
+                        undoStack.pop();
+                        toast("Cannot shift: a merged cell would be cut. Unmerge first.");
+                        return;
+                    }
+                    grid.refreshLayout();
+                    grid.recalculate();
+                    onSelectionChanged();
+                    toast("Formulas keep their text; check references that point at shifted cells");
+                }).show();
+    }
+
+    private void mergeCenter() {
+        if (grid.isMultiRange()) {
+            toast("Select one range to merge");
+            return;
+        }
+        final int r0 = grid.selMinRow(), c0 = grid.selMinCol(), r1 = grid.selMaxRow(), c1 = grid.selMaxCol();
+        if (r0 == r1 && c0 == c1) {
+            toast("Select two or more cells to merge");
+            return;
+        }
+        if ((long) (r1 - r0 + 1) * (c1 - c0 + 1) > 20000) {
+            toast("Range too large to merge");
+            return;
+        }
+        final Sheet s = grid.getSheet();
+        final Runnable go = () -> {
+            if (!grid.mergeSelection()) return;
+            Cell a = s.get(r0, c0);
+            a.hAlign = 2;
+            s.set(r0, c0, a);
+            grid.recalculate();
+            onSelectionChanged();
+        };
+        if (s.mergeWouldDiscard(r0, c0, r1, c1)) {
+            new AlertDialog.Builder(this).setTitle("Merge cells")
+                    .setMessage("Merging keeps only the top-left value and discards the rest.")
+                    .setPositiveButton("Merge", (d, w) -> go.run())
+                    .setNegativeButton("Cancel", null).show();
+        } else {
+            go.run();
+        }
+    }
+
+    private void unmerge() {
+        int n = grid.unmergeSelection();
+        if (n == 0) {
+            undoStack.pop();
+            toast("No merged cells in the selection");
+        } else {
+            toast("Unmerged " + n);
+        }
+        onSelectionChanged();
+    }
+
+    private void hideRows(boolean hide) {
+        if (hide) {
+            if (!grid.hideSelectedRows()) toast("Select fewer rows");
+        } else {
+            int n = grid.unhideSelectedRows();
+            if (n == 0) toast("No hidden rows inside the selection - select the rows around them");
+        }
+        onSelectionChanged();
+    }
+
+    private void hideCols(boolean hide) {
+        if (hide) {
+            if (!grid.hideSelectedCols()) toast("Select fewer columns");
+        } else {
+            int n = grid.unhideSelectedCols();
+            if (n == 0) toast("No hidden columns inside the selection - select the columns around them");
+        }
+        onSelectionChanged();
+    }
+
+    private interface NumberCallback {
+        void onNumber(double v);
+    }
+
+    private void numberDialog(String title, String hint, double initial, final double min, final double max,
+                              final NumberCallback ok, final Runnable reset) {
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        input.setText(String.format(java.util.Locale.US, "%.1f", initial));
+        input.setSelectAllOnFocus(true);
+        input.setTextColor(0xFF202124);
+        input.setHint(hint);
+        new AlertDialog.Builder(this).setTitle(title).setView(input)
+                .setPositiveButton("OK", (d, w) -> {
+                    try {
+                        double v = Double.parseDouble(input.getText().toString().trim());
+                        if (v < min || v > max) {
+                            toast("Enter a value between " + min + " and " + max);
+                            return;
+                        }
+                        ok.onNumber(v);
+                    } catch (NumberFormatException e) {
+                        toast("Enter a number");
+                    }
+                })
+                .setNeutralButton("Default", (d, w) -> reset.run())
+                .setNegativeButton("Cancel", null).show();
+    }
+
     private void chooseColumnWidth() {
-        final String[] names = {"Narrow", "Normal", "Wide", "Extra wide"};
-        final int[] widths = {70, 100, 140, 200};
-        new AlertDialog.Builder(this).setTitle("Column width")
-                .setItems(names, (d, which) -> grid.setColumnWidthDp(widths[which])).show();
+        float dp = grid.getColumnWidthDp(grid.getActiveCol());
+        numberDialog("Column width (characters)", "e.g. 8.8", (dp - 12.0) / 10.0, 0.5, 100,
+                v -> grid.setColumnWidthDp((float) (v * 10 + 12)), () -> grid.setColumnWidthDp(0));
+    }
+
+    private void chooseRowHeight() {
+        float dp = grid.getRowHeightDp(grid.getActiveRow());
+        numberDialog("Row height (points)", "e.g. 15", dp / 2.5, 2, 300,
+                v -> grid.setRowHeightDp((float) (v * 2.5)), () -> grid.setRowHeightDp(0));
+    }
+
+    private static int[] parseCell(String t) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^\\$?([A-Za-z]{1,3})\\$?([0-9]{1,7})$").matcher(t);
+        if (!m.matches()) return null;
+        int col = Sheet.lettersToCol(m.group(1));
+        int row = Integer.parseInt(m.group(2)) - 1;
+        if (row < 0 || row >= Workbook.MAX_ROWS || col < 0 || col >= Workbook.MAX_COLS) return null;
+        return new int[]{row, col};
+    }
+
+    /** Jump to a cell or range: B7, A1:C5, A:C (columns), 3:9 (rows), XFD1048576. */
+    private void showGoTo() {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("B7, A1:C5, A:C, 3:9");
+        input.setTextColor(0xFF202124);
+        new AlertDialog.Builder(this).setTitle("Go to").setView(input)
+                .setPositiveButton("Go", (d, w) -> goTo(input.getText().toString().trim().toUpperCase()))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void goTo(String t) {
+        String[] parts = t.split(":");
+        try {
+            if (parts.length == 1) {
+                int[] a = parseCell(parts[0]);
+                if (a == null) throw new IllegalArgumentException();
+                grid.selectRange(a[0], a[1], a[0], a[1], true);
+            } else if (parts.length == 2) {
+                int[] a = parseCell(parts[0]), b = parseCell(parts[1]);
+                if (a != null && b != null) {
+                    grid.selectRange(a[0], a[1], b[0], b[1], true);
+                } else if (parts[0].matches("\\$?[A-Z]{1,3}") && parts[1].matches("\\$?[A-Z]{1,3}")) {
+                    int c0 = Sheet.lettersToCol(parts[0].replace("$", "")), c1 = Sheet.lettersToCol(parts[1].replace("$", ""));
+                    if (c0 >= Workbook.MAX_COLS || c1 >= Workbook.MAX_COLS) throw new IllegalArgumentException();
+                    grid.selectRange(0, c0, Workbook.MAX_ROWS - 1, c1, true);
+                } else if (parts[0].matches("[0-9]{1,7}") && parts[1].matches("[0-9]{1,7}")) {
+                    int r0 = Integer.parseInt(parts[0]) - 1, r1 = Integer.parseInt(parts[1]) - 1;
+                    if (r0 < 0 || r1 < 0 || r0 >= Workbook.MAX_ROWS || r1 >= Workbook.MAX_ROWS) {
+                        throw new IllegalArgumentException();
+                    }
+                    grid.selectRange(r0, 0, r1, Workbook.MAX_COLS - 1, true);
+                } else {
+                    throw new IllegalArgumentException();
+                }
+            } else {
+                throw new IllegalArgumentException();
+            }
+        } catch (IllegalArgumentException e) {
+            toast("Not a valid reference");
+        }
+    }
+
+    private Button multiButton;
+
+    private void toggleMulti() {
+        boolean on = !grid.isMultiSelect();
+        grid.setMultiSelect(on);
+        if (multiButton != null) multiButton.setText(on ? "Multi-select: ON" : "Multi-select");
+        toast(on ? "Tap cells, drag (long-press) or tap headers to add ranges" : "Multi-select off");
     }
 
     private void showFunctions() {
@@ -595,7 +908,7 @@ public class SheetActivity extends AppCompatActivity {
                         + "Text: LEFT RIGHT MID LEN UPPER LOWER PROPER TRIM CONCAT SUBSTITUTE FIND SEARCH REPT TEXT VALUE EXACT and the & operator\n\n"
                         + "Conditional: SUMIF COUNTIF AVERAGEIF SUMIFS COUNTIFS  e.g. =SUMIF(A1:A9,\">5\")\n\n"
                         + "Dates: TODAY NOW DATE YEAR MONTH DAY\n\n"
-                        + "References: A1, $A$1, A1:B5, Sheet2!A1, 'My Sheet'!A1:B3\n\n"
+                        + "References: A1, $A$1, A1:B5, A:A, 1:1, Sheet2!A1, 'My Sheet'!A1:B3\n\n"
                         + "Formulas from other apps that use functions not listed here keep the value saved in the file.")
                 .setPositiveButton("OK", null).show();
     }
@@ -607,6 +920,7 @@ public class SheetActivity extends AppCompatActivity {
         for (int i = 0; i < workbook.sheets.size(); i++) {
             final int index = i;
             Sheet s = workbook.sheets.get(i);
+            if (s.hidden) continue;
             Button b = new Button(this, null, android.R.attr.buttonBarButtonStyle);
             b.setText(s.name);
             b.setAllCaps(false);
@@ -643,15 +957,48 @@ public class SheetActivity extends AppCompatActivity {
 
     private void sheetMenu(final int index) {
         final Sheet s = workbook.sheets.get(index);
-        String[] items = {"Rename", "Duplicate", "Delete", "Extract this sheet (values only)…"};
+        String[] items = {"Rename", "Duplicate", "Delete", "Extract this sheet (values only)…", "Hide sheet",
+                "Unhide sheet…"};
         new AlertDialog.Builder(this).setTitle(s.name).setItems(items, (d, which) -> {
             if (which == 0) renameSheet(s);
             else if (which == 1) duplicateSheet(s);
             else if (which == 2) deleteSheet(s);
+            else if (which == 4) hideSheet(s);
+            else if (which == 5) unhideSheetDialog();
             else {
                 switchTo(index);
                 startSave(Pending.EXPORT_SHEET_VALUES);
             }
+        }).show();
+    }
+
+    private void hideSheet(Sheet s) {
+        if (!workbook.hideSheet(s)) {
+            toast("A workbook needs at least one visible sheet");
+            return;
+        }
+        markDirty();
+        if (grid.getSheet() == s) grid.setData(workbook, workbook.firstVisible());
+        rebuildTabs();
+    }
+
+    private void unhideSheetDialog() {
+        final List<Sheet> hiddenList = new ArrayList<>();
+        for (Sheet sh : workbook.sheets) {
+            if (sh.hidden) hiddenList.add(sh);
+        }
+        if (hiddenList.isEmpty()) {
+            toast("No hidden sheets");
+            return;
+        }
+        String[] names = new String[hiddenList.size()];
+        for (int i = 0; i < names.length; i++) names[i] = hiddenList.get(i).name;
+        new AlertDialog.Builder(this).setTitle("Unhide sheet").setItems(names, (d, which) -> {
+            Sheet sh = hiddenList.get(which);
+            workbook.unhideSheet(sh);
+            markDirty();
+            grid.setData(workbook, sh);
+            rebuildTabs();
         }).show();
     }
 
@@ -682,6 +1029,7 @@ public class SheetActivity extends AppCompatActivity {
         Sheet copy = new Sheet(s.name, s.rowCount, s.colCount);
         copy.restore(s.snapshot());
         copy.copySizesFrom(s);
+        copy.hidden = false;
         String base = s.name + " (2)";
         String n = base;
         int i = 3;
@@ -702,11 +1050,16 @@ public class SheetActivity extends AppCompatActivity {
                 .setMessage("This cannot be undone.")
                 .setPositiveButton("Delete", (d, w) -> {
                     int idx = workbook.sheets.indexOf(s);
-                    workbook.remove(s);
+                    if (!workbook.remove(s)) {
+                        toast("A workbook needs at least one visible sheet");
+                        return;
+                    }
                     undoStack.clear();
                     redoStack.clear();
                     markDirty();
-                    grid.setData(workbook, workbook.sheets.get(Math.max(0, idx - 1)));
+                    Sheet next = workbook.sheets.get(Math.max(0, idx - 1));
+                    if (next.hidden) next = workbook.firstVisible();
+                    grid.setData(workbook, next);
                     rebuildTabs();
                 })
                 .setNegativeButton("Cancel", null).show();
@@ -735,7 +1088,7 @@ public class SheetActivity extends AppCompatActivity {
             workbook = wb;
             undoStack.clear();
             redoStack.clear();
-            grid.setData(workbook, workbook.sheets.get(0));
+            grid.setData(workbook, workbook.firstVisible());
             rebuildTabs();
             currentUri = null;
             uriWritable = false;
@@ -817,7 +1170,7 @@ public class SheetActivity extends AppCompatActivity {
                 uriWritable = false;
                 currentName = "Workbook";
                 dirty = false;
-                grid.setData(workbook, workbook.sheets.get(0));
+                grid.setData(workbook, workbook.firstVisible());
                 rebuildTabs();
                 updateTitle();
             });
@@ -915,7 +1268,7 @@ public class SheetActivity extends AppCompatActivity {
                     try (java.io.FileInputStream in = new java.io.FileInputStream(Draft.file(this, "sheet"))) {
                         Workbook wb = new XlsxReader().read(in);
                         workbook = wb;
-                        grid.setData(workbook, workbook.sheets.get(0));
+                        grid.setData(workbook, workbook.firstVisible());
                         rebuildTabs();
                         currentName = "Recovered";
                         dirty = true;
@@ -944,7 +1297,7 @@ public class SheetActivity extends AppCompatActivity {
         float[] colW = new float[maxC + 1];
         for (int c = 0; c <= maxC; c++) {
             Float w = sh.colWidths.get(c);
-            colW[c] = w == null ? defColW : Math.max(30f, w * 0.8f);
+            colW[c] = sh.hiddenCols.contains(c) ? 0f : (w == null ? defColW : Math.max(30f, w * 0.8f));
         }
         android.graphics.pdf.PdfDocument pdf = new android.graphics.pdf.PdfDocument();
         android.graphics.Paint text = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -972,6 +1325,7 @@ public class SheetActivity extends AppCompatActivity {
                     android.graphics.Canvas cv = page.getCanvas();
                     float y = margin;
                     for (int r = r0; r <= r1; r++) {
+                        if (sh.hiddenRows.contains(r)) continue;
                         float x = margin;
                         for (int c = c0; c <= c1; c++) {
                             com.officelite.app.core.Cell cell = sh.getIfPresent(r, c);

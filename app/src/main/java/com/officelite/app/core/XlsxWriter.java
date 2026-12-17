@@ -54,7 +54,7 @@ public class XlsxWriter {
         ZipOutputStream zip = new ZipOutputStream(out);
         put(zip, "[Content_Types].xml", contentTypes(wb.sheets.size()));
         put(zip, "_rels/.rels", ROOT_RELS);
-        put(zip, "xl/workbook.xml", workbookXml(names));
+        put(zip, "xl/workbook.xml", workbookXml(names, wb));
         put(zip, "xl/_rels/workbook.xml.rels", workbookRels(wb.sheets.size()));
         put(zip, "xl/styles.xml", stylesXml());
         for (int i = 0; i < sheetXml.size(); i++) {
@@ -92,18 +92,26 @@ public class XlsxWriter {
     private String sheetXml(Sheet sheet, boolean valuesOnly) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<worksheet xmlns=\"").append(NS).append("\">");
-        if (!sheet.colWidths.isEmpty()) {
+        if (!sheet.colWidths.isEmpty() || !sheet.hiddenCols.isEmpty()) {
             sb.append("<cols>");
-            for (Map.Entry<Integer, Float> e : new TreeMap<>(sheet.colWidths).entrySet()) {
-                double chars = Math.max(1.0, (e.getValue() - 12.0) / 10.0);
-                sb.append("<col min=\"").append(e.getKey() + 1).append("\" max=\"").append(e.getKey() + 1)
-                        .append("\" width=\"").append(String.format(java.util.Locale.US, "%.2f", chars))
-                        .append("\" customWidth=\"1\"/>");
+            java.util.TreeSet<Integer> colKeys = new java.util.TreeSet<>(sheet.colWidths.keySet());
+            colKeys.addAll(sheet.hiddenCols);
+            for (int col : colKeys) {
+                Float w = sheet.colWidths.get(col);
+                double chars = w == null ? 9.14 : Math.max(1.0, (w - 12.0) / 10.0);
+                sb.append("<col min=\"").append(col + 1).append("\" max=\"").append(col + 1)
+                        .append("\" width=\"").append(String.format(java.util.Locale.US, "%.2f", chars)).append("\"");
+                if (w != null) sb.append(" customWidth=\"1\"");
+                if (sheet.hiddenCols.contains(col)) sb.append(" hidden=\"1\"");
+                sb.append("/>");
             }
             sb.append("</cols>");
         }
         sb.append("<sheetData>");
         TreeMap<Long, Cell> sorted = new TreeMap<>(sheet.rawMap());
+        // rows that carry no cells but have a custom height or are hidden still need a <row>
+        java.util.TreeSet<Integer> extraRows = new java.util.TreeSet<>(sheet.rowHeights.keySet());
+        extraRows.addAll(sheet.hiddenRows);
         int currentRow = -1;
         for (Map.Entry<Long, Cell> e : sorted.entrySet()) {
             Cell cell = e.getValue();
@@ -111,20 +119,46 @@ public class XlsxWriter {
             int r = Sheet.rowOf(e.getKey()), c = Sheet.colOf(e.getKey());
             if (r != currentRow) {
                 if (currentRow >= 0) sb.append("</row>");
-                sb.append("<row r=\"").append(r + 1).append("\"");
-                Float rh = sheet.rowHeights.get(r);
-                if (rh != null) {
-                    sb.append(" ht=\"").append(String.format(java.util.Locale.US, "%.1f", rh / 2.5))
-                            .append("\" customHeight=\"1\"");
+                while (!extraRows.isEmpty() && extraRows.first() < r) {
+                    int er = extraRows.pollFirst();
+                    if (er == currentRow) continue;
+                    openRow(sb, sheet, er);
+                    sb.append("</row>");
                 }
-                sb.append(">");
+                extraRows.remove(r);
+                openRow(sb, sheet, r);
                 currentRow = r;
             }
             appendCell(sb, cell, Sheet.cellRef(r, c), valuesOnly);
         }
         if (currentRow >= 0) sb.append("</row>");
-        sb.append("</sheetData></worksheet>");
+        for (int er : extraRows) {
+            if (er <= currentRow) continue;
+            openRow(sb, sheet, er);
+            sb.append("</row>");
+        }
+        sb.append("</sheetData>");
+        if (!sheet.merges.isEmpty()) {
+            sb.append("<mergeCells count=\"").append(sheet.merges.size()).append("\">");
+            for (int[] m : sheet.merges) {
+                sb.append("<mergeCell ref=\"").append(Sheet.cellRef(m[0], m[1])).append(":")
+                        .append(Sheet.cellRef(m[2], m[3])).append("\"/>");
+            }
+            sb.append("</mergeCells>");
+        }
+        sb.append("</worksheet>");
         return sb.toString();
+    }
+
+    private void openRow(StringBuilder sb, Sheet sheet, int r) {
+        sb.append("<row r=\"").append(r + 1).append("\"");
+        Float rh = sheet.rowHeights.get(r);
+        if (rh != null) {
+            sb.append(" ht=\"").append(String.format(java.util.Locale.US, "%.1f", rh / 2.5))
+                    .append("\" customHeight=\"1\"");
+        }
+        if (sheet.hiddenRows.contains(r)) sb.append(" hidden=\"1\"");
+        sb.append(">");
     }
 
     private void appendCell(StringBuilder sb, Cell cell, String ref, boolean valuesOnly) {
@@ -269,13 +303,16 @@ public class XlsxWriter {
 
     // ---- package parts ----
 
-    private String workbookXml(List<String> names) {
+    private String workbookXml(List<String> names, Workbook wb) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<workbook xmlns=\"").append(NS)
                 .append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
+        boolean anyVisible = false;
+        for (Sheet sh : wb.sheets) anyVisible |= !sh.hidden;
         for (int i = 0; i < names.size(); i++) {
             sb.append("<sheet name=\"").append(xml(names.get(i))).append("\" sheetId=\"").append(i + 1)
-                    .append("\" r:id=\"rId").append(i + 1).append("\"/>");
+                    .append("\" r:id=\"rId").append(i + 1).append("\"")
+                    .append(wb.sheets.get(i).hidden && anyVisible ? " state=\"hidden\"" : "").append("/>");
         }
         sb.append("</sheets><calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>");
         return sb.toString();
