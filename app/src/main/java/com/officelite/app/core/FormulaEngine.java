@@ -75,10 +75,26 @@ public class FormulaEngine {
                     }
                 }
             }
+            s.touch(); // computed values changed: drop cached conditional-format statistics
+        }
+    }
+
+    private boolean trust;
+
+    /** Evaluates an expression (no leading '=') against already-computed cells. Used by conditional formats. */
+    public Object evaluate(Workbook workbook, Sheet sheet, String expr) {
+        wb = workbook;
+        boolean old = trust;
+        trust = true;
+        try {
+            return new Parser(sheet, expr).parseTopAny();
+        } finally {
+            trust = old;
         }
     }
 
     private void evalCell(Sheet sheet, Cell cell) {
+        if (trust) return;
         if (done.contains(cell)) return;
         if (visiting.contains(cell)) throw new FormulaError("#CIRCULAR!");
         cell.error = null;

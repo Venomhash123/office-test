@@ -59,6 +59,7 @@ public class XlsxReader {
     private List<Integer> fills = new ArrayList<>();
     private List<Xf> xfs = new ArrayList<>();
     private Map<Integer, String> styleNames = new HashMap<>();
+    private List<Cell> dxfs = new ArrayList<>();
 
     public Workbook read(InputStream in) throws IOException {
         Map<String, byte[]> files = unzip(in);
@@ -176,6 +177,7 @@ public class XlsxReader {
     private void parseStyles(byte[] xml) throws IOException {
         numFmts.clear();
         styleNames.clear();
+        dxfs.clear();
         fonts.clear();
         borders.clear();
         fills.clear();
@@ -242,6 +244,10 @@ public class XlsxReader {
                 }
                 borders.add(bd);
             }
+        }
+        Element dxfsEl = firstElement(d, "dxfs");
+        if (dxfsEl != null) {
+            for (Element dx : childElements(dxfsEl, "dxf")) dxfs.add(parseDxf(dx));
         }
         Element stylesEl = firstElement(d, "cellStyles");
         if (stylesEl != null) {
@@ -611,7 +617,222 @@ public class XlsxReader {
             if (r1 >= rows || c1 >= cols) continue;
             if (r0 != r1 || c0 != c1) sheet.merges.add(new int[]{r0, c0, r1, c1});
         }
+        parseConditional(doc, sheet, rows, cols);
         return sheet;
+    }
+
+    private Cell parseDxf(Element dx) {
+        Cell f = new Cell();
+        Element font = firstChild(dx, "font");
+        if (font != null) {
+            f.bold = flag(font, "b");
+            f.italic = flag(font, "i");
+            f.strike = flag(font, "strike");
+            f.underline = flag(font, "u");
+            f.textColor = colorOf(firstChild(font, "color"), false);
+        }
+        Element fill = firstChild(dx, "fill");
+        if (fill != null) {
+            Element pf = firstChild(fill, "patternFill");
+            if (pf != null && !"none".equals(pf.getAttribute("patternType"))) {
+                Element col = firstChild(pf, "bgColor");
+                int c = colorOf(col, true);
+                if (c == 0 || col == null) c = colorOf(firstChild(pf, "fgColor"), true);
+                f.bgColor = c;
+            }
+        }
+        Element bd = firstChild(dx, "border");
+        if (bd != null) {
+            String[] sides = {"top", "left", "bottom", "right"};
+            for (int i = 0; i < 4; i++) {
+                Element se = firstChild(bd, sides[i]);
+                if (se == null) continue;
+                f.setSide(i, borderStyleCode(se.getAttribute("style")), colorOf(firstChild(se, "color"), false));
+            }
+        }
+        return f;
+    }
+
+    private static final String[] CF_OPS = {"greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual",
+            "equal", "notEqual", "between", "notBetween"};
+
+    private static String cfOperand(String f) {
+        String t = f == null ? "" : f.trim();
+        if (t.length() >= 2 && t.startsWith("\"") && t.endsWith("\"")) {
+            return t.substring(1, t.length() - 1).replace("\"\"", "\"");
+        }
+        if (FormulaEngine.NUMERIC_TEXT.matcher(t).matches()) return t;
+        return "=" + t;
+    }
+
+    private void parseConditional(Document doc, Sheet sheet, int rows, int cols) {
+        NodeList groups = doc.getElementsByTagName("conditionalFormatting");
+        List<CondRule> found = new ArrayList<>();
+        List<Integer> prios = new ArrayList<>();
+        for (int g = 0; g < groups.getLength(); g++) {
+            Element ge = (Element) groups.item(g);
+            List<int[]> ranges = new ArrayList<>();
+            for (String part : ge.getAttribute("sqref").trim().split("\\s+")) {
+                if (part.isEmpty()) continue;
+                int colon = part.indexOf(':');
+                int[] a = parseRef(colon < 0 ? part : part.substring(0, colon));
+                int[] b = parseRef(colon < 0 ? part : part.substring(colon + 1));
+                if (a == null || b == null) continue;
+                int r0 = Math.min(a[0], b[0]), r1 = Math.min(rows - 1, Math.max(a[0], b[0]));
+                int c0 = Math.min(a[1], b[1]), c1 = Math.min(cols - 1, Math.max(a[1], b[1]));
+                if (r0 > r1 || c0 > c1) continue;
+                ranges.add(new int[]{r0, c0, r1, c1});
+            }
+            if (ranges.isEmpty()) continue;
+            for (Element ce : childElements(ge, "cfRule")) {
+                CondRule r = parseRule(ce);
+                if (r == null) continue;
+                for (int[] a : ranges) r.ranges.add(a.clone());
+                found.add(r);
+                int p = 0;
+                try {
+                    p = Integer.parseInt(ce.getAttribute("priority"));
+                } catch (NumberFormatException ignored) {
+                    p = found.size();
+                }
+                prios.add(p);
+            }
+        }
+        Integer[] order = new Integer[found.size()];
+        for (int i = 0; i < order.length; i++) order[i] = i;
+        java.util.Arrays.sort(order, (x, y) -> Integer.compare(prios.get(x), prios.get(y)));
+        for (int i : order) sheet.condRules.add(found.get(i));
+    }
+
+    private CondRule parseRule(Element ce) {
+        CondRule r = new CondRule();
+        String type = ce.getAttribute("type");
+        List<Element> formulas = childElements(ce, "formula");
+        String f1 = formulas.size() > 0 ? formulas.get(0).getTextContent() : "";
+        String f2 = formulas.size() > 1 ? formulas.get(1).getTextContent() : "";
+        r.stopIfTrue = flagAttr(ce, "stopIfTrue");
+        String dxfAttr = ce.getAttribute("dxfId");
+        if (!dxfAttr.isEmpty()) {
+            try {
+                int di = Integer.parseInt(dxfAttr);
+                if (di >= 0 && di < dxfs.size()) r.fmt = dxfs.get(di).copy();
+            } catch (NumberFormatException ignored) {
+                // no format
+            }
+        }
+        switch (type) {
+            case "cellIs": {
+                r.type = CondRule.Type.CELL_IS;
+                String op = ce.getAttribute("operator");
+                r.op = null;
+                for (int i = 0; i < CF_OPS.length; i++) {
+                    if (CF_OPS[i].equals(op)) r.op = CondRule.Op.values()[i];
+                }
+                if (r.op == null) return null;
+                r.v1 = formulas.size() > 0 ? cfOperand(f1) : "";
+                r.v2 = formulas.size() > 1 ? cfOperand(f2) : "";
+                return r;
+            }
+            case "containsText":
+            case "notContainsText":
+            case "beginsWith":
+            case "endsWith":
+                r.type = CondRule.Type.TEXT;
+                r.textOp = type.equals("containsText") ? CondRule.TextOp.CONTAINS
+                        : type.equals("notContainsText") ? CondRule.TextOp.NOT_CONTAINS
+                        : type.equals("beginsWith") ? CondRule.TextOp.BEGINS : CondRule.TextOp.ENDS;
+                r.v1 = ce.getAttribute("text");
+                return r;
+            case "duplicateValues":
+                r.type = CondRule.Type.DUPLICATE;
+                return r;
+            case "uniqueValues":
+                r.type = CondRule.Type.UNIQUE;
+                return r;
+            case "top10":
+                r.type = flagAttr(ce, "bottom") ? CondRule.Type.BOTTOM : CondRule.Type.TOP;
+                r.percent = flagAttr(ce, "percent");
+                r.n = Math.max(1, intAttr(ce, "rank"));
+                return r;
+            case "aboveAverage":
+                r.type = "0".equals(ce.getAttribute("aboveAverage")) ? CondRule.Type.BELOW_AVG
+                        : CondRule.Type.ABOVE_AVG;
+                return r;
+            case "containsBlanks":
+                r.type = CondRule.Type.BLANKS;
+                return r;
+            case "notContainsBlanks":
+                r.type = CondRule.Type.NON_BLANKS;
+                return r;
+            case "containsErrors":
+                r.type = CondRule.Type.ERRORS;
+                return r;
+            case "expression":
+                r.type = CondRule.Type.FORMULA;
+                r.v1 = "=" + f1.trim();
+                return r;
+            case "dataBar": {
+                r.type = CondRule.Type.DATA_BAR;
+                Element db = firstChild(ce, "dataBar");
+                if (db == null) return null;
+                Element col = firstChild(db, "color");
+                int c = colorOf(col, true);
+                if (c != 0) r.barColor = c;
+                r.showValue = !"0".equals(db.getAttribute("showValue"));
+                return r;
+            }
+            case "colorScale": {
+                r.type = CondRule.Type.COLOR_SCALE;
+                Element cs = firstChild(ce, "colorScale");
+                if (cs == null) return null;
+                List<Element> cols = childElements(cs, "color");
+                if (cols.size() != 2 && cols.size() != 3) return null;
+                r.scale = new int[cols.size()];
+                for (int i = 0; i < cols.size(); i++) {
+                    int c = colorOf(cols.get(i), true);
+                    r.scale[i] = c == 0 ? 0xFFFFFFFF : c;
+                }
+                return r;
+            }
+            case "iconSet": {
+                r.type = CondRule.Type.ICON_SET;
+                Element is = firstChild(ce, "iconSet");
+                if (is == null) return null;
+                String nm = is.getAttribute("iconSet");
+                if (nm.isEmpty()) nm = "3TrafficLights1";
+                r.iconSet = -1;
+                for (int i = 0; i < CondRule.ICON_NAMES.length; i++) {
+                    if (CondRule.ICON_NAMES[i].equals(nm)) r.iconSet = i;
+                }
+                if (r.iconSet < 0) return null;
+                r.showValue = !"0".equals(is.getAttribute("showValue"));
+                r.iconReverse = flagAttr(is, "reverse");
+                List<Element> vo = childElements(is, "cfvo");
+                int count = CondRule.ICON_COUNT[r.iconSet];
+                r.iconThr = CondRule.defaultThresholds(count);
+                if (vo.size() == count) {
+                    boolean num = false, ok = true;
+                    double[] t = new double[count - 1];
+                    for (int i = 1; i < count; i++) {
+                        String ty = vo.get(i).getAttribute("type");
+                        try {
+                            t[i - 1] = Double.parseDouble(vo.get(i).getAttribute("val"));
+                        } catch (NumberFormatException e) {
+                            ok = false;
+                        }
+                        if (ty.equals("num")) num = true;
+                        else if (!ty.equals("percent") && !ty.equals("percentile")) ok = false;
+                    }
+                    if (ok) {
+                        r.iconThr = t;
+                        r.iconNum = num;
+                    }
+                }
+                return r;
+            }
+            default:
+                return null;
+        }
     }
 
     private static boolean isTrue(String v) {

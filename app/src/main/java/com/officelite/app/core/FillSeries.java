@@ -79,6 +79,9 @@ public final class FillSeries {
                 }
             }
         }
+        if (out != null && !sheet.condRules.isEmpty()) {
+            CondRule.extendRules(sheet, sr0, sc0, sr1, sc1, out[0], out[1], out[2], out[3]);
+        }
         return out;
     }
 

@@ -4,6 +4,8 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Paint;
 import android.text.Layout;
 import android.text.StaticLayout;
@@ -18,6 +20,8 @@ import android.widget.OverScroller;
 
 import com.officelite.app.core.AxisLayout;
 import com.officelite.app.core.Cell;
+import com.officelite.app.core.CondFormat;
+import com.officelite.app.core.CondRule;
 import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.Sheet;
@@ -1076,6 +1080,221 @@ public class SpreadsheetView extends View {
         return anyBorder(e) ? e : null;
     }
 
+    // ---- conditional formatting ----
+
+    private final Map<Long, CondFormat.Result> cfCache = new HashMap<>();
+    private int cfVersion = -1;
+    private Sheet cfSheet;
+    private static final CondFormat.Result NO_CF = new CondFormat.Result();
+    private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path iconPath = new Path();
+    private final RectF iconRect = new RectF();
+
+    private CondFormat.Result cfAt(int r, int c) {
+        if (sheet == null || sheet.condRules.isEmpty()) return null;
+        if (cfSheet != sheet || cfVersion != sheet.version()) {
+            cfCache.clear();
+            cfSheet = sheet;
+            cfVersion = sheet.version();
+        }
+        long k = Sheet.key(r, c);
+        CondFormat.Result res = cfCache.get(k);
+        if (res == null) {
+            res = CondFormat.evaluate(workbook, sheet, r, c);
+            if (res == null) res = NO_CF;
+            if (cfCache.size() > 20000) cfCache.clear();
+            cfCache.put(k, res);
+        }
+        return res == NO_CF ? null : res;
+    }
+
+    private static boolean cfHasFill(CondFormat.Result res) {
+        return res != null && ((res.style != null && res.style.bgColor != 0) || res.scaleColor != 0);
+    }
+
+    private static Cell overlay(Cell cell, CondFormat.Result res) {
+        if (res == null || res.style == null) return cell;
+        Cell f = res.style;
+        if (f.textColor == 0 && !f.bold && !f.italic && !f.underline && !f.strike) return cell;
+        Cell e = cell.copy();
+        if (f.textColor != 0) e.textColor = f.textColor;
+        e.bold |= f.bold;
+        e.italic |= f.italic;
+        e.underline |= f.underline;
+        e.strike |= f.strike;
+        return e;
+    }
+
+    /** Draws fills (highlight / colour scale) and data bars of a cell. */
+    private void drawCfBackground(Canvas canvas, CondFormat.Result res, float l, float t, float r, float b) {
+        int col = res.style != null && res.style.bgColor != 0 ? res.style.bgColor : res.scaleColor;
+        if (col != 0) {
+            fill.setColor(col);
+            canvas.drawRect(l, t, r, b, fill);
+        }
+        if (res.hasBar) {
+            float u = Math.max(1f, density);
+            float bl = l + 2 * u, bw = Math.max(1f, (r - l - 4 * u) * (float) res.barFrac);
+            fill.setColor((res.barColor & 0x00FFFFFF) | 0xB0000000);
+            float pv = (b - t) * 0.14f;
+            canvas.drawRect(bl, t + pv, bl + bw, b - pv, fill);
+        }
+    }
+
+    /** Text of a cell with its conditional format (colour/bold/...) and icon applied. */
+    private void drawCellCf(Canvas canvas, Cell cell, CondFormat.Result res, float left, float top, float cw, float ch,
+                            float rightLimit) {
+        float il = 0;
+        if (res != null && res.iconSet >= 0) {
+            float sz = Math.min(ch * 0.55f, 22f * density * Math.max(0.6f, zoom));
+            float padZ = pad * Math.min(1f, zoom + 0.3f);
+            drawIcon(canvas, res.iconSet, res.iconIndex, left + padZ + sz / 2f, top + ch / 2f, sz);
+            il = sz + padZ;
+        }
+        if (res != null && ((res.iconSet >= 0 && !res.iconShowValue) || (res.hasBar && !res.barShowValue))) return;
+        if (cell == null || cell.isEmpty()) return;
+        drawCellText(canvas, overlay(cell, res), left + il, top, cw - il, ch, rightLimit);
+    }
+
+    private static final int C_RED = 0xFFE53935, C_YEL = 0xFFFDD835, C_GRN = 0xFF43A047, C_ORG = 0xFFFB8C00,
+            C_LGRN = 0xFF9CCC65, C_BLK = 0xFF424242;
+
+    private void drawIcon(Canvas cv, int set, int idx, float cx, float cy, float sz) {
+        float h = sz / 2f;
+        iconPaint.setStyle(Paint.Style.FILL);
+        iconPaint.setPathEffect(null);
+        switch (set) {
+            case 0:
+            case 4:
+            case 5: {
+                float[] ang3 = {90, 0, -90};
+                float[] ang4 = {90, 45, -45, -90};
+                float[] ang5 = {90, 45, 0, -45, -90};
+                int[] col3 = {C_RED, C_YEL, C_GRN};
+                int[] col4 = {C_RED, C_ORG, C_LGRN, C_GRN};
+                int[] col5 = {C_RED, C_ORG, C_YEL, C_LGRN, C_GRN};
+                float[] ang = set == 0 ? ang3 : set == 4 ? ang4 : ang5;
+                int[] col = set == 0 ? col3 : set == 4 ? col4 : col5;
+                int i = Math.max(0, Math.min(ang.length - 1, idx));
+                iconPaint.setColor(col[i]);
+                cv.save();
+                cv.translate(cx, cy);
+                cv.rotate(ang[i]);
+                iconPath.reset();
+                iconPath.moveTo(-h, -h * 0.25f);
+                iconPath.lineTo(h * 0.1f, -h * 0.25f);
+                iconPath.lineTo(h * 0.1f, -h * 0.7f);
+                iconPath.lineTo(h, 0);
+                iconPath.lineTo(h * 0.1f, h * 0.7f);
+                iconPath.lineTo(h * 0.1f, h * 0.25f);
+                iconPath.lineTo(-h, h * 0.25f);
+                iconPath.close();
+                cv.drawPath(iconPath, iconPaint);
+                cv.restore();
+                break;
+            }
+            case 1:
+            case 8: {
+                int[] col3 = {C_RED, C_YEL, C_GRN};
+                int[] col4 = {C_BLK, C_RED, C_YEL, C_GRN};
+                int[] col = set == 1 ? col3 : col4;
+                iconPaint.setColor(col[Math.max(0, Math.min(col.length - 1, idx))]);
+                cv.drawCircle(cx, cy, h * 0.85f, iconPaint);
+                break;
+            }
+            case 2: {
+                int[] col = {C_RED, C_YEL, C_GRN};
+                int i = Math.max(0, Math.min(2, idx));
+                iconPaint.setColor(col[i]);
+                cv.drawCircle(cx, cy, h * 0.9f, iconPaint);
+                iconPaint.setColor(Color.WHITE);
+                iconPaint.setStyle(Paint.Style.STROKE);
+                iconPaint.setStrokeWidth(Math.max(1.5f, h * 0.28f));
+                iconPaint.setStrokeCap(Paint.Cap.ROUND);
+                if (i == 0) {
+                    cv.drawLine(cx - h * 0.35f, cy - h * 0.35f, cx + h * 0.35f, cy + h * 0.35f, iconPaint);
+                    cv.drawLine(cx + h * 0.35f, cy - h * 0.35f, cx - h * 0.35f, cy + h * 0.35f, iconPaint);
+                } else if (i == 1) {
+                    cv.drawLine(cx, cy - h * 0.5f, cx, cy + h * 0.1f, iconPaint);
+                    cv.drawPoint(cx, cy + h * 0.5f, iconPaint);
+                } else {
+                    iconPath.reset();
+                    iconPath.moveTo(cx - h * 0.45f, cy);
+                    iconPath.lineTo(cx - h * 0.1f, cy + h * 0.35f);
+                    iconPath.lineTo(cx + h * 0.45f, cy - h * 0.35f);
+                    cv.drawPath(iconPath, iconPaint);
+                }
+                iconPaint.setStyle(Paint.Style.FILL);
+                break;
+            }
+            case 3: {
+                int[] col = {C_RED, C_YEL, C_GRN};
+                iconPaint.setColor(col[Math.max(0, Math.min(2, idx))]);
+                iconPath.reset();
+                iconPath.moveTo(cx - h * 0.6f, cy - h * 0.8f);
+                iconPath.lineTo(cx + h * 0.8f, cy - h * 0.35f);
+                iconPath.lineTo(cx - h * 0.6f, cy + h * 0.1f);
+                iconPath.close();
+                cv.drawPath(iconPath, iconPaint);
+                iconPaint.setColor(C_BLK);
+                iconPaint.setStyle(Paint.Style.STROKE);
+                iconPaint.setStrokeWidth(Math.max(1.5f, h * 0.18f));
+                cv.drawLine(cx - h * 0.6f, cy - h * 0.8f, cx - h * 0.6f, cy + h * 0.85f, iconPaint);
+                iconPaint.setStyle(Paint.Style.FILL);
+                break;
+            }
+            case 6: {
+                int i = Math.max(0, Math.min(2, idx));
+                iconPath.reset();
+                for (int k = 0; k < 10; k++) {
+                    double a = -Math.PI / 2 + k * Math.PI / 5;
+                    float rr = k % 2 == 0 ? h * 0.95f : h * 0.4f;
+                    float px = cx + (float) Math.cos(a) * rr, py = cy + (float) Math.sin(a) * rr;
+                    if (k == 0) iconPath.moveTo(px, py);
+                    else iconPath.lineTo(px, py);
+                }
+                iconPath.close();
+                iconPaint.setColor(0xFFBDBDBD);
+                cv.drawPath(iconPath, iconPaint);
+                if (i > 0) {
+                    cv.save();
+                    if (i == 1) cv.clipRect(cx - h, cy - h, cx, cy + h);
+                    iconPaint.setColor(0xFFFFB300);
+                    cv.drawPath(iconPath, iconPaint);
+                    cv.restore();
+                }
+                break;
+            }
+            case 7: {
+                int i = Math.max(0, Math.min(2, idx));
+                iconPath.reset();
+                if (i == 1) {
+                    iconPaint.setColor(C_YEL);
+                    cv.drawRect(cx - h * 0.85f, cy - h * 0.18f, cx + h * 0.85f, cy + h * 0.18f, iconPaint);
+                } else {
+                    iconPaint.setColor(i == 0 ? C_RED : C_GRN);
+                    float dir = i == 0 ? 1 : -1;
+                    iconPath.moveTo(cx - h * 0.85f, cy - dir * h * 0.6f);
+                    iconPath.lineTo(cx + h * 0.85f, cy - dir * h * 0.6f);
+                    iconPath.lineTo(cx, cy + dir * h * 0.7f);
+                    iconPath.close();
+                    cv.drawPath(iconPath, iconPaint);
+                }
+                break;
+            }
+            default: {
+                int i = Math.max(0, Math.min(4, idx));
+                iconRect.set(cx - h * 0.85f, cy - h * 0.85f, cx + h * 0.85f, cy + h * 0.85f);
+                iconPaint.setColor(C_BLK);
+                if (i > 0) cv.drawArc(iconRect, -90, i * 90f, true, iconPaint);
+                iconPaint.setStyle(Paint.Style.STROKE);
+                iconPaint.setStrokeWidth(Math.max(1f, h * 0.15f));
+                cv.drawCircle(cx, cy, h * 0.85f, iconPaint);
+                iconPaint.setStyle(Paint.Style.FILL);
+            }
+        }
+    }
+
     private static boolean anyBorder(Cell c) {
         return c != null && (c.sideStyle(0) != 0 || c.sideStyle(1) != 0 || c.sideStyle(2) != 0 || c.sideStyle(3) != 0);
     }
@@ -1300,6 +1519,19 @@ public class SpreadsheetView extends View {
             }
         }
 
+        // 1b. conditional formats: fills, colour scales and data bars
+        if (!sheet.condRules.isEmpty()) {
+            for (int r = firstRow; r <= lastRow; r++) {
+                float top = ry[r - firstRow], ch = ry[r - firstRow + 1] - top;
+                if (ch <= 0) continue;
+                for (int c = firstCol; c <= lastCol; c++) {
+                    CondFormat.Result cf = cfAt(r, c);
+                    if (cf == null || coveredBy(vm, r, c)) continue;
+                    drawCfBackground(canvas, cf, cx[c - firstCol], top, cx[c - firstCol + 1], top + ch);
+                }
+            }
+        }
+
         // 2. grid lines
         for (int r = firstRow; r <= lastRow + 1; r++) {
             float y = ry[r - firstRow];
@@ -1317,7 +1549,10 @@ public class SpreadsheetView extends View {
             fill.setColor(ac != null && ac.bgColor != 0 ? ac.bgColor : Color.WHITE);
             canvas.drawRect(ml, mt, mr, mb, fill);
             canvas.drawRect(ml, mt, mr, mb, outline());
-            if (ac != null && !ac.isEmpty()) drawCellText(canvas, ac, ml, mt, mr - ml, mb - mt, mr);
+            CondFormat.Result mcf = cfAt(m[0], m[1]);
+            if (mcf != null) drawCfBackground(canvas, mcf, ml, mt, mr, mb);
+            if (mcf != null) drawCellCf(canvas, ac, mcf, ml, mt, mr - ml, mb - mt, mr);
+            else if (ac != null && !ac.isEmpty()) drawCellText(canvas, ac, ml, mt, mr - ml, mb - mt, mr);
             Cell edge = mergedEdges(m);
             if (edge != null) drawBorders(canvas, edge, ml, mt, mr, mb);
         }
@@ -1328,19 +1563,28 @@ public class SpreadsheetView extends View {
             if (ch <= 0) continue;
             for (int c = firstCol; c <= lastCol; c++) {
                 Cell cell = sheet.getIfPresent(r, c);
-                if (cell == null && templates) {
-                    Cell t = sheet.styleTemplate(r, c);
-                    if (anyBorder(t) && !coveredBy(vm, r, c)) {
-                        float l0 = cx[c - firstCol];
-                        drawBorders(canvas, t, l0, top, cx[c - firstCol + 1], top + ch);
+                CondFormat.Result cf = cfAt(r, c);
+                if (cell == null) {
+                    if (coveredBy(vm, r, c)) continue;
+                    float l0 = cx[c - firstCol], r0 = cx[c - firstCol + 1];
+                    if (templates) {
+                        Cell t = sheet.styleTemplate(r, c);
+                        if (anyBorder(t)) drawBorders(canvas, t, l0, top, r0, top + ch);
+                    }
+                    if (cf != null && cf.style != null && anyBorder(cf.style)) {
+                        drawBorders(canvas, cf.style, l0, top, r0, top + ch);
                     }
                     continue;
                 }
-                if (cell == null || coveredBy(vm, r, c)) continue;
+                if (coveredBy(vm, r, c)) continue;
                 float left = cx[c - firstCol], cw = cx[c - firstCol + 1] - left;
                 if (cw <= 0) continue;
-                if (!cell.isEmpty()) drawCellText(canvas, cell, left, top, cw, ch, overflowLimit(r, c, w));
+                if (cf != null) drawCellCf(canvas, cell, cf, left, top, cw, ch, overflowLimit(r, c, w));
+                else if (!cell.isEmpty()) drawCellText(canvas, cell, left, top, cw, ch, overflowLimit(r, c, w));
                 if (anyBorder(cell)) drawBorders(canvas, cell, left, top, left + cw, top + ch);
+                if (cf != null && cf.style != null && anyBorder(cf.style)) {
+                    drawBorders(canvas, cf.style, left, top, left + cw, top + ch);
+                }
             }
         }
 
@@ -1356,9 +1600,12 @@ public class SpreadsheetView extends View {
             int ar1 = am != null ? am[2] : anchorRow, ac1 = am != null ? am[3] : anchorCol;
             float al = clampPx(X(ac0)), at = clampPx(Y(ar0)), ar = clampPx(X(ac1 + 1)), ab = clampPx(Y(ar1 + 1));
             Cell ac = sheet.getIfPresent(anchorRow, anchorCol);
+            CondFormat.Result acf = cfAt(anchorRow, anchorCol);
             fill.setColor(ac != null && ac.bgColor != 0 ? ac.bgColor : Color.WHITE);
             canvas.drawRect(al + 2, at + 2, ar - 2, ab - 2, fill);
-            if (ac != null) drawCellText(canvas, ac, al, at, ar - al, ab - at, ar);
+            if (acf != null) drawCfBackground(canvas, acf, al + 2, at + 2, ar - 2, ab - 2);
+            if (acf != null) drawCellCf(canvas, ac, acf, al, at, ar - al, ab - at, ar);
+            else if (ac != null) drawCellText(canvas, ac, al, at, ar - al, ab - at, ar);
         }
 
         // 6. fill handle and its drag preview

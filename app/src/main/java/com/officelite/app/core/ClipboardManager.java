@@ -141,6 +141,13 @@ public class ClipboardManager {
                 }
             }
         }
+        boolean withFormats = op == Operation.NONE && (mode == PasteMode.ALL || mode == PasteMode.FORMATS_ONLY
+                || mode == PasteMode.VALUES_AND_FORMATS);
+        if (withFormats && (!sourceSheet.condRules.isEmpty() || !sheet.condRules.isEmpty())) {
+            CondRule.copyRules(sourceSheet, originRow, originCol, rows, cols, sheet, destRow, destCol, transpose,
+                    moving);
+            sheet.touch();
+        }
         if (moving) {
             buffer = null;
             cut = false;

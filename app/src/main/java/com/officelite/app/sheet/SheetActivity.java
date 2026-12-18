@@ -497,6 +497,27 @@ public class SheetActivity extends AppCompatActivity {
         format.separator();
         format.button("Clear formatting", () -> withSelection(c -> CellStyles.apply(c, new Cell())));
 
+        Ribbon.Page cond = ribbon.page("Conditional");
+        cond.button("Highlight cells\u2026", () -> CondDialogs.highlightMenu(condHost));
+        cond.button("Top / bottom\u2026", () -> CondDialogs.topBottomMenu(condHost));
+        cond.button("Data bars\u2026", () -> CondDialogs.dataBarMenu(condHost));
+        cond.button("Colour scales\u2026", () -> CondDialogs.colorScaleMenu(condHost));
+        cond.button("Icon sets\u2026", () -> CondDialogs.iconSetMenu(condHost));
+        cond.separator();
+        cond.button("New rule\u2026", () -> CondDialogs.newRuleMenu(condHost));
+        cond.button("Manage rules\u2026", () -> CondDialogs.manage(condHost));
+        cond.separator();
+        cond.button("Clear from selection", () -> CondDialogs.clearSelection(condHost));
+        cond.button("Clear from sheet", () -> {
+            if (grid.getSheet().condRules.isEmpty()) {
+                toast("No rules on this sheet");
+                return;
+            }
+            pushUndo();
+            grid.getSheet().condRules.clear();
+            condHost.changed();
+        });
+
         Ribbon.Page data = ribbon.page("Data");
         data.button("Sort A\u2192Z", () -> sort(true));
         data.button("Sort Z\u2192A", () -> sort(false));
@@ -617,6 +638,46 @@ public class SheetActivity extends AppCompatActivity {
                 grid.recalculate();
                 grid.refreshLayout();
             }
+        }
+    };
+
+    private final CondDialogs.Host condHost = new CondDialogs.Host() {
+        @Override
+        public Context ctx() {
+            return SheetActivity.this;
+        }
+
+        @Override
+        public Sheet sheet() {
+            return grid.getSheet();
+        }
+
+        @Override
+        public List<int[]> selection() {
+            return grid.selectionRanges();
+        }
+
+        @Override
+        public String activeValue() {
+            Cell c = grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol());
+            return c.isNumeric && c.error == null ? FormulaEngine.general(c.computedNumber) : null;
+        }
+
+        @Override
+        public void pushUndo() {
+            SheetActivity.this.pushUndo();
+        }
+
+        @Override
+        public void changed() {
+            grid.getSheet().touch();
+            grid.recalculate();
+            updateStatus();
+        }
+
+        @Override
+        public void toast(String s) {
+            SheetActivity.this.toast(s);
         }
     };
 

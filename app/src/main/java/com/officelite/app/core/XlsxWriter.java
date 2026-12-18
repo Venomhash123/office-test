@@ -31,6 +31,8 @@ public class XlsxWriter {
     private final List<Integer> fills = new ArrayList<>();
     private final List<String> borderKeys = new ArrayList<>();
     private final List<String> customFmts = new ArrayList<>(); // ids from 166
+    private final List<String> dxfKeys = new ArrayList<>();
+    private final List<Cell> dxfCells = new ArrayList<>();
     private final List<String> styleNames = new ArrayList<>();
     private final List<int[]> styleXfs = new ArrayList<>(); // one per named style: numFmt, font, fill, border
 
@@ -49,6 +51,8 @@ public class XlsxWriter {
         customFmts.clear();
         styleNames.clear();
         styleXfs.clear();
+        dxfKeys.clear();
+        dxfCells.clear();
         borderKeys.add("0|0|0|0|0|0|0|0");
         fontKeys.add("0|0|0|0|11|0|");
         fills.add(0);
@@ -159,6 +163,7 @@ public class XlsxWriter {
             }
             sb.append("</mergeCells>");
         }
+        condXml(sb, sheet);
         sb.append("</worksheet>");
         return sb.toString();
     }
@@ -224,6 +229,177 @@ public class XlsxWriter {
     private void inline(StringBuilder sb, String ref, String s, String text) {
         sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
                 .append(xml(text)).append("</t></is></c>");
+    }
+
+    // ---- conditional formatting ----
+
+    private static String rgb(int argb) {
+        return String.format("%08X", argb | 0xFF000000);
+    }
+
+    private int dxfId(Cell f) {
+        String k = CellStyles.serialize(f);
+        int i = dxfKeys.indexOf(k);
+        if (i < 0) {
+            dxfKeys.add(k);
+            dxfCells.add(f.copy());
+            i = dxfKeys.size() - 1;
+        }
+        return i;
+    }
+
+    private void dxfXml(StringBuilder sb, Cell f) {
+        sb.append("<dxf>");
+        if (f.bold || f.italic || f.strike || f.underline || f.textColor != 0) {
+            sb.append("<font>");
+            if (f.bold) sb.append("<b/>");
+            if (f.italic) sb.append("<i/>");
+            if (f.strike) sb.append("<strike/>");
+            if (f.underline) sb.append("<u/>");
+            if (f.textColor != 0) sb.append("<color rgb=\"").append(rgb(f.textColor)).append("\"/>");
+            sb.append("</font>");
+        }
+        if (f.bgColor != 0) {
+            sb.append("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"").append(rgb(f.bgColor))
+                    .append("\"/><bgColor rgb=\"").append(rgb(f.bgColor)).append("\"/></patternFill></fill>");
+        }
+        boolean any = false;
+        for (int i = 0; i < 4; i++) any |= f.sideStyle(i) != 0;
+        if (any) {
+            sb.append("<border>");
+            String[] tags = {"top", "left", "bottom", "right"};
+            int[] order = {1, 3, 0, 2};
+            for (int o : order) {
+                String nm = borderName(f.sideStyle(o));
+                if (nm == null) continue;
+                sb.append("<").append(tags[o]).append(" style=\"").append(nm).append("\">");
+                int col = f.sideColor(o);
+                sb.append(col == 0 ? "<color auto=\"1\"/>" : "<color rgb=\"" + rgb(col) + "\"/>");
+                sb.append("</").append(tags[o]).append(">");
+            }
+            sb.append("</border>");
+        }
+        sb.append("</dxf>");
+    }
+
+    private static final String[] OPS = {"greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual", "equal",
+            "notEqual", "between", "notBetween"};
+
+    /** Operand as written in a <formula>: numbers as is, formulas without '=', text in quotes. */
+    private static String cfOperand(String v) {
+        String t = v == null ? "" : v.trim();
+        if (t.startsWith("=")) return xml(t.substring(1));
+        if (FormulaEngine.NUMERIC_TEXT.matcher(t).matches()) return xml(t);
+        return xml("\"" + t.replace("\"", "\"\"") + "\"");
+    }
+
+    private static String quote(String v) {
+        return "\"" + (v == null ? "" : v).replace("\"", "\"\"") + "\"";
+    }
+
+    private void condXml(StringBuilder sb, Sheet sheet) {
+        int prio = 1;
+        for (CondRule r : sheet.condRules) {
+            if (r.ranges.isEmpty()) continue;
+            StringBuilder sq = new StringBuilder();
+            for (int[] a : r.ranges) {
+                if (sq.length() > 0) sq.append(' ');
+                String s1 = Sheet.cellRef(a[0], a[1]), s2 = Sheet.cellRef(a[2], a[3]);
+                sq.append(s1.equals(s2) ? s1 : s1 + ":" + s2);
+            }
+            String tl = Sheet.cellRef(r.ranges.get(0)[0], r.ranges.get(0)[1]);
+            sb.append("<conditionalFormatting sqref=\"").append(sq).append("\"><cfRule");
+            String body = "";
+            String attrs = "";
+            switch (r.type) {
+                case CELL_IS:
+                    attrs = " type=\"cellIs\" operator=\"" + OPS[r.op.ordinal()] + "\"";
+                    body = "<formula>" + cfOperand(r.v1) + "</formula>";
+                    if (r.op == CondRule.Op.BETWEEN || r.op == CondRule.Op.NOT_BETWEEN) {
+                        body += "<formula>" + cfOperand(r.v2) + "</formula>";
+                    }
+                    break;
+                case TEXT: {
+                    String q = quote(r.v1), t = xml(r.v1);
+                    if (r.textOp == CondRule.TextOp.CONTAINS) {
+                        attrs = " type=\"containsText\" operator=\"containsText\" text=\"" + t + "\"";
+                        body = "<formula>" + xml("NOT(ISERROR(SEARCH(" + q + "," + tl + ")))") + "</formula>";
+                    } else if (r.textOp == CondRule.TextOp.NOT_CONTAINS) {
+                        attrs = " type=\"notContainsText\" operator=\"notContains\" text=\"" + t + "\"";
+                        body = "<formula>" + xml("ISERROR(SEARCH(" + q + "," + tl + "))") + "</formula>";
+                    } else if (r.textOp == CondRule.TextOp.BEGINS) {
+                        attrs = " type=\"beginsWith\" operator=\"beginsWith\" text=\"" + t + "\"";
+                        body = "<formula>" + xml("LEFT(" + tl + ",LEN(" + q + "))=" + q) + "</formula>";
+                    } else {
+                        attrs = " type=\"endsWith\" operator=\"endsWith\" text=\"" + t + "\"";
+                        body = "<formula>" + xml("RIGHT(" + tl + ",LEN(" + q + "))=" + q) + "</formula>";
+                    }
+                    break;
+                }
+                case DUPLICATE: attrs = " type=\"duplicateValues\""; break;
+                case UNIQUE: attrs = " type=\"uniqueValues\""; break;
+                case TOP:
+                case BOTTOM:
+                    attrs = " type=\"top10\" rank=\"" + r.n + "\"" + (r.percent ? " percent=\"1\"" : "")
+                            + (r.type == CondRule.Type.BOTTOM ? " bottom=\"1\"" : "");
+                    break;
+                case ABOVE_AVG: attrs = " type=\"aboveAverage\""; break;
+                case BELOW_AVG: attrs = " type=\"aboveAverage\" aboveAverage=\"0\""; break;
+                case BLANKS:
+                    attrs = " type=\"containsBlanks\"";
+                    body = "<formula>" + xml("LEN(TRIM(" + tl + "))=0") + "</formula>";
+                    break;
+                case NON_BLANKS:
+                    attrs = " type=\"notContainsBlanks\"";
+                    body = "<formula>" + xml("LEN(TRIM(" + tl + "))>0") + "</formula>";
+                    break;
+                case ERRORS:
+                    attrs = " type=\"containsErrors\"";
+                    body = "<formula>" + xml("ISERROR(" + tl + ")") + "</formula>";
+                    break;
+                case FORMULA:
+                    attrs = " type=\"expression\"";
+                    body = "<formula>" + xml(r.v1.trim().startsWith("=") ? r.v1.trim().substring(1) : r.v1.trim())
+                            + "</formula>";
+                    break;
+                case DATA_BAR:
+                    attrs = " type=\"dataBar\"";
+                    body = "<dataBar" + (r.showValue ? "" : " showValue=\"0\"")
+                            + "><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"" + rgb(r.barColor)
+                            + "\"/></dataBar>";
+                    break;
+                case COLOR_SCALE: {
+                    StringBuilder cs = new StringBuilder("<colorScale><cfvo type=\"min\"/>");
+                    if (r.scale.length == 3) cs.append("<cfvo type=\"percentile\" val=\"50\"/>");
+                    cs.append("<cfvo type=\"max\"/>");
+                    for (int col : r.scale) cs.append("<color rgb=\"").append(rgb(col)).append("\"/>");
+                    cs.append("</colorScale>");
+                    attrs = " type=\"colorScale\"";
+                    body = cs.toString();
+                    break;
+                }
+                default: {
+                    int set = Math.max(0, Math.min(CondRule.ICON_NAMES.length - 1, r.iconSet));
+                    StringBuilder ic = new StringBuilder("<iconSet iconSet=\"" + CondRule.ICON_NAMES[set] + "\"");
+                    if (!r.showValue) ic.append(" showValue=\"0\"");
+                    if (r.iconReverse) ic.append(" reverse=\"1\"");
+                    ic.append("><cfvo type=\"percent\" val=\"0\"/>");
+                    String ty = r.iconNum ? "num" : "percent";
+                    for (double th : r.iconThr) {
+                        ic.append("<cfvo type=\"").append(ty).append("\" val=\"")
+                                .append(FormulaEngine.general(th)).append("\"/>");
+                    }
+                    ic.append("</iconSet>");
+                    attrs = " type=\"iconSet\"";
+                    body = ic.toString();
+                }
+            }
+            sb.append(attrs);
+            if (r.isStyleRule()) sb.append(" dxfId=\"").append(dxfId(r.fmt)).append("\"");
+            sb.append(" priority=\"").append(prio++).append("\"");
+            if (r.stopIfTrue) sb.append(" stopIfTrue=\"1\"");
+            sb.append(">").append(body).append("</cfRule></conditionalFormatting>");
+        }
     }
 
     // ---- styles ----
@@ -411,6 +587,11 @@ public class XlsxWriter {
                     .append("\"/>");
         }
         sb.append("</cellStyles>");
+        if (!dxfCells.isEmpty()) {
+            sb.append("<dxfs count=\"").append(dxfCells.size()).append("\">");
+            for (Cell f : dxfCells) dxfXml(sb, f);
+            sb.append("</dxfs>");
+        }
         sb.append("</styleSheet>");
         return sb.toString();
     }

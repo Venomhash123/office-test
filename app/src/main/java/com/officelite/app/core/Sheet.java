@@ -50,9 +50,22 @@ public class Sheet {
     public static final int MAX_OP_CELLS = 1_000_000;
 
     private int modCount;
+    /** Conditional-formatting rules in priority order (first = highest). */
+    public final List<CondRule> condRules = new ArrayList<>();
+
+    /** Changes whenever cells change; lets caches know when to recompute. */
+    public int version() {
+        return modCount;
+    }
     private int extentMod = -1, extentRow = -1, extentCol = -1;
 
+    public void touch() {
+        modCount++;
+    }
+
     public void copySizesFrom(Sheet o) {
+        condRules.clear();
+        for (CondRule cr : o.condRules) condRules.add(cr.copy());
         colWidths.clear();
         colWidths.putAll(o.colWidths);
         rowHeights.clear();
@@ -218,6 +231,7 @@ public class Sheet {
         public Set<Integer> hiddenRows, hiddenCols;
         public Map<Integer, Float> colWidths, rowHeights;
         public Map<Integer, Cell> colStyles, rowStyles;
+        public List<CondRule> condRules = new ArrayList<>();
         public int cellCount() {
             return cells.size();
         }
@@ -237,6 +251,7 @@ public class Sheet {
         for (Map.Entry<Integer, Cell> e : colStyles.entrySet()) st.colStyles.put(e.getKey(), e.getValue().copy());
         st.rowStyles = new HashMap<>();
         for (Map.Entry<Integer, Cell> e : rowStyles.entrySet()) st.rowStyles.put(e.getKey(), e.getValue().copy());
+        for (CondRule cr : condRules) st.condRules.add(cr.copy());
         return st;
     }
 
@@ -255,6 +270,8 @@ public class Sheet {
         for (Map.Entry<Integer, Cell> e : st.colStyles.entrySet()) colStyles.put(e.getKey(), e.getValue().copy());
         rowStyles.clear();
         for (Map.Entry<Integer, Cell> e : st.rowStyles.entrySet()) rowStyles.put(e.getKey(), e.getValue().copy());
+        condRules.clear();
+        for (CondRule cr : st.condRules) condRules.add(cr.copy());
         modCount++;
     }
 
@@ -265,7 +282,16 @@ public class Sheet {
         }
         return hiddenRows.equals(o.hiddenRows) && hiddenCols.equals(o.hiddenCols)
                 && colWidths.equals(o.colWidths) && rowHeights.equals(o.rowHeights)
-                && sameStyles(colStyles, o.colStyles) && sameStyles(rowStyles, o.rowStyles);
+                && sameStyles(colStyles, o.colStyles) && sameStyles(rowStyles, o.rowStyles)
+                && sameRules(o.condRules);
+    }
+
+    private boolean sameRules(List<CondRule> o) {
+        if (condRules.size() != o.size()) return false;
+        for (int i = 0; i < o.size(); i++) {
+            if (!condRules.get(i).key().equals(o.get(i).key())) return false;
+        }
+        return true;
     }
 
     private static boolean sameStyles(Map<Integer, Cell> a, Map<Integer, Cell> b) {
@@ -538,10 +564,45 @@ public class Sheet {
         }
     }
 
+    private void restructureRules(boolean rows, int at, int n, boolean insert, RefAdjust.Op op) {
+        int lo = rows ? 0 : 1, hi = rows ? 2 : 3;
+        for (Iterator<CondRule> it = condRules.iterator(); it.hasNext(); ) {
+            CondRule cr = it.next();
+            for (Iterator<int[]> ri = cr.ranges.iterator(); ri.hasNext(); ) {
+                int[] m = ri.next();
+                if (insert) {
+                    if (at <= m[lo]) {
+                        m[lo] += n;
+                        m[hi] += n;
+                    } else if (at <= m[hi]) {
+                        m[hi] += n;
+                    }
+                } else {
+                    int a = m[lo], b = m[hi];
+                    int na = a < at ? a : (a >= at + n ? a - n : at);
+                    int nb = b < at ? b : (b >= at + n ? b - n : at - 1);
+                    if (nb < na) {
+                        ri.remove();
+                        continue;
+                    }
+                    m[lo] = na;
+                    m[hi] = nb;
+                }
+            }
+            if (cr.ranges.isEmpty()) {
+                it.remove();
+                continue;
+            }
+            if (cr.v1.startsWith("=")) cr.v1 = RefAdjust.apply(cr.v1, op, null);
+            if (cr.v2.startsWith("=")) cr.v2 = RefAdjust.apply(cr.v2, op, null);
+        }
+    }
+
     private void restructure(boolean rows, int at, int n, boolean insert) {
         modCount++;
         restructureLayout(rows, at, n, insert);
         final RefAdjust.Op op = insert ? RefAdjust.insert(rows, at, n) : RefAdjust.delete(rows, at, n);
+        restructureRules(rows, at, n, insert, op);
         lastOp = op;
         Map<Long, Cell> moved = new HashMap<>();
         for (Map.Entry<Long, Cell> e : cells.entrySet()) {

@@ -63,3 +63,13 @@ You can also open the folder in Android Studio and press Run.
 - Merged cells draw their borders from the cells on each outer edge.
 
 Note: Android only ships a few font families, so named fonts are drawn with the closest built-in one (sans / serif / monospace / condensed ...); the name itself is kept in the file.
+
+## Sheets: conditional formatting
+
+Ribbon tab **Conditional**:
+- Highlight cells: greater / less / between / equal / not equal, text contains / begins / ends, duplicate / unique, blank, errors.
+- Top / bottom: top or bottom N items or N %, above / below average.
+- Data bars, colour scales (2 and 3 colour), icon sets (arrows, traffic lights, symbols, flags, stars, triangles, ratings; reverse order, icon only).
+- New rule with a custom formula (relative to the first cell of the range, e.g. `=$B2>100`), operands can be `=cell` references.
+- Manage rules: priority up / down, stop-if-true, edit, change format, change range, delete; clear from selection / sheet.
+- Rules are undoable, follow cell copy / cut / paste (formats), fill-drag and row/column insert/delete, and are saved to and read from .xlsx (cfRule + dxf styles), so they open in other spreadsheet apps.
