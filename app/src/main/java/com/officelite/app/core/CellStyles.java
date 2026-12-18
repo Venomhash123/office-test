@@ -170,9 +170,31 @@ public final class CellStyles {
 
     /** Applies a style template to a cell: every format property is replaced, the content is untouched. */
     public static void apply(Cell target, Cell template) {
+        apply(target, template, "");
+    }
+
+    /** Same, and links the cell to the named style so a later redefinition can update it. */
+    public static void apply(Cell target, Cell template, String styleName) {
         String raw = target.rawContent;
         target.copyStyleFrom(template);
         target.rawContent = raw;
+        target.styleName = styleName == null || styleName.equals("Normal") ? "" : styleName;
+    }
+
+    /** Re-applies a redefined style to every cell of the workbook that is linked to it. Returns cells changed. */
+    public static int restyle(Workbook wb, String styleName, Cell template) {
+        int n = 0;
+        for (Sheet sh : wb.sheets) {
+            for (Long k : sh.snapshotKeys()) {
+                int r = Sheet.rowOf(k), c = Sheet.colOf(k);
+                Cell cell = sh.getIfPresent(r, c);
+                if (cell == null || !styleName.equals(cell.styleName)) continue;
+                apply(cell, template, styleName);
+                sh.set(r, c, cell);
+                n++;
+            }
+        }
+        return n;
     }
 
     // ---- custom style persistence ----

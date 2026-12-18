@@ -608,6 +608,16 @@ public class SheetActivity extends AppCompatActivity {
         public void toast(String s) {
             SheetActivity.this.toast(s);
         }
+
+        @Override
+        public void restyle(String name, Cell template) {
+            pushUndoAllSheets();
+            int n = CellStyles.restyle(workbook, name, template);
+            if (n > 0) {
+                grid.recalculate();
+                grid.refreshLayout();
+            }
+        }
     };
 
     private static final long MAX_BORDER_CELLS = 200_000L;

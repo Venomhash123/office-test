@@ -59,4 +59,7 @@ You can also open the folder in Android Studio and press Run.
 - Cell styles: ~40 built-in (Good / Bad / Neutral, Headings, Title, Total, Accent tints, ...) plus custom styles saved on the device.
 - All of it is saved to and loaded from .xlsx (fonts, borders, alignment, number-format codes, theme colours).
 
-Notes: Android only ships a few font families, so named fonts are drawn with the closest built-in one (sans / serif / monospace / condensed ...); the name itself is kept in the file. Custom styles are applied as formats (they are not linked to cells afterwards).
+- Named cell styles stay linked: redefine a style ("Save style from the active cell" with an existing name) and every cell using it updates; the style names are stored in the .xlsx.
+- Merged cells draw their borders from the cells on each outer edge.
+
+Note: Android only ships a few font families, so named fonts are drawn with the closest built-in one (sans / serif / monospace / condensed ...); the name itself is kept in the file.

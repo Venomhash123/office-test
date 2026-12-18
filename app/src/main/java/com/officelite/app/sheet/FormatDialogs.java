@@ -51,6 +51,9 @@ public final class FormatDialogs {
         void borders(int where, int style, int color);
 
         void toast(String s);
+
+        /** Re-applies a redefined named style to every cell linked to it (all sheets). */
+        void restyle(String name, Cell template);
     }
 
     public interface ColorCb {
@@ -525,18 +528,24 @@ public final class FormatDialogs {
         final Map<String, Cell> custom = loadCustom(c);
         final List<String> names = new ArrayList<>();
         final List<Cell> templates = new ArrayList<>();
+        final List<String> keys = new ArrayList<>(); // style name per list row (null for actions)
+        keys.add(null);
         names.add("\uFF0B New style from selection\u2026");
         templates.add(null);
         for (Map.Entry<String, Cell> e : custom.entrySet()) {
-            names.add(e.getKey() + "  (custom)");
+            names.add(e.getKey() + (CellStyles.find(e.getKey()) != null ? "  (redefined)" : "  (custom)"));
             templates.add(e.getValue());
+            keys.add(e.getKey());
         }
         for (CellStyles.Named n : CellStyles.builtins()) {
+            if (custom.containsKey(n.name)) continue; // redefined by the user
             names.add(n.name);
             templates.add(n.template);
+            keys.add(n.name);
         }
-        names.add("Delete a custom style\u2026");
+        names.add("Delete / reset a custom style\u2026");
         templates.add(null);
+        keys.add(null);
         ArrayAdapter<String> ad = new ArrayAdapter<String>(c, android.R.layout.simple_list_item_1, names) {
             @Override
             public View getView(int pos, View cv, ViewGroup parent) {
@@ -561,7 +570,8 @@ public final class FormatDialogs {
                 deleteStyle(c, custom);
             } else {
                 final Cell tpl = templates.get(which);
-                h.apply(cell -> CellStyles.apply(cell, tpl));
+                final String nm = keys.get(which);
+                h.apply(cell -> CellStyles.apply(cell, tpl, nm));
                 afterChange.run();
             }
         }).show();
@@ -570,22 +580,20 @@ public final class FormatDialogs {
     private static void newStyle(final Host h, final Map<String, Cell> custom) {
         final Context c = h.ctx();
         final EditText e = input(c, "My style", InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(c).setTitle("New style from the active cell").setView(wrap(c, e))
+        new AlertDialog.Builder(c).setTitle("Save style from the active cell (existing name = redefine it)").setView(wrap(c, e))
                 .setPositiveButton("Save", (d, w) -> {
                     String n = e.getText().toString().trim().replace("|", "").replace("\n", " ");
                     if (n.isEmpty()) {
                         h.toast("Give the style a name");
                         return;
                     }
-                    if (CellStyles.find(n) != null) {
-                        h.toast("That name is used by a built-in style");
-                        return;
-                    }
                     Cell snap = h.active().copy();
                     snap.rawContent = "";
+                    snap.styleName = "";
                     custom.put(n, snap);
                     saveCustom(c, custom);
-                    h.toast("Style \"" + n + "\" saved");
+                    h.restyle(n, snap);
+                    h.toast("Style \"" + n + "\" saved - linked cells updated");
                 }).setNegativeButton("Cancel", null).show();
     }
 

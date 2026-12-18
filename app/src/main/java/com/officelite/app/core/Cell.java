@@ -38,6 +38,8 @@ public class Cell {
     public int cTop, cLeft, cBottom, cRight;
     /** Number format code used when format == CUSTOM. */
     public String numFmt = "";
+    /** Name of the named cell style this cell is linked to ("" = none). */
+    public String styleName = "";
 
     // Derived state
     public double computedNumber = 0;
@@ -86,7 +88,7 @@ public class Cell {
                 && vAlign == o.vAlign && wrap == o.wrap && indent == o.indent && rotation == o.rotation
                 && bTop == o.bTop && bLeft == o.bLeft && bBottom == o.bBottom && bRight == o.bRight
                 && cTop == o.cTop && cLeft == o.cLeft && cBottom == o.cBottom && cRight == o.cRight
-                && numFmt.equals(o.numFmt);
+                && numFmt.equals(o.numFmt) && styleName.equals(o.styleName);
     }
 
     public boolean isEmpty() {
@@ -101,7 +103,8 @@ public class Cell {
     public boolean hasStyle() {
         return format != CellFormat.GENERAL || bold || italic || bgColor != 0 || underline || textColor != 0
                 || fontSize != 0 || hAlign != 0 || border || !fontName.isEmpty() || strike || vAlign != 0
-                || wrap || indent != 0 || rotation != 0 || bTop != 0 || bLeft != 0 || bBottom != 0 || bRight != 0;
+                || wrap || indent != 0 || rotation != 0 || bTop != 0 || bLeft != 0 || bBottom != 0 || bRight != 0
+                || !styleName.isEmpty();
     }
 
     public void copyStyleFrom(Cell o) {
@@ -129,6 +132,7 @@ public class Cell {
         cBottom = o.cBottom;
         cRight = o.cRight;
         numFmt = o.numFmt;
+        styleName = o.styleName;
     }
 
     /** Effective border style of a side (0 top, 1 left, 2 bottom, 3 right) including the legacy flag. */

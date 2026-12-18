@@ -1061,6 +1061,21 @@ public class SpreadsheetView extends View {
         p.setStrikeThruText(cell.strike);
     }
 
+    /** Border sides of a merged block: each outer edge comes from the cell sitting on that edge. */
+    private Cell mergedEdges(int[] m) {
+        Cell tl = sheet.getIfPresent(m[0], m[1]);
+        Cell bl = sheet.getIfPresent(m[2], m[1]);
+        Cell tr = sheet.getIfPresent(m[0], m[3]);
+        Cell e = new Cell();
+        if (tl != null) {
+            e.setSide(0, tl.sideStyle(0), tl.sideColor(0));
+            e.setSide(1, tl.sideStyle(1), tl.sideColor(1));
+        }
+        if (bl != null) e.setSide(2, bl.sideStyle(2), bl.sideColor(2));
+        if (tr != null) e.setSide(3, tr.sideStyle(3), tr.sideColor(3));
+        return anyBorder(e) ? e : null;
+    }
+
     private static boolean anyBorder(Cell c) {
         return c != null && (c.sideStyle(0) != 0 || c.sideStyle(1) != 0 || c.sideStyle(2) != 0 || c.sideStyle(3) != 0);
     }
@@ -1303,7 +1318,8 @@ public class SpreadsheetView extends View {
             canvas.drawRect(ml, mt, mr, mb, fill);
             canvas.drawRect(ml, mt, mr, mb, outline());
             if (ac != null && !ac.isEmpty()) drawCellText(canvas, ac, ml, mt, mr - ml, mb - mt, mr);
-            if (ac != null && anyBorder(ac)) drawBorders(canvas, ac, ml, mt, mr, mb);
+            Cell edge = mergedEdges(m);
+            if (edge != null) drawBorders(canvas, edge, ml, mt, mr, mb);
         }
 
         // 4. text and cell borders

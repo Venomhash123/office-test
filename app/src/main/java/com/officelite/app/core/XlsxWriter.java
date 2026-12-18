@@ -31,6 +31,8 @@ public class XlsxWriter {
     private final List<Integer> fills = new ArrayList<>();
     private final List<String> borderKeys = new ArrayList<>();
     private final List<String> customFmts = new ArrayList<>(); // ids from 166
+    private final List<String> styleNames = new ArrayList<>();
+    private final List<int[]> styleXfs = new ArrayList<>(); // one per named style: numFmt, font, fill, border
 
     public void write(Sheet sheet, OutputStream out, boolean valuesOnly) throws IOException {
         Workbook wb = new Workbook(true);
@@ -45,12 +47,14 @@ public class XlsxWriter {
         fills.clear();
         borderKeys.clear();
         customFmts.clear();
+        styleNames.clear();
+        styleXfs.clear();
         borderKeys.add("0|0|0|0|0|0|0|0");
         fontKeys.add("0|0|0|0|11|0|");
         fills.add(0);
         fills.add(-1); // gray125 placeholder required by the spec
         xfKeys.add("0|0|0|0");
-        xfs.add(new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0});
+        xfs.add(new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
 
         List<String> names = uniqueNames(wb);
         List<String> sheetXml = new ArrayList<>();
@@ -255,12 +259,22 @@ public class XlsxWriter {
         }
         int nf = numFmtIdFor(cell);
         String key = nf + "|" + fontId + "|" + fillId + "|" + cell.hAlign + "|" + borderId + "|" + cell.vAlign + "|"
-                + (cell.wrap ? 1 : 0) + "|" + cell.indent + "|" + cell.rotation;
+                + (cell.wrap ? 1 : 0) + "|" + cell.indent + "|" + cell.rotation + "|" + cell.styleName;
         int idx = xfKeys.indexOf(key);
         if (idx >= 0) return idx;
+        int xfId = 0;
+        if (!cell.styleName.isEmpty()) {
+            int si = styleNames.indexOf(cell.styleName);
+            if (si < 0) {
+                styleNames.add(cell.styleName);
+                styleXfs.add(new int[]{nf, fontId, fillId, borderId});
+                si = styleNames.size() - 1;
+            }
+            xfId = si + 1;
+        }
         xfKeys.add(key);
         xfs.add(new int[]{nf, fontId, fillId, cell.hAlign, borderId, cell.vAlign, cell.wrap ? 1 : 0, cell.indent,
-                cell.rotation});
+                cell.rotation, xfId});
         return xfKeys.size() - 1;
     }
 
@@ -360,11 +374,17 @@ public class XlsxWriter {
             sb.append("<diagonal/></border>");
         }
         sb.append("</borders>");
-        sb.append("<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
+        sb.append("<cellStyleXfs count=\"").append(1 + styleXfs.size())
+                .append("\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>");
+        for (int[] sx : styleXfs) {
+            sb.append("<xf numFmtId=\"").append(sx[0]).append("\" fontId=\"").append(sx[1]).append("\" fillId=\"")
+                    .append(sx[2]).append("\" borderId=\"").append(sx[3]).append("\"/>");
+        }
+        sb.append("</cellStyleXfs>");
         sb.append("<cellXfs count=\"").append(xfs.size()).append("\">");
         for (int[] x : xfs) {
             sb.append("<xf numFmtId=\"").append(x[0]).append("\" fontId=\"").append(x[1])
-                    .append("\" fillId=\"").append(x[2]).append("\" borderId=\"").append(x[4]).append("\" xfId=\"0\"")
+                    .append("\" fillId=\"").append(x[2]).append("\" borderId=\"").append(x[4]).append("\" xfId=\"").append(x[9]).append("\"")
                     .append(" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"");
             boolean al = x[3] != 0 || x[5] != 0 || x[6] != 0 || x[7] != 0 || x[8] != 0;
             if (al) {
@@ -384,7 +404,13 @@ public class XlsxWriter {
                 sb.append("/>");
             }
         }
-        sb.append("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>");
+        sb.append("</cellXfs><cellStyles count=\"").append(1 + styleNames.size())
+                .append("\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/>");
+        for (int i = 0; i < styleNames.size(); i++) {
+            sb.append("<cellStyle name=\"").append(xml(styleNames.get(i))).append("\" xfId=\"").append(i + 1)
+                    .append("\"/>");
+        }
+        sb.append("</cellStyles>");
         sb.append("</styleSheet>");
         return sb.toString();
     }

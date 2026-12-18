@@ -32,7 +32,7 @@ public class XlsxReader {
     private static final long MAX_ENTRY_BYTES = 80L * 1024 * 1024;
 
     private static final class Xf {
-        int numFmtId, fontId, fillId, borderId, hAlign, vAlign, indent, rotation;
+        int numFmtId, fontId, fillId, borderId, hAlign, vAlign, indent, rotation, xfId;
         boolean wrap;
     }
 
@@ -58,6 +58,7 @@ public class XlsxReader {
     private List<int[]> borders = new ArrayList<>();
     private List<Integer> fills = new ArrayList<>();
     private List<Xf> xfs = new ArrayList<>();
+    private Map<Integer, String> styleNames = new HashMap<>();
 
     public Workbook read(InputStream in) throws IOException {
         Map<String, byte[]> files = unzip(in);
@@ -174,6 +175,7 @@ public class XlsxReader {
 
     private void parseStyles(byte[] xml) throws IOException {
         numFmts.clear();
+        styleNames.clear();
         fonts.clear();
         borders.clear();
         fills.clear();
@@ -241,6 +243,13 @@ public class XlsxReader {
                 borders.add(bd);
             }
         }
+        Element stylesEl = firstElement(d, "cellStyles");
+        if (stylesEl != null) {
+            for (Element cs : childElements(stylesEl, "cellStyle")) {
+                String nm = cs.getAttribute("name");
+                if (!nm.isEmpty() && !nm.equals("Normal")) styleNames.put(intAttr(cs, "xfId"), nm);
+            }
+        }
         Element xfsEl = firstElement(d, "cellXfs");
         if (xfsEl != null) {
             for (Element x : childElements(xfsEl, "xf")) {
@@ -249,6 +258,7 @@ public class XlsxReader {
                 xf.fontId = intAttr(x, "fontId");
                 xf.fillId = intAttr(x, "fillId");
                 xf.borderId = intAttr(x, "borderId");
+                xf.xfId = intAttr(x, "xfId");
                 Element al = firstChild(x, "alignment");
                 if (al != null) {
                     String h = al.getAttribute("horizontal");
@@ -414,6 +424,8 @@ public class XlsxReader {
             cell.textColor = fi.color;
             cell.fontName = fi.name;
         }
+        String sn = styleNames.get(xf.xfId);
+        cell.styleName = sn == null ? "" : sn;
         cell.hAlign = xf.hAlign;
         cell.vAlign = xf.vAlign;
         cell.wrap = xf.wrap;
