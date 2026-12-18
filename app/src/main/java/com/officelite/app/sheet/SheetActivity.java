@@ -1,5 +1,6 @@
 package com.officelite.app.sheet;
 
+import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -30,6 +31,7 @@ import androidx.appcompat.widget.Toolbar;
 import com.officelite.app.R;
 import com.officelite.app.core.Cell;
 import com.officelite.app.core.CellFormat;
+import com.officelite.app.core.CellStyles;
 import com.officelite.app.core.ClipboardManager;
 import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.FormulaEngine;
@@ -383,11 +385,7 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void chooseFill() {
-        new AlertDialog.Builder(this).setTitle("Fill colour")
-                .setItems(COLOR_NAMES, (d, which) -> {
-                    final int color = COLORS[which];
-                    withSelection(c -> c.bgColor = color);
-                }).show();
+        FormatDialogs.pickColor(this, "Fill colour", "No fill", color -> withSelection(c -> c.bgColor = color));
     }
 
     private void chooseFormat() {
@@ -425,6 +423,8 @@ public class SheetActivity extends AppCompatActivity {
         home.styledButton("B", Typeface.BOLD, this::toggleBold);
         home.styledButton("I", Typeface.ITALIC, this::toggleItalic);
         home.button("U", this::toggleUnderline);
+        home.button("S\u0336", this::toggleStrike);
+        home.button("Font\u2026", () -> FormatDialogs.pickFont(fmtHost));
         home.separator();
         home.button("A\u2212", () -> stepFontSize(-1));
         sizeButton = home.button("11", this::chooseFontSize);
@@ -432,11 +432,23 @@ public class SheetActivity extends AppCompatActivity {
         home.separator();
         home.button("Text colour", this::chooseTextColor);
         home.button("Fill", this::chooseFill);
-        home.button("Border", this::toggleBorder);
+        home.button("Borders\u2026", () -> FormatDialogs.borderMenu(fmtHost));
         home.separator();
         home.button("Left", () -> setAlign(1));
         home.button("Centre", () -> setAlign(2));
         home.button("Right", () -> setAlign(3));
+        home.button("Justify", () -> setAlign(4));
+        home.button("Top", () -> setVAlign(1));
+        home.button("Middle", () -> setVAlign(2));
+        home.button("Bottom", () -> setVAlign(3));
+        home.separator();
+        home.button("Wrap text", this::toggleWrap);
+        home.button("Indent \u2212", () -> stepIndent(-1));
+        home.button("Indent +", () -> stepIndent(1));
+        home.button("Orientation\u2026", () -> FormatDialogs.pickOrientation(fmtHost, () -> grid.autoFitSelectedRows()));
+        home.separator();
+        home.button("Number format\u2026", () -> FormatDialogs.numberFormat(fmtHost));
+        home.button("Cell styles\u2026", () -> FormatDialogs.cellStyles(fmtHost, () -> grid.autoFitSelectedRows()));
 
         Ribbon.Page cells = ribbon.page("Cells");
         cells.button("Insert row", () -> structure(true, true));
@@ -470,18 +482,20 @@ public class SheetActivity extends AppCompatActivity {
             final CellFormat f = FORMATS[i];
             format.button(FORMAT_NAMES[i], () -> withSelection(c -> c.format = f));
         }
-        format.separator();
-        format.button("Clear formatting", () -> withSelection(c -> {
-            c.format = CellFormat.GENERAL;
-            c.bold = false;
-            c.italic = false;
-            c.underline = false;
-            c.bgColor = 0;
-            c.textColor = 0;
-            c.fontSize = 0;
-            c.hAlign = 0;
-            c.border = false;
+        format.button("Time", () -> withSelection(c -> {
+            c.format = CellFormat.TIME;
+            c.numFmt = "";
         }));
+        format.button("Number format\u2026", () -> FormatDialogs.numberFormat(fmtHost));
+        format.separator();
+        format.button("Font\u2026", () -> FormatDialogs.pickFont(fmtHost));
+        format.button("Text colour", this::chooseTextColor);
+        format.button("Fill", this::chooseFill);
+        format.button("Borders\u2026", () -> FormatDialogs.borderMenu(fmtHost));
+        format.button("Orientation\u2026", () -> FormatDialogs.pickOrientation(fmtHost, () -> grid.autoFitSelectedRows()));
+        format.button("Cell styles\u2026", () -> FormatDialogs.cellStyles(fmtHost, () -> grid.autoFitSelectedRows()));
+        format.separator();
+        format.button("Clear formatting", () -> withSelection(c -> CellStyles.apply(c, new Cell())));
 
         Ribbon.Page data = ribbon.page("Data");
         data.button("Sort A\u2192Z", () -> sort(true));
@@ -543,11 +557,128 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void chooseTextColor() {
-        new AlertDialog.Builder(this).setTitle("Text colour")
-                .setItems(TEXT_COLOR_NAMES, (d, which) -> {
-                    final int color = TEXT_COLORS[which];
-                    withSelection(c -> c.textColor = color);
-                }).show();
+        FormatDialogs.pickColor(this, "Text colour", "Automatic (black)",
+                color -> withSelection(c -> c.textColor = color));
+    }
+
+    private void toggleStrike() {
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).strike;
+        withSelection(c -> c.strike = v);
+    }
+
+    private void toggleWrap() {
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).wrap;
+        withSelection(c -> c.wrap = v);
+        grid.autoFitSelectedRows();
+    }
+
+    private void stepIndent(final int delta) {
+        withSelection(c -> {
+            c.indent = Math.max(0, Math.min(15, c.indent + delta));
+            if (delta > 0 && c.hAlign == 0) c.hAlign = 1;
+        });
+    }
+
+    private void setVAlign(final int a) {
+        withSelection(c -> c.vAlign = a);
+    }
+
+    private final FormatDialogs.Host fmtHost = new FormatDialogs.Host() {
+        @Override
+        public Context ctx() {
+            return SheetActivity.this;
+        }
+
+        @Override
+        public Cell active() {
+            return grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol());
+        }
+
+        @Override
+        public void apply(FormatDialogs.Op op) {
+            withSelection(op::apply);
+        }
+
+        @Override
+        public void borders(int where, int style, int color) {
+            applyBorders(where, style, color);
+        }
+
+        @Override
+        public void toast(String s) {
+            SheetActivity.this.toast(s);
+        }
+    };
+
+    private static final long MAX_BORDER_CELLS = 200_000L;
+
+    /** Applies a border to the selection by position (outside / inside / one edge / all / none). */
+    private void applyBorders(int where, int style, int color) {
+        Sheet s = grid.getSheet();
+        List<int[]> ranges = grid.selectionRanges();
+        if (area(ranges) > MAX_BORDER_CELLS) {
+            toast("Selection too large for borders - select a smaller area");
+            return;
+        }
+        pushUndo();
+        final boolean none = where == FormatDialogs.BORDER_NONE;
+        final int st = none ? 0 : style;
+        final int col = none ? 0 : color;
+        for (int[] rg : ranges) {
+            int r0 = rg[0], c0 = rg[1], r1 = rg[2], c1 = rg[3];
+            for (int r = r0; r <= r1; r++) {
+                for (int c = c0; c <= c1; c++) {
+                    boolean top = r == r0, bottom = r == r1, left = c == c0, right = c == c1;
+                    boolean[] side;
+                    switch (where) {
+                        case FormatDialogs.BORDER_OUTSIDE:
+                            side = new boolean[]{top, left, bottom, right};
+                            break;
+                        case FormatDialogs.BORDER_INSIDE:
+                            side = new boolean[]{!top, !left, !bottom, !right};
+                            break;
+                        case FormatDialogs.BORDER_TOP:
+                            side = new boolean[]{top, false, false, false};
+                            break;
+                        case FormatDialogs.BORDER_LEFT:
+                            side = new boolean[]{false, left, false, false};
+                            break;
+                        case FormatDialogs.BORDER_BOTTOM:
+                            side = new boolean[]{false, false, bottom, false};
+                            break;
+                        case FormatDialogs.BORDER_RIGHT:
+                            side = new boolean[]{false, false, false, right};
+                            break;
+                        default: // all, none
+                            side = new boolean[]{true, true, true, true};
+                    }
+                    if (!side[0] && !side[1] && !side[2] && !side[3]) continue;
+                    Cell cell = none ? s.getIfPresent(r, c) : s.get(r, c);
+                    if (cell != null) {
+                        cell.normalizeBorder();
+                        for (int i = 0; i < 4; i++) {
+                            if (side[i]) cell.setSide(i, st, col);
+                        }
+                        s.set(r, c, cell);
+                    }
+                    // the neighbouring cell shares the edge: keep its facing side in step (only outside the range)
+                    if (side[0] && r == r0 && r > 0) setNeighbour(s, r - 1, c, 2, st, col, none);
+                    if (side[2] && r == r1 && r < s.rowCount - 1) setNeighbour(s, r + 1, c, 0, st, col, none);
+                    if (side[1] && c == c0 && c > 0) setNeighbour(s, r, c - 1, 3, st, col, none);
+                    if (side[3] && c == c1 && c < s.colCount - 1) setNeighbour(s, r, c + 1, 1, st, col, none);
+                }
+            }
+        }
+        grid.recalculate();
+        updateStatus();
+    }
+
+    private static void setNeighbour(Sheet s, int r, int c, int side, int st, int col, boolean none) {
+        Cell nb = none ? s.getIfPresent(r, c) : s.get(r, c);
+        if (nb == null) return;
+        nb.normalizeBorder();
+        nb.setSide(side, st, col);
+        s.set(r, c, nb);
     }
 
     private void toggleUnderline() {

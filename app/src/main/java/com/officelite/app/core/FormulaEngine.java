@@ -96,11 +96,18 @@ public class FormulaEngine {
             } else if (NUMERIC_TEXT.matcher(t).matches()) {
                 cell.computedNumber = Double.parseDouble(t);
                 cell.isNumeric = true;
-                cell.computedText = formatNumber(cell.computedNumber, cell.format);
+                cell.computedText = formatCell(cell.computedNumber, cell);
             } else {
-                cell.isNumeric = false;
-                cell.computedText = cell.rawContent;
-                cell.computedNumber = 0;
+                Double dt = isDateLike(cell) ? NumFmt.parseDateTime(t) : null;
+                if (dt != null) {
+                    cell.computedNumber = dt;
+                    cell.isNumeric = true;
+                    cell.computedText = formatCell(dt, cell);
+                } else {
+                    cell.isNumeric = false;
+                    cell.computedText = cell.rawContent;
+                    cell.computedNumber = 0;
+                }
             }
             done.add(cell);
             return;
@@ -118,7 +125,7 @@ public class FormulaEngine {
                 double value = res instanceof Double ? (Double) res : 0;
                 cell.computedNumber = value;
                 cell.isNumeric = true;
-                cell.computedText = formatNumber(value, cell.format);
+                cell.computedText = formatCell(value, cell);
             }
         } catch (FormulaError fe) {
             applyError(cell, fe.getMessage());
@@ -130,6 +137,11 @@ public class FormulaEngine {
         }
     }
 
+    private static boolean isDateLike(Cell c) {
+        return c.format == CellFormat.DATE || c.format == CellFormat.TIME
+                || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt));
+    }
+
     private void applyError(Cell cell, String code) {
         if (cell.importedCache != null && ("#NAME?".equals(code)
                 || ("#VALUE!".equals(code) || "#ERROR!".equals(code)) && cell.rawContent.indexOf('{') >= 0)) {
@@ -137,7 +149,7 @@ public class FormulaEngine {
             if (NUMERIC_TEXT.matcher(v.trim()).matches()) {
                 cell.computedNumber = Double.parseDouble(v.trim());
                 cell.isNumeric = true;
-                cell.computedText = formatNumber(cell.computedNumber, cell.format);
+                cell.computedText = formatCell(cell.computedNumber, cell);
             } else {
                 cell.isNumeric = false;
                 cell.computedNumber = 0;
@@ -154,6 +166,12 @@ public class FormulaEngine {
 
     // ---------------- number formatting ----------------
 
+    /** Display text of a number using the cell's number format. */
+    public static String formatCell(double value, Cell cell) {
+        if (cell.format == CellFormat.CUSTOM) return NumFmt.format(value, cell.numFmt);
+        return formatNumber(value, cell.format);
+    }
+
     public static String formatNumber(double value, CellFormat format) {
         if (Double.isNaN(value) || Double.isInfinite(value)) return "#NUM!";
         switch (format) {
@@ -169,6 +187,8 @@ public class FormulaEngine {
                 long[] ymd = civilFromDays((long) Math.floor(value) - 25569L);
                 return String.format(Locale.US, "%04d-%02d-%02d", ymd[0], ymd[1], ymd[2]);
             }
+            case TIME:
+                return NumFmt.format(value, "hh:mm:ss");
             default:
                 return general(value);
         }

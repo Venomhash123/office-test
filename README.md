@@ -48,3 +48,15 @@ You can also open the folder in Android Studio and press Run.
 - Legacy .xls / .doc / .ppt are not supported; re-save as .xlsx / .docx / .pptx.
 - The Android UI code was written without access to the Android SDK. Only the document engine (`core` package) was
   compiled and tested. If the build reports errors, send them back and they can be fixed quickly.
+
+## Sheets: formatting
+
+- Font family (Calibri, Arial, Times New Roman, Courier New ... picker), size, bold / italic / underline / strikethrough.
+- Text colour and fill colour: full palette (theme colours with shades, standard colours, hex input, "No fill"/"Automatic").
+- Alignment: horizontal (left / centre / right / justify), vertical (top / middle / bottom), wrap text (rows auto-fit), indent, orientation (angles, vertical, stacked, custom angle).
+- Borders: all / outside / inside / top / bottom / left / right / none, with line style (thin, medium, thick, dashed, dotted, double) and colour.
+- Number formats: General, Number, Currency (₹ $ € £ ¥), Date, Time, Percentage, Scientific, Text, Custom code with live preview.
+- Cell styles: ~40 built-in (Good / Bad / Neutral, Headings, Title, Total, Accent tints, ...) plus custom styles saved on the device.
+- All of it is saved to and loaded from .xlsx (fonts, borders, alignment, number-format codes, theme colours).
+
+Notes: Android only ships a few font families, so named fonts are drawn with the closest built-in one (sans / serif / monospace / condensed ...); the name itself is kept in the file. Custom styles are applied as formats (they are not linked to cells afterwards).

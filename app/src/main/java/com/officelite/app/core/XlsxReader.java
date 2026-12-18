@@ -32,13 +32,30 @@ public class XlsxReader {
     private static final long MAX_ENTRY_BYTES = 80L * 1024 * 1024;
 
     private static final class Xf {
-        int numFmtId, fontId, fillId, borderId, hAlign;
+        int numFmtId, fontId, fillId, borderId, hAlign, vAlign, indent, rotation;
+        boolean wrap;
     }
 
+    private static final class FontInfo {
+        boolean bold, italic, underline, strike;
+        int size, color;
+        String name = "";
+    }
+
+    /** Office theme colours (index order of the theme attribute). */
+    private static final int[] THEME = {0xFFFFFF, 0x000000, 0xE7E6E6, 0x44546A, 0x4472C4, 0xED7D31, 0xA5A5A5,
+            0xFFC000, 0x5B9BD5, 0x70AD47};
+    private static final String[][] BUILTIN_CODES = {
+            {"3", "#,##0"}, {"4", "#,##0.00"}, {"9", "0%"}, {"11", "0.00E+00"}, {"12", "# ?/?"}, {"13", "# ??/??"},
+            {"15", "d-mmm-yy"}, {"16", "d-mmm"}, {"17", "mmm-yy"}, {"18", "h:mm AM/PM"}, {"19", "h:mm:ss AM/PM"},
+            {"20", "h:mm"}, {"21", "h:mm:ss"}, {"22", "m/d/yyyy h:mm"}, {"37", "#,##0 ;(#,##0)"},
+            {"38", "#,##0 ;[Red](#,##0)"}, {"39", "#,##0.00;(#,##0.00)"}, {"40", "#,##0.00;[Red](#,##0.00)"},
+            {"45", "mm:ss"}, {"46", "[h]:mm:ss"}, {"47", "mm:ss.0"}, {"48", "##0.0E+0"}};
+
     private Map<Integer, String> numFmts = new HashMap<>();
-    private List<boolean[]> fonts = new ArrayList<>(); // {bold, italic, underline}
-    private List<int[]> fontExtra = new ArrayList<>(); // {size, colour}
-    private List<Boolean> borders = new ArrayList<>();
+    private List<FontInfo> fonts = new ArrayList<>();
+    /** Per border: {topStyle, topColour, leftStyle, leftColour, bottomStyle, bottomColour, rightStyle, rightColour}. */
+    private List<int[]> borders = new ArrayList<>();
     private List<Integer> fills = new ArrayList<>();
     private List<Xf> xfs = new ArrayList<>();
 
@@ -158,7 +175,6 @@ public class XlsxReader {
     private void parseStyles(byte[] xml) throws IOException {
         numFmts.clear();
         fonts.clear();
-        fontExtra.clear();
         borders.clear();
         fills.clear();
         xfs.clear();
@@ -177,27 +193,27 @@ public class XlsxReader {
         Element fontsEl = firstElement(d, "fonts");
         if (fontsEl != null) {
             for (Element f : childElements(fontsEl, "font")) {
-                fonts.add(new boolean[]{flag(f, "b"), flag(f, "i"), flag(f, "u")});
-                int size = 0, colour = 0;
+                FontInfo fi = new FontInfo();
+                fi.bold = flag(f, "b");
+                fi.italic = flag(f, "i");
+                fi.underline = flag(f, "u");
+                fi.strike = flag(f, "strike");
                 Element sz = firstChild(f, "sz");
                 if (sz != null) {
                     try {
-                        size = (int) Math.round(Double.parseDouble(sz.getAttribute("val")));
+                        fi.size = (int) Math.round(Double.parseDouble(sz.getAttribute("val")));
                     } catch (NumberFormatException ignored) {
-                        size = 0;
+                        fi.size = 0;
                     }
-                    if (size == 11) size = 0;
+                    if (fi.size == 11) fi.size = 0;
                 }
-                Element col = firstChild(f, "color");
-                if (col != null && col.hasAttribute("rgb")) {
-                    try {
-                        int rgb = (int) Long.parseLong(col.getAttribute("rgb"), 16) & 0xFFFFFF;
-                        if (rgb != 0) colour = rgb | 0xFF000000;
-                    } catch (NumberFormatException ignored) {
-                        colour = 0;
-                    }
+                fi.color = colorOf(firstChild(f, "color"), false);
+                Element nm = firstChild(f, "name");
+                if (nm != null) {
+                    String n = nm.getAttribute("val");
+                    fi.name = "Calibri".equals(n) ? "" : n;
                 }
-                fontExtra.add(new int[]{size, colour});
+                fonts.add(fi);
             }
         }
         Element fillsEl = firstElement(d, "fills");
@@ -206,14 +222,7 @@ public class XlsxReader {
                 int color = 0;
                 Element pf = firstChild(f, "patternFill");
                 if (pf != null && "solid".equals(pf.getAttribute("patternType"))) {
-                    Element fg = firstChild(pf, "fgColor");
-                    if (fg != null && fg.hasAttribute("rgb")) {
-                        try {
-                            color = (int) Long.parseLong(fg.getAttribute("rgb"), 16) | 0xFF000000;
-                        } catch (NumberFormatException ignored) {
-                            color = 0;
-                        }
-                    }
+                    color = colorOf(firstChild(pf, "fgColor"), true);
                 }
                 fills.add(color);
             }
@@ -221,12 +230,15 @@ public class XlsxReader {
         Element bordersEl = firstElement(d, "borders");
         if (bordersEl != null) {
             for (Element b : childElements(bordersEl, "border")) {
-                boolean any = false;
-                for (String side : new String[]{"left", "right", "top", "bottom"}) {
-                    Element se = firstChild(b, side);
-                    if (se != null && !se.getAttribute("style").isEmpty()) any = true;
+                int[] bd = new int[8];
+                String[] sides = {"top", "left", "bottom", "right"};
+                for (int i = 0; i < 4; i++) {
+                    Element se = firstChild(b, sides[i]);
+                    if (se == null) continue;
+                    bd[i * 2] = borderStyleCode(se.getAttribute("style"));
+                    bd[i * 2 + 1] = colorOf(firstChild(se, "color"), false);
                 }
-                borders.add(any);
+                borders.add(bd);
             }
         }
         Element xfsEl = firstElement(d, "cellXfs");
@@ -241,7 +253,12 @@ public class XlsxReader {
                 if (al != null) {
                     String h = al.getAttribute("horizontal");
                     xf.hAlign = h.equals("left") ? 1 : h.equals("center") || h.equals("centerContinuous") ? 2
-                            : h.equals("right") ? 3 : 0;
+                            : h.equals("right") ? 3 : h.equals("justify") || h.equals("distributed") ? 4 : 0;
+                    String v = al.getAttribute("vertical");
+                    xf.vAlign = v.equals("top") ? 1 : v.equals("center") ? 2 : v.equals("bottom") ? 3 : 0;
+                    xf.wrap = flagAttr(al, "wrapText");
+                    xf.indent = Math.max(0, Math.min(15, intAttr(al, "indent")));
+                    xf.rotation = intAttr(al, "textRotation");
                 }
                 xfs.add(xf);
             }
@@ -253,6 +270,62 @@ public class XlsxReader {
         if (e == null) return false;
         String v = e.getAttribute("val");
         return !(v.equals("0") || v.equals("false"));
+    }
+
+    private boolean flagAttr(Element e, String a) {
+        String v = e.getAttribute(a);
+        return v.equals("1") || v.equals("true");
+    }
+
+    private static int borderStyleCode(String s) {
+        switch (s) {
+            case "thin": return 1;
+            case "medium": return 2;
+            case "thick": return 3;
+            case "dashed": case "mediumDashed": case "dashDot": case "mediumDashDot": case "dashDotDot":
+            case "mediumDashDotDot": case "slantDashDot":
+                return 4;
+            case "dotted": case "hair": return 5;
+            case "double": return 6;
+            default: return 0;
+        }
+    }
+
+    /** ARGB of a <color>/<fgColor> element (rgb, theme + tint); 0 = automatic. opaque keeps black. */
+    private int colorOf(Element col, boolean opaque) {
+        if (col == null) return 0;
+        int rgb = -1;
+        if (col.hasAttribute("rgb")) {
+            try {
+                rgb = (int) Long.parseLong(col.getAttribute("rgb"), 16) & 0xFFFFFF;
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        } else if (col.hasAttribute("theme")) {
+            int t = intAttr(col, "theme");
+            if (t < 0 || t >= THEME.length) return 0;
+            rgb = THEME[t];
+            if (col.hasAttribute("tint")) {
+                try {
+                    double tint = Double.parseDouble(col.getAttribute("tint"));
+                    int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+                    r = tintChannel(r, tint);
+                    g = tintChannel(g, tint);
+                    b = tintChannel(b, tint);
+                    rgb = (r << 16) | (g << 8) | b;
+                } catch (NumberFormatException ignored) {
+                    // keep untinted colour
+                }
+            }
+        }
+        if (rgb < 0) return 0;
+        if (!opaque && rgb == 0) return 0;
+        return rgb | 0xFF000000;
+    }
+
+    private static int tintChannel(int c, double tint) {
+        double v = tint < 0 ? c * (1 + tint) : c * (1 - tint) + 255 * tint;
+        return (int) Math.max(0, Math.min(255, Math.round(v)));
     }
 
     private int intAttr(Element e, String a) {
@@ -285,47 +358,74 @@ public class XlsxReader {
 
     private static final Pattern STRIP = Pattern.compile("\"[^\"]*\"|\\[[^\\]]*\\]|\\\\.");
 
-    CellFormat formatFor(int id) {
+    /** Sets format (and custom code) of the cell from an Excel numFmtId. */
+    private void applyNumFmt(Cell cell, int id) {
+        cell.numFmt = "";
         switch (id) {
-            case 0: return CellFormat.GENERAL;
-            case 1: case 3: return CellFormat.INTEGER;
-            case 2: case 4: return CellFormat.NUMBER;
-            case 9: case 10: return CellFormat.PERCENTAGE;
-            case 5: case 6: case 7: case 8: case 41: case 42: case 43: case 44: return CellFormat.CURRENCY;
-            case 14: case 15: case 16: case 17: case 22: case 45: case 46: case 47: return CellFormat.DATE;
-            case 49: return CellFormat.TEXT;
+            case 0: cell.format = CellFormat.GENERAL; return;
+            case 1: cell.format = CellFormat.INTEGER; return;
+            case 2: cell.format = CellFormat.NUMBER; return;
+            case 10: cell.format = CellFormat.PERCENTAGE; return;
+            case 5: case 6: case 7: case 8: case 41: case 42: case 43: case 44:
+                cell.format = CellFormat.CURRENCY;
+                return;
+            case 14: cell.format = CellFormat.DATE; return;
+            case 49: cell.format = CellFormat.TEXT; return;
             default:
         }
         String code = numFmts.get(id);
-        if (code == null) return CellFormat.GENERAL;
-        String c = STRIP.matcher(code).replaceAll("").toLowerCase();
-        if (c.contains("y") || (c.contains("d") && c.contains("m") && !c.contains("h"))) return CellFormat.DATE;
-        if (c.contains("@")) return CellFormat.TEXT;
-        if (c.contains("%")) return CellFormat.PERCENTAGE;
-        String noLocale = code.replaceAll("\\[\\$-[^\\]]*\\]", "");
-        if (noLocale.matches("(?s).*[$\u20B9\u20AC\u00A3\u00A5].*") || noLocale.contains("Rs")) {
-            return CellFormat.CURRENCY;
+        if (code == null) {
+            for (String[] b : BUILTIN_CODES) {
+                if (Integer.parseInt(b[0]) == id) code = b[1];
+            }
         }
-        if (c.contains("0.0") || c.contains("#.0")) return CellFormat.NUMBER;
-        if (c.contains("0")) return CellFormat.INTEGER;
-        return CellFormat.GENERAL;
+        if (code == null) {
+            cell.format = CellFormat.GENERAL;
+            return;
+        }
+        String trimmed = code.trim();
+        if (trimmed.equalsIgnoreCase("general")) {
+            cell.format = CellFormat.GENERAL;
+        } else if (trimmed.equals("@")) {
+            cell.format = CellFormat.TEXT;
+        } else if (id == 164 && trimmed.equals("\"\u20B9\" #,##0.00")) {
+            cell.format = CellFormat.CURRENCY;
+        } else if (id == 165 && trimmed.equals("yyyy\\-mm\\-dd")) {
+            cell.format = CellFormat.DATE;
+        } else if (id == 21 || trimmed.equals("hh:mm:ss")) {
+            cell.format = CellFormat.TIME;
+        } else {
+            cell.format = CellFormat.CUSTOM;
+            cell.numFmt = code;
+        }
     }
 
     private void applyStyle(Cell cell, int styleIdx) {
         if (styleIdx < 0 || styleIdx >= xfs.size()) return;
         Xf xf = xfs.get(styleIdx);
-        cell.format = formatFor(xf.numFmtId);
+        applyNumFmt(cell, xf.numFmtId);
         if (xf.fontId >= 0 && xf.fontId < fonts.size()) {
-            cell.bold = fonts.get(xf.fontId)[0];
-            cell.italic = fonts.get(xf.fontId)[1];
-            cell.underline = fonts.get(xf.fontId)[2];
-            if (xf.fontId < fontExtra.size()) {
-                cell.fontSize = fontExtra.get(xf.fontId)[0];
-                cell.textColor = fontExtra.get(xf.fontId)[1];
-            }
+            FontInfo fi = fonts.get(xf.fontId);
+            cell.bold = fi.bold;
+            cell.italic = fi.italic;
+            cell.underline = fi.underline;
+            cell.strike = fi.strike;
+            cell.fontSize = fi.size;
+            cell.textColor = fi.color;
+            cell.fontName = fi.name;
         }
         cell.hAlign = xf.hAlign;
-        if (xf.borderId > 0 && xf.borderId < borders.size()) cell.border = borders.get(xf.borderId);
+        cell.vAlign = xf.vAlign;
+        cell.wrap = xf.wrap;
+        cell.indent = xf.indent;
+        cell.rotation = xf.rotation;
+        if (xf.borderId > 0 && xf.borderId < borders.size()) {
+            int[] b = borders.get(xf.borderId);
+            cell.setSide(0, b[0], b[1]);
+            cell.setSide(1, b[2], b[3]);
+            cell.setSide(2, b[4], b[5]);
+            cell.setSide(3, b[6], b[7]);
+        }
         if (xf.fillId >= 0 && xf.fillId < fills.size()) cell.bgColor = fills.get(xf.fillId);
     }
 

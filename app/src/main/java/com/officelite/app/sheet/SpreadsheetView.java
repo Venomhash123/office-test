@@ -5,6 +5,9 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.util.AttributeSet;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
@@ -97,6 +100,8 @@ public class SpreadsheetView extends View {
     private final Paint headerText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cellBorder = new Paint();
+    private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint layoutPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dashed = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public SpreadsheetView(Context context) {
@@ -489,17 +494,33 @@ public class SpreadsheetView extends View {
         r0 = Math.max(0, r0);
         r1 = Math.min(sheet.rowCount - 1, r1);
         before();
-        Map<Integer, Integer> maxPt = new HashMap<>();
+        Map<Integer, Float> maxNeed = new HashMap<>();
         for (Long k : sheet.snapshotKeys()) {
             int r = Sheet.rowOf(k);
             if (r < r0 || r > r1) continue;
-            Cell cell = sheet.getIfPresent(r, Sheet.colOf(k));
+            int c = Sheet.colOf(k);
+            Cell cell = sheet.getIfPresent(r, c);
             if (cell == null || cell.isEmpty()) continue;
             int pt = cell.fontSize == 0 ? 11 : cell.fontSize;
-            Integer cur = maxPt.get(r);
-            if (cur == null || pt > cur) maxPt.put(r, pt);
+            float need = pt * 3.1f;
+            int[] m = sheet.mergeAt(r, c);
+            if (cell.wrap && cell.rotation == 0 && (m == null || m[1] == m[3])) {
+                Float cwDp = sheet.colWidths.get(c);
+                float wdp = cwDp != null ? cwDp : DEF_COL_DP;
+                need = Math.max(need, wrappedHeightPx(cell, wdp) / density + 10f);
+            } else if (cell.rotation != 0 && cell.rotation != 255) {
+                float tw = measure.measureText(cell.displayText());
+                styleText(measure, cell, 1f);
+                tw = measure.measureText(cell.displayText());
+                double rad = Math.toRadians(cell.rotation <= 90 ? cell.rotation : cell.rotation - 90);
+                need = Math.max(need, (float) (tw * Math.sin(rad) / density + pt * 3.1f * Math.cos(rad)) + 8f);
+            } else if (cell.rotation == 255) {
+                need = Math.max(need, cell.displayText().length() * pt * 3.1f);
+            }
+            Float cur = maxNeed.get(r);
+            if (cur == null || need > cur) maxNeed.put(r, need);
         }
-        Set<Integer> touch = new HashSet<>(maxPt.keySet());
+        Set<Integer> touch = new HashSet<>(maxNeed.keySet());
         for (Integer r : sheet.rowHeights.keySet()) {
             if (r >= r0 && r <= r1) touch.add(r);
         }
@@ -507,8 +528,8 @@ public class SpreadsheetView extends View {
             for (int r = r0; r <= r1; r++) touch.add(r);
         }
         for (int r : touch) {
-            Integer pt = maxPt.get(r);
-            float need = pt == null ? DEF_ROW_DP : Math.max(DEF_ROW_DP, pt * 3.1f);
+            Float nd = maxNeed.get(r);
+            float need = nd == null ? DEF_ROW_DP : Math.min(400f, Math.max(DEF_ROW_DP, nd));
             if (need <= DEF_ROW_DP + 0.01f) sheet.rowHeights.remove(r);
             else sheet.rowHeights.put(r, need);
         }
@@ -1033,9 +1054,59 @@ public class SpreadsheetView extends View {
     private void styleText(Paint p, Cell cell, float scale) {
         float ratio = cell.fontSize == 0 ? 1f : cell.fontSize / 11f;
         p.setTextSize(textPx * ratio * scale);
-        p.setFakeBoldText(cell.bold);
-        p.setTextSkewX(cell.italic ? -0.25f : 0f);
+        p.setTypeface(FontMap.get(cell.fontName, cell.bold, cell.italic));
+        p.setFakeBoldText(false);
+        p.setTextSkewX(0f);
         p.setUnderlineText(cell.underline);
+        p.setStrikeThruText(cell.strike);
+    }
+
+    private static boolean anyBorder(Cell c) {
+        return c != null && (c.sideStyle(0) != 0 || c.sideStyle(1) != 0 || c.sideStyle(2) != 0 || c.sideStyle(3) != 0);
+    }
+
+    /** Draws every border side of the cell that has a style, inside the rectangle l,t,r,b. */
+    private void drawBorders(Canvas canvas, Cell cell, float l, float t, float r, float b) {
+        for (int side = 0; side < 4; side++) {
+            int st = cell.sideStyle(side);
+            if (st == 0) continue;
+            int col = cell.sideColor(side);
+            borderPaint.setColor(col == 0 ? Color.BLACK : col);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setPathEffect(null);
+            float u = Math.max(1f, density);
+            float wd = st == 2 ? 2f * u : st == 3 ? 3.5f * u : u;
+            if (st == 4) borderPaint.setPathEffect(new DashPathEffect(new float[]{4 * u, 3 * u}, 0));
+            if (st == 5) borderPaint.setPathEffect(new DashPathEffect(new float[]{u, 2 * u}, 0));
+            borderPaint.setStrokeWidth(st == 6 ? u * 0.8f : wd);
+            if (side == 0 || side == 2) {
+                float y = side == 0 ? t : b;
+                if (st == 6) {
+                    canvas.drawLine(l, y - 1.5f * u, r, y - 1.5f * u, borderPaint);
+                    canvas.drawLine(l, y + 1.5f * u, r, y + 1.5f * u, borderPaint);
+                } else {
+                    canvas.drawLine(l, y, r, y, borderPaint);
+                }
+            } else {
+                float x = side == 1 ? l : r;
+                if (st == 6) {
+                    canvas.drawLine(x - 1.5f * u, t, x - 1.5f * u, b, borderPaint);
+                    canvas.drawLine(x + 1.5f * u, t, x + 1.5f * u, b, borderPaint);
+                } else {
+                    canvas.drawLine(x, t, x, b, borderPaint);
+                }
+            }
+        }
+        borderPaint.setPathEffect(null);
+    }
+
+    /** Height (px at zoom 1) needed by wrapped text in a cell of the given width in dp. */
+    private float wrappedHeightPx(Cell cell, float widthDp) {
+        styleText(layoutPaint, cell, 1f);
+        int w = (int) Math.max(8f, widthDp * density - 2 * pad - cell.indent * 10f * density);
+        StaticLayout sl = StaticLayout.Builder.obtain(cell.displayText(), 0, cell.displayText().length(), layoutPaint, w)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
+        return sl.getHeight();
     }
 
     private boolean isRightAligned(Cell cell) {
@@ -1051,29 +1122,83 @@ public class SpreadsheetView extends View {
         styleText(text, cell, zoom);
         int color = cell.error != null ? Color.rgb(200, 30, 30) : cell.textColor != 0 ? cell.textColor : Color.BLACK;
         text.setColor(color);
-        float tw = text.measureText(s);
         float padZ = pad * Math.min(1f, zoom + 0.3f);
+        float indentPx = cell.indent * 10f * density * zoom;
+        Paint.FontMetrics fm = text.getFontMetrics();
+        if (cell.rotation != 0) {
+            drawRotated(canvas, cell, s, left, top, cw, ch, fm);
+            resetText();
+            return;
+        }
+        if (cell.wrap) {
+            layoutPaint.set(text);
+            int w = (int) Math.max(4f, cw - 2 * padZ - indentPx);
+            Layout.Alignment al = isRightAligned(cell) ? Layout.Alignment.ALIGN_OPPOSITE
+                    : cell.hAlign == 2 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL;
+            StaticLayout sl = StaticLayout.Builder.obtain(s, 0, s.length(), layoutPaint, w).setAlignment(al).build();
+            float y;
+            if (sl.getHeight() >= ch) y = top;
+            else if (cell.vAlign == 1) y = top + padZ / 2f;
+            else if (cell.vAlign == 3) y = top + ch - sl.getHeight() - padZ / 2f;
+            else y = top + (ch - sl.getHeight()) / 2f;
+            float x = left + padZ + (isRightAligned(cell) ? 0f : indentPx);
+            canvas.save();
+            canvas.clipRect(left + 1, top + 1, left + cw - 1, top + ch - 1);
+            canvas.translate(x, y);
+            sl.draw(canvas);
+            canvas.restore();
+            resetText();
+            return;
+        }
+        float tw = text.measureText(s);
         float x;
         float clipRight = left + cw;
         if (isRightAligned(cell)) {
-            x = left + cw - padZ - tw;
+            x = left + cw - padZ - tw - indentPx;
             if (x < left + padZ) x = left + padZ;
         } else if (cell.hAlign == 2) {
             x = left + (cw - tw) / 2f;
             if (x < left + padZ) x = left + padZ;
         } else {
-            x = left + padZ;
-            if (tw + 2 * padZ > cw) clipRight = Math.max(clipRight, Math.min(rightLimit, x + tw + padZ));
+            x = left + padZ + indentPx;
+            if (tw + 2 * padZ + indentPx > cw) clipRight = Math.max(clipRight, Math.min(rightLimit, x + tw + padZ));
         }
-        Paint.FontMetrics fm = text.getFontMetrics();
-        float baseline = top + ch / 2f - (fm.ascent + fm.descent) / 2f;
+        float baseline;
+        if (cell.vAlign == 1) baseline = top + padZ / 2f - fm.ascent;
+        else if (cell.vAlign == 3) baseline = top + ch - padZ / 2f - fm.descent;
+        else baseline = top + ch / 2f - (fm.ascent + fm.descent) / 2f;
         canvas.save();
         canvas.clipRect(left + 1, top + 1, clipRight - 1, top + ch - 1);
         canvas.drawText(s, x, baseline, text);
         canvas.restore();
-        text.setFakeBoldText(false);
-        text.setTextSkewX(0f);
+        resetText();
+    }
+
+    private void resetText() {
         text.setUnderlineText(false);
+        text.setStrikeThruText(false);
+    }
+
+    private void drawRotated(Canvas canvas, Cell cell, String s, float left, float top, float cw, float ch,
+                             Paint.FontMetrics fm) {
+        float cx = left + cw / 2f, cy = top + ch / 2f;
+        canvas.save();
+        canvas.clipRect(left + 1, top + 1, left + cw - 1, top + ch - 1);
+        if (cell.rotation == 255) {
+            float lh = fm.descent - fm.ascent;
+            int n = s.length();
+            float y0 = cy - n * lh / 2f - fm.ascent;
+            for (int i = 0; i < n; i++) {
+                String chs = s.substring(i, i + 1);
+                canvas.drawText(chs, cx - text.measureText(chs) / 2f, y0 + i * lh, text);
+            }
+        } else {
+            float angle = cell.rotation <= 90 ? -cell.rotation : cell.rotation - 90;
+            canvas.translate(cx, cy);
+            canvas.rotate(angle);
+            canvas.drawText(s, -text.measureText(s) / 2f, -(fm.ascent + fm.descent) / 2f, text);
+        }
+        canvas.restore();
     }
 
     /** Right edge text may overflow to: through following empty cells. */
@@ -1178,7 +1303,7 @@ public class SpreadsheetView extends View {
             canvas.drawRect(ml, mt, mr, mb, fill);
             canvas.drawRect(ml, mt, mr, mb, outline());
             if (ac != null && !ac.isEmpty()) drawCellText(canvas, ac, ml, mt, mr - ml, mb - mt, mr);
-            if (ac != null && ac.border) canvas.drawRect(ml, mt, mr, mb, cellBorder);
+            if (ac != null && anyBorder(ac)) drawBorders(canvas, ac, ml, mt, mr, mb);
         }
 
         // 4. text and cell borders
@@ -1189,9 +1314,9 @@ public class SpreadsheetView extends View {
                 Cell cell = sheet.getIfPresent(r, c);
                 if (cell == null && templates) {
                     Cell t = sheet.styleTemplate(r, c);
-                    if (t != null && t.border && !coveredBy(vm, r, c)) {
+                    if (anyBorder(t) && !coveredBy(vm, r, c)) {
                         float l0 = cx[c - firstCol];
-                        canvas.drawRect(l0, top, cx[c - firstCol + 1], top + ch, cellBorder);
+                        drawBorders(canvas, t, l0, top, cx[c - firstCol + 1], top + ch);
                     }
                     continue;
                 }
@@ -1199,7 +1324,7 @@ public class SpreadsheetView extends View {
                 float left = cx[c - firstCol], cw = cx[c - firstCol + 1] - left;
                 if (cw <= 0) continue;
                 if (!cell.isEmpty()) drawCellText(canvas, cell, left, top, cw, ch, overflowLimit(r, c, w));
-                if (cell.border) canvas.drawRect(left, top, left + cw, top + ch, cellBorder);
+                if (anyBorder(cell)) drawBorders(canvas, cell, left, top, left + cw, top + ch);
             }
         }
 

@@ -8,7 +8,9 @@ public enum CellFormat {
     CURRENCY,    // ₹ 1234.00
     PERCENTAGE,  // value * 100 and %
     DATE,        // Excel serial day number shown as yyyy-mm-dd
-    TEXT;        // never evaluated as number/formula
+    TEXT,        // never evaluated as number/formula
+    TIME,        // hh:mm:ss
+    CUSTOM;      // Excel format code kept in Cell.numFmt
 
     public static CellFormat fromName(String name) {
         if (name == null) return GENERAL;
