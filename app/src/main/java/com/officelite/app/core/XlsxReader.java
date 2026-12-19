@@ -89,6 +89,14 @@ public class XlsxReader {
             parsed.hidden = "hidden".equals(state) || "veryHidden".equals(state);
             wb.sheets.add(parsed);
         }
+        NodeList dn = wbDoc.getElementsByTagName("definedName");
+        for (int i = 0; i < dn.getLength(); i++) {
+            Element d = (Element) dn.item(i);
+            String nm = d.getAttribute("name");
+            if (nm.isEmpty() || nm.startsWith("_xlnm.") || d.hasAttribute("localSheetId")) continue;
+            String def = XlsxFormulas.fromFile(d.getTextContent());
+            if (def != null && !def.isEmpty() && Workbook.validName(nm)) wb.names.put(nm, def.startsWith("=") ? def.substring(1) : def);
+        }
         if (wb.sheets.isEmpty()) wb.sheets.add(new Sheet("Sheet1", Workbook.MAX_ROWS, Workbook.MAX_COLS));
         wb.firstVisible(); // a workbook must show at least one sheet
         return wb;
@@ -459,6 +467,7 @@ public class XlsxReader {
         NodeList cellNodes = doc.getElementsByTagName("c");
 
         List<Object[]> loaded = new ArrayList<>(); // {row, col, Cell}
+        List<int[][]> arrays = new ArrayList<>(); // array-formula ranges: cached values inside are re-created by spilling
         Map<String, Shared> masters = new HashMap<>();
         int maxRow = 0, maxCol = 0;
 
@@ -480,7 +489,7 @@ public class XlsxReader {
 
             if (fEl != null) {
                 String text = fEl.getTextContent();
-                if (text != null) text = text.replace("_xlfn.", "").replace("_xlws.", "").trim();
+                if (text != null) text = XlsxFormulas.fromFile(text);
                 String ftype = fEl.getAttribute("t");
                 String si = fEl.getAttribute("si");
                 if ("shared".equals(ftype) && !si.isEmpty()) {
@@ -494,6 +503,10 @@ public class XlsxReader {
                         Shared m = masters.get(si);
                         text = FormulaShifter.shift(m.formula, rc[0] - m.row, rc[1] - m.col);
                     }
+                }
+                if ("array".equals(ftype) && fEl.hasAttribute("ref") && text != null && !text.isEmpty()) {
+                    int[][] ar = parseRange(fEl.getAttribute("ref"));
+                    if (ar != null && (ar[0][0] != ar[1][0] || ar[0][1] != ar[1][1])) arrays.add(ar);
                 }
                 if (text != null && !text.isEmpty()) {
                     cell.rawContent = "=" + text;
@@ -540,6 +553,20 @@ public class XlsxReader {
                     cell.rawContent = v == null ? "" : v.trim();
             }
             loaded.add(new Object[]{rc[0], rc[1], cell});
+        }
+
+        if (!arrays.isEmpty()) {
+            List<Object[]> kept = new ArrayList<>();
+            for (Object[] o : loaded) {
+                int r = (Integer) o[0], c = (Integer) o[1];
+                boolean inside = false;
+                for (int[][] ar : arrays) {
+                    if (r >= ar[0][0] && r <= ar[1][0] && c >= ar[0][1] && c <= ar[1][1]
+                            && !(r == ar[0][0] && c == ar[0][1]) && !((Cell) o[2]).isFormula()) inside = true;
+                }
+                if (!inside) kept.add(o);
+            }
+            loaded = kept;
         }
 
         int rows = Math.max(Workbook.MAX_ROWS, maxRow + 1);
@@ -846,6 +873,15 @@ public class XlsxReader {
                 || cell.rawContent.startsWith("="))) {
             cell.format = CellFormat.TEXT;
         }
+    }
+
+    /** "A1:C3" -> {{r0,c0},{r1,c1}} or null. */
+    private int[][] parseRange(String ref) {
+        String[] p = ref.split(":");
+        int[] a = parseRef(p[0]);
+        int[] b = p.length > 1 ? parseRef(p[1]) : a;
+        if (a == null || b == null) return null;
+        return new int[][]{{Math.min(a[0], b[0]), Math.min(a[1], b[1])}, {Math.max(a[0], b[0]), Math.max(a[1], b[1])}};
     }
 
     private int[] parseRef(String ref) {

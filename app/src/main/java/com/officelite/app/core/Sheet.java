@@ -123,6 +123,7 @@ public class Sheet {
         Cell existing = cells.get(key(row, col));
         if (existing == null) existing = blankCell(row, col);
         existing.rawContent = rawContent == null ? "" : rawContent;
+        if (!existing.rawContent.isEmpty()) existing.spillAnchor = -1; // typed content replaces a spilled value
         existing.importedCache = null;
         set(row, col, existing);
     }

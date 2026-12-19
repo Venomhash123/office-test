@@ -58,7 +58,16 @@ public class ClipboardManager {
         buffer = new Cell[rows][cols];
         for (int r = 0; r < rows; r++) {
             for (int c = 0; c < cols; c++) {
-                buffer[r][c] = sheet.get(r0 + r, c0 + c).copy();
+                Cell snap = sheet.get(r0 + r, c0 + c).copy();
+                if (snap.spillAnchor >= 0) { // a spilled value pastes as an ordinary value, not as part of the array
+                    snap.spillAnchor = -1;
+                    snap.rawContent = snap.error != null ? snap.error
+                            : snap.isBool ? snap.computedText
+                            : snap.isNumeric ? plain(snap.computedNumber) : snap.computedText;
+                }
+                snap.spillRows = 0;
+                snap.spillCols = 0;
+                buffer[r][c] = snap;
             }
         }
     }

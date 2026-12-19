@@ -18,6 +18,34 @@ public class Workbook {
 
     public final List<Sheet> sheets = new ArrayList<>();
 
+    /** Named ranges / constants / lambdas: name -> definition (formula text without '='). Workbook scope. */
+    public final java.util.Map<String, String> names = new java.util.LinkedHashMap<>();
+
+    public String findNameKey(String name) {
+        if (name == null) return null;
+        for (String k : names.keySet()) {
+            if (k.equalsIgnoreCase(name)) return k;
+        }
+        return null;
+    }
+
+    public String nameDefinition(String name) {
+        String k = findNameKey(name);
+        return k == null ? null : names.get(k);
+    }
+
+    /** Valid defined name: starts with a letter or _, only letters/digits/_/., not a cell reference. */
+    public static boolean validName(String n) {
+        if (n == null || n.isEmpty() || n.length() > 255) return false;
+        if (!(Character.isLetter(n.charAt(0)) || n.charAt(0) == '_')) return false;
+        for (int i = 0; i < n.length(); i++) {
+            char c = n.charAt(i);
+            if (!(Character.isLetterOrDigit(c) || c == '_' || c == '.')) return false;
+        }
+        if (n.matches("(?i)[a-z]{1,3}[0-9]+") || n.matches("(?i)r[0-9]*c[0-9]*")) return false;
+        return !(n.equalsIgnoreCase("TRUE") || n.equalsIgnoreCase("FALSE"));
+    }
+
     public Workbook() {
         sheets.add(new Sheet("Sheet1", DEFAULT_ROWS, DEFAULT_COLS));
     }

@@ -255,6 +255,7 @@ public class SpreadsheetView extends View {
         offX = offY = 0;
         rangeMode = false;
         extra.clear();
+        traceArrows.clear();
         rebuildLayout();
         engine.recalculate(wb);
         snapToMerges();
@@ -292,6 +293,55 @@ public class SpreadsheetView extends View {
         double scale = density * zoom;
         colsL.rebuild(sheet.colCount, DEF_COL_DP * scale, sheet.colWidths, sheet.hiddenCols, scale);
         rowsL.rebuild(sheet.rowCount, DEF_ROW_DP * scale, sheet.rowHeights, sheet.hiddenRows, scale);
+    }
+
+    // ---- Trace Precedents / Dependents arrows: {sheetIndex, srcR0, srcC0, srcR1, srcC1, targetRow, targetCol} ----
+    private final List<int[]> traceArrows = new ArrayList<>();
+    private final Paint tracePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path tracePath = new Path();
+
+    public void setTraceArrows(List<int[]> arrows) {
+        traceArrows.clear();
+        if (arrows != null) traceArrows.addAll(arrows);
+        invalidate();
+    }
+
+    public boolean hasTraceArrows() {
+        return !traceArrows.isEmpty();
+    }
+
+    private void drawTraceArrows(Canvas canvas, int w, int h) {
+        if (traceArrows.isEmpty() || workbook == null || sheet == null) return;
+        int me = workbook.sheets.indexOf(sheet);
+        int blue = Color.rgb(26, 115, 232);
+        tracePaint.setColor(blue);
+        for (int[] a : traceArrows) {
+            if (a[0] != me) continue;
+            float l = clampPx(X(a[2])), t = clampPx(Y(a[1])), r = clampPx(X(a[4] + 1)), b = clampPx(Y(a[3] + 1));
+            boolean single = a[1] == a[3] && a[2] == a[4];
+            if (!single) {
+                tracePaint.setStyle(Paint.Style.STROKE);
+                tracePaint.setStrokeWidth(1.5f * density);
+                tracePaint.setPathEffect(new DashPathEffect(new float[]{6 * density, 4 * density}, 0));
+                canvas.drawRect(l, t, r, b, tracePaint);
+            }
+            tracePaint.setPathEffect(null);
+            float sx = Math.max(headerW, Math.min(w, (l + r) / 2f)), sy = Math.max(headerH, Math.min(h, (t + b) / 2f));
+            float tx = (clampPx(X(a[6])) + clampPx(X(a[6] + 1))) / 2f, ty = (clampPx(Y(a[5])) + clampPx(Y(a[5] + 1))) / 2f;
+            tracePaint.setStyle(Paint.Style.STROKE);
+            tracePaint.setStrokeWidth(1.5f * density);
+            canvas.drawLine(sx, sy, tx, ty, tracePaint);
+            tracePaint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(sx, sy, 3.5f * density, tracePaint);
+            double ang = Math.atan2(ty - sy, tx - sx);
+            float len = 9 * density, spread = 0.45f;
+            tracePath.reset();
+            tracePath.moveTo(tx, ty);
+            tracePath.lineTo(tx - len * (float) Math.cos(ang - spread), ty - len * (float) Math.sin(ang - spread));
+            tracePath.lineTo(tx - len * (float) Math.cos(ang + spread), ty - len * (float) Math.sin(ang + spread));
+            tracePath.close();
+            canvas.drawPath(tracePath, tracePaint);
+        }
     }
 
     private float X(int c) {
@@ -708,6 +758,7 @@ public class SpreadsheetView extends View {
 
     public void commitActiveCellContent(String raw) {
         sheet.setRawContent(anchorRow, anchorCol, raw);
+        traceArrows.clear();
         recalculate();
     }
 
@@ -1626,6 +1677,7 @@ public class SpreadsheetView extends View {
             fill.setColor(Color.rgb(26, 115, 232));
             canvas.drawRect(hx - hs, hy - hs, hx + hs, hy + hs, fill);
         }
+        drawTraceArrows(canvas, w, h);
         canvas.restore();
 
         // ---- column header ----

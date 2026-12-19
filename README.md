@@ -73,3 +73,34 @@ Ribbon tab **Conditional**:
 - New rule with a custom formula (relative to the first cell of the range, e.g. `=$B2>100`), operands can be `=cell` references.
 - Manage rules: priority up / down, stop-if-true, edit, change format, change range, delete; clear from selection / sheet.
 - Rules are undoable, follow cell copy / cut / paste (formats), fill-drag and row/column insert/delete, and are saved to and read from .xlsx (cfRule + dxf styles), so they open in other spreadsheet apps.
+
+## Sheets: formulas and functions
+
+202 functions, written from scratch (no copied engine). The evaluator parses every formula into a tree and
+computes values of type number / text / TRUE-FALSE / error / array / reference / LAMBDA.
+
+- **Math** SUM PRODUCT SUMPRODUCT SUBTOTAL ABS SQRT POWER MOD QUOTIENT INT ROUND* TRUNC CEILING FLOOR MROUND EVEN ODD
+  FACT COMBIN GCD LCM EXP LN LOG trig functions RAND RANDBETWEEN ...
+- **Statistical** AVERAGE MIN MAX COUNT COUNTA COUNTBLANK MEDIAN MODE STDEV VAR LARGE SMALL RANK PERCENTILE QUARTILE
+  and COUNTIF(S) SUMIF(S) AVERAGEIF(S) MAXIFS MINIFS (operators, wildcards, blanks)
+- **Logical** IF IFS SWITCH IFERROR IFNA AND OR XOR NOT CHOOSE, IS* tests
+- **Lookup** VLOOKUP HLOOKUP LOOKUP XLOOKUP MATCH XMATCH INDEX INDIRECT (A1 and R1C1) OFFSET ROW COLUMN ROWS COLUMNS ADDRESS
+- **Text** CONCAT TEXTJOIN LEFT RIGHT MID LEN FIND SEARCH SUBSTITUTE REPLACE TRIM UPPER LOWER PROPER TEXT VALUE
+  TEXTBEFORE TEXTAFTER ...
+- **Date** TODAY NOW DATE TIME YEAR MONTH DAY WEEKDAY DATEDIF DAYS NETWORKDAYS(.INTL) WORKDAY(.INTL) EOMONTH EDATE
+  WEEKNUM ISOWEEKNUM YEARFRAC
+- **Dynamic arrays** FILTER SORT SORTBY UNIQUE SEQUENCE RANDARRAY TRANSPOSE VSTACK HSTACK TAKE DROP CHOOSEROWS CHOOSECOLS
+  TOCOL TOROW. A result bigger than one cell spills into the cells below/right (`#SPILL!` if something is in the way);
+  `A1#` refers to the whole spilled range.
+- **Advanced** LET, LAMBDA (also immediate `LAMBDA(x,x*2)(4)`), MAP REDUCE SCAN BYROW BYCOL MAKEARRAY,
+  **named ranges / named formulas / named lambdas** (Formulas → Name manager, Name selection; Go to accepts names;
+  renaming a name or a sheet updates formulas).
+- **Formulas tab** — Insert function wizard (category, search, per-argument form with live result), Name manager,
+  Trace precedents / Trace dependents (tap again for the next level; links to other sheets are listed),
+  Remove arrows. **AutoComplete** under the formula bar suggests functions and names while typing and shows the
+  argument being typed in the signature.
+- **xlsx**: functions added after Excel 2007 are saved with Excel's `_xlfn.` prefixes, spilled arrays as array
+  formulas, names as defined names, TRUE/FALSE as booleans; all of it is read back.
+
+Notes: names are not part of Undo. Dynamic arrays are saved as classic array formulas, so desktop Excel shows them
+with `{}` braces but the same values.

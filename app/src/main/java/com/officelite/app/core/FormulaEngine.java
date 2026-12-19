@@ -2,40 +2,27 @@ package com.officelite.app.core;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
-import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import com.officelite.app.core.FormulaParser.Node;
 
 /**
  * Evaluates every formula in a workbook.
  *
- * Operators: + - * / ^ % comparisons (= <> < > <= >=), parentheses.
- * References: A1, $A$1, A1:B5, Sheet2!A1, 'My Sheet'!A1:B3.
- * Functions: SUM AVERAGE COUNT COUNTA MIN MAX PRODUCT MEDIAN IF IFERROR AND OR NOT
- * SUMIF COUNTIF ROUND ABS SQRT INT SIGN POWER MOD LN LOG10 EXP PI TODAY NOW
- * DATE YEAR MONTH DAY.
- * Phase 2: text (& operator, LEFT RIGHT MID UPPER LOWER PROPER TRIM CONCAT SUBSTITUTE REPT TEXT LEN FIND SEARCH),
- * lookups (VLOOKUP HLOOKUP INDEX MATCH CHOOSE), SUMIFS COUNTIFS AVERAGEIF SUMPRODUCT LARGE SMALL etc.
- * Errors: #DIV/0! #REF! #NAME? #VALUE! #NUM! #CIRCULAR! #ERROR! #N/A
+ * Values: numbers, text, logicals, errors, arrays (dynamic arrays spill into the cells below / right),
+ * references, and lambdas. Names (workbook scope), LET and LAMBDA are supported.
+ * Function list: see FunctionCatalog. Errors: #DIV/0! #REF! #NAME? #VALUE! #NUM! #CIRCULAR! #ERROR! #N/A #SPILL! #CALC!
  */
 public class FormulaEngine {
 
-    private static final Pattern FUNC = Pattern.compile("^([A-Z][A-Z0-9.]*)\\s*\\(");
-    private static final Pattern SHEETPFX = Pattern.compile("^(?:'((?:[^']|'')+)'|([A-Z_][A-Z0-9_.]*))!");
-    private static final Pattern CELL = Pattern.compile("^\\$?([A-Z]{1,3})\\$?([0-9]+)(?![A-Z0-9_(])");
-    private static final Pattern RANGE = Pattern.compile(
-            "^\\$?([A-Z]{1,3})\\$?([0-9]+):\\$?([A-Z]{1,3})\\$?([0-9]+)(?![A-Z0-9_(])");
-    private static final Pattern COLRANGE = Pattern.compile(
-            "^\\$?([A-Z]{1,3}):\\$?([A-Z]{1,3})(?![A-Z0-9_(])");
-    private static final Pattern ROWRANGE = Pattern.compile(
-            "^\\$?([0-9]+):\\$?([0-9]+)(?![A-Z0-9_(.])");
-    private static final Pattern NUMBER = Pattern.compile("^(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:E[+-]?[0-9]+)?");
     public static final Pattern NUMERIC_TEXT =
             Pattern.compile("^[-+]?(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?$");
 
@@ -45,14 +32,116 @@ public class FormulaEngine {
         }
     }
 
-    private static final Object BLANK = new Object();
-    private static final Set<String> POLY = new java.util.HashSet<>(java.util.Arrays.asList(
-            "IF", "IFERROR", "CHOOSE", "VLOOKUP", "HLOOKUP", "INDEX", "LEFT", "RIGHT", "MID", "UPPER",
-            "LOWER", "PROPER", "TRIM", "CONCAT", "CONCATENATE", "SUBSTITUTE", "REPT", "TEXT"));
+    // ---------------- value model ----------------
 
-    private Workbook wb;
-    private Set<Cell> visiting;
-    private Set<Cell> done;
+    static final Object MISSING = new Object() {
+        @Override
+        public String toString() {
+            return "<missing>";
+        }
+    };
+
+    static final class Err {
+        final String code;
+
+        Err(String code) {
+            this.code = code;
+        }
+    }
+
+    static final class Arr {
+        final Object[][] v;
+
+        Arr(Object[][] v) {
+            this.v = v;
+        }
+
+        int rows() {
+            return v.length;
+        }
+
+        int cols() {
+            return v.length == 0 ? 0 : v[0].length;
+        }
+    }
+
+    static final class Rng {
+        final Sheet sh;
+        final int r0, c0, r1, c1;
+
+        Rng(Sheet sh, int r0, int c0, int r1, int c1) {
+            this.sh = sh;
+            this.r0 = r0;
+            this.c0 = c0;
+            this.r1 = r1;
+            this.c1 = c1;
+        }
+
+        int rows() {
+            return r1 - r0 + 1;
+        }
+
+        int cols() {
+            return c1 - c0 + 1;
+        }
+
+        boolean single() {
+            return r0 == r1 && c0 == c1;
+        }
+    }
+
+    static final class Env {
+        final String name;
+        final Object val;
+        final Env up;
+
+        Env(String name, Object val, Env up) {
+            this.name = name;
+            this.val = val;
+            this.up = up;
+        }
+    }
+
+    static final class Lam {
+        final String[] params;
+        final Node body;
+        final Env env;
+
+        Lam(String[] params, Node body, Env env) {
+            this.params = params;
+            this.body = body;
+            this.env = env;
+        }
+    }
+
+    static final class Ctx {
+        final Sheet sheet;
+        final int row, col;
+        final Env env;
+
+        Ctx(Sheet sheet, int row, int col, Env env) {
+            this.sheet = sheet;
+            this.row = row;
+            this.col = col;
+            this.env = env;
+        }
+
+        Ctx with(Env e) {
+            return new Ctx(sheet, row, col, e);
+        }
+    }
+
+    // ---------------- state ----------------
+
+    Workbook wb;
+    private Set<Cell> visiting = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+    private Set<Cell> done = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+    private boolean trust;
+    private boolean spilled;
+    private int depth;
+    private final Map<String, Node> parseCache = new HashMap<>();
+
+    // ---------------- public API ----------------
 
     public void recalculate(Sheet sheet) {
         Workbook w = new Workbook(true);
@@ -62,44 +151,117 @@ public class FormulaEngine {
 
     public void recalculate(Workbook workbook) {
         wb = workbook;
+        trust = false;
+        clearSpills();
+        spilled = false;
+        pass();
+        if (spilled) {
+            pass(); // formulas that read a spilled array need a second look
+            pass();
+        }
+        for (Sheet s : wb.sheets) s.touch(); // computed values changed: drop cached conditional-format statistics
+    }
+
+    private void pass() {
         visiting = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
         done = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
         for (Sheet s : wb.sheets) {
             for (Long k : s.snapshotKeys()) {
-                Cell c = s.getIfPresent(Sheet.rowOf(k), Sheet.colOf(k));
-                if (c != null) {
+                int r = Sheet.rowOf(k), c = Sheet.colOf(k);
+                Cell cell = s.getIfPresent(r, c);
+                if (cell != null) {
                     try {
-                        evalCell(s, c);
+                        evalCell(s, cell, r, c);
                     } catch (FormulaError ignored) {
                         // only thrown for cycles detected on a dependency; the cell has its own error
                     }
                 }
             }
-            s.touch(); // computed values changed: drop cached conditional-format statistics
         }
     }
 
-    private boolean trust;
+    private void clearSpills() {
+        for (Sheet s : wb.sheets) {
+            for (Long k : s.snapshotKeys()) {
+                int r = Sheet.rowOf(k), c = Sheet.colOf(k);
+                Cell cell = s.getIfPresent(r, c);
+                if (cell == null) continue;
+                if (cell.spillAnchor >= 0) {
+                    if (cell.rawContent == null || cell.rawContent.isEmpty()) {
+                        s.set(r, c, null);
+                        // keep formatting of the cell if it has some
+                        if (cell.hasStyle()) {
+                            cell.spillAnchor = -1;
+                            cell.isNumeric = false;
+                            cell.isBool = false;
+                            cell.computedText = "";
+                            cell.computedNumber = 0;
+                            cell.error = null;
+                            s.set(r, c, cell);
+                        }
+                    } else {
+                        cell.spillAnchor = -1;
+                    }
+                }
+                cell.spillRows = 0;
+                cell.spillCols = 0;
+            }
+        }
+    }
 
-    /** Evaluates an expression (no leading '=') against already-computed cells. Used by conditional formats. */
+    /**
+     * Evaluates an expression (no leading '=') against already-computed cells. Used by conditional formats
+     * and previews. Returns Double, String or Boolean; throws FormulaError for errors.
+     */
     public Object evaluate(Workbook workbook, Sheet sheet, String expr) {
+        return evaluate(workbook, sheet, 0, 0, expr);
+    }
+
+    public Object evaluate(Workbook workbook, Sheet sheet, int row, int col, String expr) {
         wb = workbook;
         boolean old = trust;
         trust = true;
         try {
-            return new Parser(sheet, expr).parseTopAny();
+            Object v = eval(parse(expr), new Ctx(sheet, row, col, null));
+            v = firstValue(v);
+            if (v instanceof Err) throw new FormulaError(((Err) v).code);
+            if (v == null || v == MISSING) return 0.0;
+            if (v instanceof Lam) throw new FormulaError("#CALC!");
+            return v;
+        } catch (FormulaParser.ParseError pe) {
+            throw new FormulaError("#ERROR!");
         } finally {
             trust = old;
         }
     }
 
-    private void evalCell(Sheet sheet, Cell cell) {
+    // ---------------- parsing ----------------
+
+    Node parse(String body) {
+        Node n = parseCache.get(body);
+        if (n == null) {
+            n = FormulaParser.parseClean(body);
+            if (parseCache.size() > 4000) parseCache.clear();
+            parseCache.put(body, n);
+        }
+        return n;
+    }
+
+    // ---------------- cells ----------------
+
+    private static final java.util.Set<String> DATE_FUNCS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "TODAY", "DATE", "EDATE", "EOMONTH", "WORKDAY", "DATEVALUE"));
+
+    private void evalCell(Sheet sheet, Cell cell, int r, int c) {
         if (trust) return;
         if (done.contains(cell)) return;
+        if (cell.spillAnchor >= 0) return; // filled in by its anchor
         if (visiting.contains(cell)) throw new FormulaError("#CIRCULAR!");
         cell.error = null;
+        cell.isBool = false;
 
         if (!cell.isFormula()) {
+            if (cell.spillRows > 0) removeSpill(sheet, r, c, cell);
             String t = cell.rawContent.trim();
             if (cell.isEmpty()) {
                 cell.isNumeric = false;
@@ -113,6 +275,11 @@ public class FormulaEngine {
                 cell.computedNumber = Double.parseDouble(t);
                 cell.isNumeric = true;
                 cell.computedText = formatCell(cell.computedNumber, cell);
+            } else if (t.equalsIgnoreCase("TRUE") || t.equalsIgnoreCase("FALSE")) {
+                cell.isBool = true;
+                cell.isNumeric = true;
+                cell.computedNumber = t.equalsIgnoreCase("TRUE") ? 1 : 0;
+                cell.computedText = t.toUpperCase(Locale.ROOT);
             } else {
                 Double dt = isDateLike(cell) ? NumFmt.parseDateTime(t) : null;
                 if (dt != null) {
@@ -131,25 +298,63 @@ public class FormulaEngine {
 
         visiting.add(cell);
         try {
-            Parser p = new Parser(sheet, cell.rawContent.substring(1));
-            Object res = p.parseTopAny();
-            if (res instanceof String) {
-                cell.computedNumber = 0;
-                cell.isNumeric = false;
-                cell.computedText = (String) res;
-            } else {
-                double value = res instanceof Double ? (Double) res : 0;
-                cell.computedNumber = value;
-                cell.isNumeric = true;
-                cell.computedText = formatCell(value, cell);
+            if (cell.spillRows > 0) removeSpill(sheet, r, c, cell);
+            Node root = parse(cell.rawContent.substring(1));
+            Object res = eval(root, new Ctx(sheet, r, c, null));
+            if (res instanceof Rng) res = rngValue((Rng) res);
+            if (res instanceof Arr) {
+                Arr a = (Arr) res;
+                if (a.rows() == 0 || a.cols() == 0) throw new FormulaError("#CALC!");
+                if (a.rows() > 1 || a.cols() > 1) placeSpill(sheet, cell, r, c, a);
+                res = a.v[0][0];
             }
+            if (res instanceof Lam) throw new FormulaError("#CALC!");
+            boolean dateHint = cell.format == CellFormat.GENERAL && root instanceof FormulaParser.Call
+                    && ((FormulaParser.Call) root).callee == null
+                    && DATE_FUNCS.contains(((FormulaParser.Call) root).name);
+            boolean nowHint = cell.format == CellFormat.GENERAL && root instanceof FormulaParser.Call
+                    && ((FormulaParser.Call) root).callee == null && ((FormulaParser.Call) root).name.equals("NOW");
+            storeValue(cell, res, dateHint ? 1 : nowHint ? 2 : 0);
         } catch (FormulaError fe) {
             applyError(cell, fe.getMessage());
-        } catch (RuntimeException re) {
+        } catch (FormulaParser.ParseError pe) {
+            applyError(cell, "#ERROR!");
+        } catch (RuntimeException | StackOverflowError re) {
             applyError(cell, "#ERROR!");
         } finally {
             visiting.remove(cell);
             done.add(cell);
+        }
+    }
+
+    private void storeValue(Cell cell, Object v, int hint) {
+        cell.error = null;
+        cell.isBool = false;
+        if (v instanceof Err) {
+            applyError(cell, ((Err) v).code);
+        } else if (v instanceof Double) {
+            double d = (Double) v;
+            if (Double.isNaN(d) || Double.isInfinite(d)) {
+                applyError(cell, "#NUM!");
+                return;
+            }
+            cell.computedNumber = d;
+            cell.isNumeric = true;
+            cell.computedText = hint == 1 ? NumFmt.format(d, "yyyy-mm-dd")
+                    : hint == 2 ? NumFmt.format(d, "yyyy-mm-dd hh:mm") : formatCell(d, cell);
+        } else if (v instanceof Boolean) {
+            cell.isBool = true;
+            cell.isNumeric = true;
+            cell.computedNumber = ((Boolean) v) ? 1 : 0;
+            cell.computedText = ((Boolean) v) ? "TRUE" : "FALSE";
+        } else if (v == null || v == MISSING) {
+            cell.computedNumber = 0;
+            cell.isNumeric = true;
+            cell.computedText = formatCell(0, cell);
+        } else {
+            cell.computedNumber = 0;
+            cell.isNumeric = false;
+            cell.computedText = String.valueOf(v);
         }
     }
 
@@ -162,6 +367,7 @@ public class FormulaEngine {
         if (cell.importedCache != null && ("#NAME?".equals(code)
                 || ("#VALUE!".equals(code) || "#ERROR!".equals(code)) && cell.rawContent.indexOf('{') >= 0)) {
             String v = cell.importedCache;
+            cell.isBool = false;
             if (NUMERIC_TEXT.matcher(v.trim()).matches()) {
                 cell.computedNumber = Double.parseDouble(v.trim());
                 cell.isNumeric = true;
@@ -174,10 +380,489 @@ public class FormulaEngine {
             cell.error = null;
             return;
         }
+        cell.isBool = false;
         cell.error = code;
         cell.computedText = code;
         cell.isNumeric = false;
         cell.computedNumber = 0;
+    }
+
+    // ---------------- spilling ----------------
+
+    private void removeSpill(Sheet sh, int r, int c, Cell anchor) {
+        long key = Sheet.key(r, c);
+        for (int i = 0; i < anchor.spillRows; i++) {
+            for (int j = 0; j < anchor.spillCols; j++) {
+                if (i == 0 && j == 0) continue;
+                Cell sc = sh.getIfPresent(r + i, c + j);
+                if (sc != null && sc.spillAnchor == key) {
+                    sc.spillAnchor = -1;
+                    sc.isNumeric = false;
+                    sc.isBool = false;
+                    sc.error = null;
+                    sc.computedText = "";
+                    sc.computedNumber = 0;
+                    if (sc.isEmpty() && !sc.hasStyle()) sh.set(r + i, c + j, null);
+                }
+            }
+        }
+        anchor.spillRows = 0;
+        anchor.spillCols = 0;
+    }
+
+    private void placeSpill(Sheet sh, Cell anchor, int r, int c, Arr a) {
+        int rows = a.rows(), cols = a.cols();
+        if ((long) rows * cols > 1_000_000L || r + rows > sh.rowCount || c + cols > sh.colCount) {
+            throw new FormulaError("#SPILL!");
+        }
+        long key = Sheet.key(r, c);
+        for (int i = 0; i < rows; i++) {
+            for (int j = 0; j < cols; j++) {
+                if (i == 0 && j == 0) continue;
+                Cell ex = sh.getIfPresent(r + i, c + j);
+                if (ex != null && ex.spillAnchor != key && !ex.isEmpty()) throw new FormulaError("#SPILL!");
+            }
+        }
+        for (int i = 0; i < rows; i++) {
+            for (int j = 0; j < cols; j++) {
+                if (i == 0 && j == 0) continue;
+                Cell sc = sh.get(r + i, c + j);
+                sc.spillAnchor = key;
+                sc.rawContent = "";
+                setComputed(sc, a.v[i][j]);
+                sh.set(r + i, c + j, sc);
+            }
+        }
+        anchor.spillRows = rows;
+        anchor.spillCols = cols;
+        spilled = true;
+    }
+
+    private void setComputed(Cell sc, Object v) {
+        sc.error = null;
+        sc.isBool = false;
+        if (v instanceof Err) {
+            applyError(sc, ((Err) v).code);
+        } else if (v instanceof Lam) {
+            applyError(sc, "#CALC!");
+        } else {
+            storeValue(sc, v, 0);
+        }
+    }
+
+    // ---------------- references and values ----------------
+
+    Object cellValue(Sheet sh, int r, int c) {
+        if (r < 0 || c < 0 || r >= sh.rowCount || c >= sh.colCount) return new Err("#REF!");
+        Cell cell = sh.getIfPresent(r, c);
+        if (cell == null || cell.isEmpty()) return null;
+        evalCell(sh, cell, r, c);
+        return valueOf(cell);
+    }
+
+    static Object valueOf(Cell c) {
+        if (c.error != null) return new Err(c.error);
+        if (c.isBool) return c.computedNumber != 0;
+        if (c.isNumeric) return c.computedNumber;
+        return c.computedText;
+    }
+
+    private Sheet sheetNamed(String name, Ctx c) {
+        if (name == null) return c.sheet;
+        Sheet s = wb.find(name);
+        if (s == null) throw new FormulaError("#REF!");
+        return s;
+    }
+
+    Rng makeRange(Sheet sh, int r0, int c0, int r1, int c1) {
+        if (r1 == FormulaParser.END) r1 = sh.rowCount - 1;
+        if (c1 == FormulaParser.END) c1 = sh.colCount - 1;
+        if (r0 < 0 || c0 < 0 || r0 >= sh.rowCount || c0 >= sh.colCount) throw new FormulaError("#REF!");
+        if (r1 >= sh.rowCount || c1 >= sh.colCount) throw new FormulaError("#REF!");
+        // Huge ranges (A:A, 1:1, A1:XFD1048576): only the used area can hold data.
+        if ((long) (r1 - r0 + 1) * (c1 - c0 + 1) > 200_000L) {
+            r1 = Math.min(r1, Math.max(r0, sh.usedMaxRow()));
+            c1 = Math.min(c1, Math.max(c0, sh.usedMaxCol()));
+        }
+        return new Rng(sh, r0, c0, r1, c1);
+    }
+
+    Object rngValue(Rng r) {
+        if (r.single()) return cellValue(r.sh, r.r0, r.c0);
+        return toArr(r);
+    }
+
+    Arr toArr(Object v) {
+        if (v instanceof Arr) return (Arr) v;
+        if (v instanceof Rng) {
+            Rng r = (Rng) v;
+            Object[][] o = new Object[r.rows()][r.cols()];
+            for (int i = 0; i < o.length; i++) {
+                for (int j = 0; j < o[i].length; j++) o[i][j] = cellValue(r.sh, r.r0 + i, r.c0 + j);
+            }
+            return new Arr(o);
+        }
+        return new Arr(new Object[][]{{v == MISSING ? null : v}});
+    }
+
+    /** References become their value (a single value or an array); everything else is unchanged. */
+    Object deref(Object v) {
+        if (v instanceof Rng) return rngValue((Rng) v);
+        if (v instanceof Arr) {
+            Arr a = (Arr) v;
+            if (a.rows() == 1 && a.cols() == 1) return a.v[0][0];
+        }
+        return v;
+    }
+
+    /** Value for places that need exactly one value: top-left element of an array. */
+    Object firstValue(Object v) {
+        v = deref(v);
+        if (v instanceof Arr) {
+            Arr a = (Arr) v;
+            return a.rows() == 0 || a.cols() == 0 ? null : a.v[0][0];
+        }
+        return v;
+    }
+
+    // ---------------- coercion ----------------
+
+    static double num(Object v) {
+        if (v == null || v == MISSING) return 0;
+        if (v instanceof Double) return (Double) v;
+        if (v instanceof Boolean) return ((Boolean) v) ? 1 : 0;
+        if (v instanceof String) {
+            String t = ((String) v).trim();
+            if (NUMERIC_TEXT.matcher(t).matches()) return Double.parseDouble(t);
+            if (t.endsWith("%") && NUMERIC_TEXT.matcher(t.substring(0, t.length() - 1).trim()).matches()) {
+                return Double.parseDouble(t.substring(0, t.length() - 1).trim()) / 100;
+            }
+            Double dt = t.isEmpty() ? null : NumFmt.parseDateTime(t);
+            if (dt != null) return dt;
+            throw new FormulaError("#VALUE!");
+        }
+        if (v instanceof Err) throw new FormulaError(((Err) v).code);
+        throw new FormulaError("#VALUE!");
+    }
+
+    static String str(Object v) {
+        if (v == null || v == MISSING) return "";
+        if (v instanceof String) return (String) v;
+        if (v instanceof Double) return general((Double) v);
+        if (v instanceof Boolean) return ((Boolean) v) ? "TRUE" : "FALSE";
+        if (v instanceof Err) throw new FormulaError(((Err) v).code);
+        throw new FormulaError("#VALUE!");
+    }
+
+    static boolean bool(Object v) {
+        if (v == null || v == MISSING) return false;
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Double) return (Double) v != 0;
+        if (v instanceof String) {
+            String t = ((String) v).trim();
+            if (t.equalsIgnoreCase("TRUE")) return true;
+            if (t.equalsIgnoreCase("FALSE")) return false;
+            throw new FormulaError("#VALUE!");
+        }
+        if (v instanceof Err) throw new FormulaError(((Err) v).code);
+        throw new FormulaError("#VALUE!");
+    }
+
+    /** Excel ordering: numbers < text < logicals; blank behaves like 0 / "" / FALSE. */
+    static int compare(Object a, Object b) {
+        if (a instanceof Err) throw new FormulaError(((Err) a).code);
+        if (b instanceof Err) throw new FormulaError(((Err) b).code);
+        if (a == null || a == MISSING) a = b instanceof String ? (Object) "" : b instanceof Boolean ? (Object) false : (Object) 0.0;
+        if (b == null || b == MISSING) b = a instanceof String ? (Object) "" : a instanceof Boolean ? (Object) false : (Object) 0.0;
+        int ra = rank(a), rb = rank(b);
+        if (ra != rb) return ra < rb ? -1 : 1;
+        if (a instanceof Double) return Double.compare((Double) a, (Double) b) == 0 ? 0 : (Double) a < (Double) b ? -1 : 1;
+        if (a instanceof String) {
+            int c = ((String) a).compareToIgnoreCase((String) b);
+            return c < 0 ? -1 : c > 0 ? 1 : 0;
+        }
+        return Boolean.compare((Boolean) a, (Boolean) b);
+    }
+
+    private static int rank(Object o) {
+        return o instanceof Double ? 0 : o instanceof String ? 1 : 2;
+    }
+
+    // ---------------- evaluation ----------------
+
+    Object eval(Node n, Ctx c) {
+        if (n instanceof FormulaParser.Num) return ((FormulaParser.Num) n).v;
+        if (n instanceof FormulaParser.Str) return ((FormulaParser.Str) n).v;
+        if (n instanceof FormulaParser.Bool) return ((FormulaParser.Bool) n).v;
+        if (n instanceof FormulaParser.ErrLit) return new Err(((FormulaParser.ErrLit) n).code);
+        if (n instanceof FormulaParser.Missing) return MISSING;
+        if (n instanceof FormulaParser.Ref) {
+            FormulaParser.Ref r = (FormulaParser.Ref) n;
+            return makeRange(sheetNamed(r.sheet, c), r.r0, r.c0, r.r1, r.c1);
+        }
+        if (n instanceof FormulaParser.Name) return resolveName(((FormulaParser.Name) n).name, c);
+        if (n instanceof FormulaParser.Unary) return unary((FormulaParser.Unary) n, c);
+        if (n instanceof FormulaParser.Binary) return binary((FormulaParser.Binary) n, c);
+        if (n instanceof FormulaParser.RangeOp) {
+            FormulaParser.RangeOp ro = (FormulaParser.RangeOp) n;
+            Object a = eval(ro.a, c), b = eval(ro.b, c);
+            if (!(a instanceof Rng) || !(b instanceof Rng) || ((Rng) a).sh != ((Rng) b).sh) {
+                throw new FormulaError("#VALUE!");
+            }
+            Rng x = (Rng) a, y = (Rng) b;
+            return makeRange(x.sh, Math.min(x.r0, y.r0), Math.min(x.c0, y.c0), Math.max(x.r1, y.r1),
+                    Math.max(x.c1, y.c1));
+        }
+        if (n instanceof FormulaParser.ArrLit) {
+            Node[][] rows = ((FormulaParser.ArrLit) n).rows;
+            Object[][] o = new Object[rows.length][];
+            for (int i = 0; i < rows.length; i++) {
+                o[i] = new Object[rows[i].length];
+                for (int j = 0; j < rows[i].length; j++) o[i][j] = firstValue(eval(rows[i][j], c));
+            }
+            return new Arr(o);
+        }
+        if (n instanceof FormulaParser.Call) return call((FormulaParser.Call) n, c);
+        throw new FormulaError("#ERROR!");
+    }
+
+    /** Evaluates, turning an error into an Err value instead of throwing. */
+    Object evalSoft(Node n, Ctx c) {
+        try {
+            Object v = eval(n, c);
+            if (v instanceof Rng && ((Rng) v).single()) return v;
+            return v;
+        } catch (FormulaError e) {
+            return new Err(e.getMessage());
+        }
+    }
+
+    private Object resolveName(String name, Ctx c) {
+        String u = name.toUpperCase(Locale.ROOT);
+        for (Env e = c.env; e != null; e = e.up) {
+            if (e.name.equals(u)) return e.val;
+        }
+        String def = wb.nameDefinition(name);
+        if (def == null) throw new FormulaError("#NAME?");
+        if (++depth > 60) {
+            depth = 0;
+            throw new FormulaError("#CALC!");
+        }
+        try {
+            return eval(parse(def.startsWith("=") ? def.substring(1) : def), new Ctx(c.sheet, c.row, c.col, null));
+        } catch (FormulaParser.ParseError pe) {
+            throw new FormulaError("#NAME?");
+        } finally {
+            if (depth > 0) depth--;
+        }
+    }
+
+    private Object unary(FormulaParser.Unary u, Ctx c) {
+        Object v = eval(u.a, c);
+        switch (u.op) {
+            case '#': {
+                if (!(v instanceof Rng) || !((Rng) v).single()) throw new FormulaError("#REF!");
+                Rng r = (Rng) v;
+                Cell a = r.sh.getIfPresent(r.r0, r.c0);
+                if (a == null || a.spillRows <= 0) throw new FormulaError("#REF!");
+                if (!trust) evalCell(r.sh, a, r.r0, r.c0);
+                return new Rng(r.sh, r.r0, r.c0, r.r0 + a.spillRows - 1, r.c0 + a.spillCols - 1);
+            }
+            case '@': {
+                if (v instanceof Rng && !((Rng) v).single()) {
+                    Rng r = (Rng) v;
+                    if (r.cols() == 1 && c.row >= r.r0 && c.row <= r.r1) return cellValue(r.sh, c.row, r.c0);
+                    if (r.rows() == 1 && c.col >= r.c0 && c.col <= r.c1) return cellValue(r.sh, r.r0, c.col);
+                    throw new FormulaError("#VALUE!");
+                }
+                return firstValue(v);
+            }
+            case '+':
+                return deref(v);
+            case '%':
+                return lift1(deref(v), x -> num(x) / 100);
+            default:
+                return lift1(deref(v), x -> -num(x));
+        }
+    }
+
+    interface F1 {
+        Object apply(Object x);
+    }
+
+    interface F2 {
+        Object apply(Object x, Object y);
+    }
+
+    Object lift1(Object v, F1 f) {
+        if (!(v instanceof Arr)) return f.apply(v);
+        Arr a = (Arr) v;
+        Object[][] o = new Object[a.rows()][a.cols()];
+        for (int i = 0; i < o.length; i++) {
+            for (int j = 0; j < o[i].length; j++) {
+                try {
+                    o[i][j] = f.apply(a.v[i][j]);
+                } catch (FormulaError e) {
+                    o[i][j] = new Err(e.getMessage());
+                }
+            }
+        }
+        return new Arr(o);
+    }
+
+    Object lift2(Object a, Object b, F2 f) {
+        if (!(a instanceof Arr) && !(b instanceof Arr)) return f.apply(a, b);
+        Arr x = toArr(a), y = toArr(b);
+        int rows = x.rows() == 1 ? y.rows() : y.rows() == 1 ? x.rows() : Math.max(x.rows(), y.rows());
+        int cols = x.cols() == 1 ? y.cols() : y.cols() == 1 ? x.cols() : Math.max(x.cols(), y.cols());
+        Object[][] o = new Object[rows][cols];
+        for (int i = 0; i < rows; i++) {
+            for (int j = 0; j < cols; j++) {
+                try {
+                    Object p = pick(x, i, j), q = pick(y, i, j);
+                    if (p == NA_MARK || q == NA_MARK) throw new FormulaError("#N/A");
+                    o[i][j] = f.apply(p, q);
+                } catch (FormulaError e) {
+                    o[i][j] = new Err(e.getMessage());
+                }
+            }
+        }
+        return new Arr(o);
+    }
+
+    private static final Object NA_MARK = new Object();
+
+    private static Object pick(Arr a, int i, int j) {
+        int r = a.rows() == 1 ? 0 : i, c = a.cols() == 1 ? 0 : j;
+        if (r >= a.rows() || c >= a.cols()) return NA_MARK;
+        return a.v[r][c];
+    }
+
+    private Object binary(FormulaParser.Binary b, Ctx c) {
+        Object x = deref(eval(b.a, c)), y = deref(eval(b.b, c));
+        final String op = b.op;
+        return lift2(x, y, (p, q) -> {
+            switch (op) {
+                case "+": return num(p) + num(q);
+                case "-": return num(p) - num(q);
+                case "*": return num(p) * num(q);
+                case "/": {
+                    double d = num(q);
+                    double n = num(p);
+                    if (d == 0) throw new FormulaError("#DIV/0!");
+                    return n / d;
+                }
+                case "^": {
+                    double base = num(p), ex = num(q);
+                    if (base == 0 && ex == 0) throw new FormulaError("#NUM!");
+                    double r = Math.pow(base, ex);
+                    if (Double.isNaN(r) || Double.isInfinite(r)) throw new FormulaError("#NUM!");
+                    return r;
+                }
+                case "&": return str(p) + str(q);
+                case "=": return compare(p, q) == 0;
+                case "<>": return compare(p, q) != 0;
+                case "<": return compare(p, q) < 0;
+                case ">": return compare(p, q) > 0;
+                case "<=": return compare(p, q) <= 0;
+                default: return compare(p, q) >= 0;
+            }
+        });
+    }
+
+    // ---------------- calls ----------------
+
+    private Object call(FormulaParser.Call n, Ctx c) {
+        if (n.callee != null) {
+            Object f = eval(n.callee, c);
+            return applyLambda(f, evalArgs(n.args, c), c);
+        }
+        String name = n.name;
+        for (Env e = c.env; e != null; e = e.up) {
+            if (e.name.equals(name) && e.val instanceof Lam) return applyLambda(e.val, evalArgs(n.args, c), c);
+        }
+        FormulaFunctions.Spec sp = FormulaFunctions.get(name);
+        if (sp != null) {
+            int cnt = n.args.length;
+            if (cnt < sp.min || cnt > sp.max) throw new FormulaError("#VALUE!");
+            if (sp.lazy != null) return sp.lazy.call(n.args, c, this);
+            Object[] a = evalArgs(n.args, c);
+            if (sp.lift) return liftCall(sp, a, c);
+            return sp.fn.call(a, c, this);
+        }
+        String def = wb.nameDefinition(name);
+        if (def != null) {
+            Object f = resolveName(name, c);
+            if (f instanceof Lam) return applyLambda(f, evalArgs(n.args, c), c);
+        }
+        throw new FormulaError("#NAME?");
+    }
+
+    Object[] evalArgs(Node[] args, Ctx c) {
+        Object[] a = new Object[args.length];
+        for (int i = 0; i < a.length; i++) a[i] = eval(args[i], c);
+        return a;
+    }
+
+    private Object liftCall(FormulaFunctions.Spec sp, Object[] raw, Ctx c) {
+        Object[] a = new Object[raw.length];
+        boolean arrays = false;
+        for (int i = 0; i < a.length; i++) {
+            a[i] = deref(raw[i]);
+            if (a[i] instanceof Arr) arrays = true;
+        }
+        if (!arrays) return sp.fn.call(a, c, this);
+        int rows = 1, cols = 1;
+        for (Object o : a) {
+            if (o instanceof Arr) {
+                Arr x = (Arr) o;
+                rows = Math.max(rows, x.rows());
+                cols = Math.max(cols, x.cols());
+            }
+        }
+        Object[][] out = new Object[rows][cols];
+        for (int i = 0; i < rows; i++) {
+            for (int j = 0; j < cols; j++) {
+                Object[] el = new Object[a.length];
+                boolean na = false;
+                for (int k = 0; k < a.length; k++) {
+                    if (a[k] instanceof Arr) {
+                        Object p = pick((Arr) a[k], i, j);
+                        if (p == NA_MARK) na = true;
+                        el[k] = p;
+                    } else {
+                        el[k] = a[k];
+                    }
+                }
+                try {
+                    if (na) throw new FormulaError("#N/A");
+                    Object r = sp.fn.call(el, c, this);
+                    out[i][j] = firstValue(r);
+                } catch (FormulaError e) {
+                    out[i][j] = new Err(e.getMessage());
+                }
+            }
+        }
+        return new Arr(out);
+    }
+
+    Object applyLambda(Object f, Object[] args, Ctx c) {
+        if (!(f instanceof Lam)) throw new FormulaError("#VALUE!");
+        Lam l = (Lam) f;
+        if (args.length > l.params.length) throw new FormulaError("#VALUE!");
+        if (++depth > 120) {
+            depth = 0;
+            throw new FormulaError("#CALC!");
+        }
+        try {
+            Env e = l.env;
+            for (int i = 0; i < l.params.length; i++) {
+                e = new Env(l.params[i], i < args.length ? args[i] : MISSING, e);
+            }
+            return eval(l.body, c.with(e));
+        } finally {
+            if (depth > 0) depth--;
+        }
     }
 
     // ---------------- number formatting ----------------
@@ -240,1319 +925,53 @@ public class FormulaEngine {
         return new long[]{y + (m <= 2 ? 1 : 0), m, d};
     }
 
-    // ---------------- parser ----------------
-
-    private static final class Rect {
-        Sheet sh;
-        int r1, c1, r2, c2;
+    /** Names of every cell range a formula text refers to (used by tracing). */
+    List<Rng> referencesOf(String body, Sheet home, int depthLeft) {
+        List<Rng> out = new ArrayList<>();
+        try {
+            collect(FormulaParser.parseClean(body), home, out, depthLeft);
+        } catch (RuntimeException ignored) {
+            // unparsable formula: no references
+        }
+        return out;
     }
 
-    private class Parser {
-        final Sheet sheet;
-        final String src;
-        int pos = 0;
-        int skip = 0;
-
-        final String orig;
-
-        Parser(Sheet sheet, String body) {
-            this.sheet = sheet;
-            this.orig = body;
-            StringBuilder u = new StringBuilder(body.length());
-            for (int i = 0; i < body.length(); i++) u.append(Character.toUpperCase(body.charAt(i)));
-            this.src = u.toString();
-        }
-
-        boolean atEnd() {
-            return pos >= src.length();
-        }
-
-        void ws() {
-            while (pos < src.length() && Character.isWhitespace(src.charAt(pos))) pos++;
-        }
-
-        char peek() {
-            return pos < src.length() ? src.charAt(pos) : '\0';
-        }
-
-        void expect(char c) {
-            ws();
-            if (peek() != c) throw new FormulaError("#ERROR!");
-            pos++;
-        }
-
-        double err(String code) {
-            if (skip > 0) return 0;
-            throw new FormulaError(code);
-        }
-
-        double parseTop() {
-            double v = parseExpr();
-            ws();
-            if (!atEnd()) throw new FormulaError("#ERROR!");
-            if (Double.isNaN(v) || Double.isInfinite(v)) throw new FormulaError("#NUM!");
-            return v;
-        }
-
-        double parseExpr() {
-            double left;
-            int saveExpr = pos;
-            Object tl = atom("<>=");
-            if (tl != null) {
-                left = compareObjects(tl);
-            } else {
-                pos = saveExpr;
-                left = parseSum();
+    private void collect(Node n, Sheet home, List<Rng> out, int depthLeft) {
+        if (n instanceof FormulaParser.Ref) {
+            FormulaParser.Ref r = (FormulaParser.Ref) n;
+            Sheet sh = r.sheet == null ? home : wb.find(r.sheet);
+            if (sh == null) return;
+            int r1 = r.r1 == FormulaParser.END ? sh.rowCount - 1 : r.r1;
+            int c1 = r.c1 == FormulaParser.END ? sh.colCount - 1 : r.c1;
+            if (r.r0 < sh.rowCount && r.c0 < sh.colCount) {
+                out.add(new Rng(sh, r.r0, r.c0, Math.min(r1, sh.rowCount - 1), Math.min(c1, sh.colCount - 1)));
             }
-            while (true) {
-                ws();
-                String op = null;
-                if (src.startsWith("<>", pos)) op = "<>";
-                else if (src.startsWith("<=", pos)) op = "<=";
-                else if (src.startsWith(">=", pos)) op = ">=";
-                else if (peek() == '<') op = "<";
-                else if (peek() == '>') op = ">";
-                else if (peek() == '=') op = "=";
-                if (op == null) return left;
-                pos += op.length();
-                double right = parseSum();
-                boolean r;
-                switch (op) {
-                    case "<>": r = left != right; break;
-                    case "<=": r = left <= right; break;
-                    case ">=": r = left >= right; break;
-                    case "<": r = left < right; break;
-                    case ">": r = left > right; break;
-                    default: r = left == right;
-                }
-                left = r ? 1 : 0;
-            }
-        }
-
-        double parseSum() {
-            double v = parseTerm();
-            ws();
-            while (peek() == '+' || peek() == '-') {
-                char op = src.charAt(pos++);
-                double rhs = parseTerm();
-                v = op == '+' ? v + rhs : v - rhs;
-                ws();
-            }
-            return v;
-        }
-
-        double parseTerm() {
-            double v = parsePower();
-            ws();
-            while (peek() == '*' || peek() == '/') {
-                char op = src.charAt(pos++);
-                double rhs = parsePower();
-                if (op == '*') {
-                    v = v * rhs;
-                } else if (rhs == 0) {
-                    v = err("#DIV/0!");
-                } else {
-                    v = v / rhs;
-                }
-                ws();
-            }
-            return v;
-        }
-
-        double parsePower() {
-            double v = parseUnary();
-            ws();
-            while (peek() == '^') {
-                pos++;
-                v = Math.pow(v, parseUnary());
-                ws();
-            }
-            return v;
-        }
-
-        double parseUnary() {
-            ws();
-            if (peek() == '-') {
-                pos++;
-                return -parseUnary();
-            }
-            if (peek() == '+') {
-                pos++;
-                return parseUnary();
-            }
-            double v = parsePrimary();
-            ws();
-            while (peek() == '%') {
-                pos++;
-                v /= 100;
-                ws();
-            }
-            return v;
-        }
-
-        double parsePrimary() {
-            ws();
-            if (atEnd()) throw new FormulaError("#ERROR!");
-            char c = peek();
-            if (c == '(') {
-                pos++;
-                double v = parseExpr();
-                expect(')');
-                return v;
-            }
-            if (c == '"') throw new FormulaError("#VALUE!");
-            if (c == '#') throw new FormulaError("#REF!");
-            String rest = src.substring(pos);
-            Matcher nm = NUMBER.matcher(rest);
-            if (nm.find()) {
-                pos += nm.end();
-                return Double.parseDouble(nm.group());
-            }
-            Matcher fm = FUNC.matcher(rest);
-            if (fm.find()) {
-                pos += fm.end();
-                double v = evalFunction(fm.group(1));
-                expect(')');
-                return v;
-            }
-            Sheet target = sheet;
-            Matcher sm = SHEETPFX.matcher(rest);
-            if (sm.find()) {
-                target = resolveSheet(sm);
-                pos += sm.end();
-                rest = src.substring(pos);
-            }
-            Matcher cm = CELL.matcher(rest);
-            if (cm.find()) {
-                pos += cm.end();
-                return refValue(target, Integer.parseInt(cm.group(2)) - 1, Sheet.lettersToCol(cm.group(1)));
-            }
-            if (rest.startsWith("TRUE") && !Character.isLetterOrDigit(rest.length() > 4 ? rest.charAt(4) : ' ')) {
-                pos += 4;
-                return 1;
-            }
-            if (rest.startsWith("FALSE") && !Character.isLetterOrDigit(rest.length() > 5 ? rest.charAt(5) : ' ')) {
-                pos += 5;
-                return 0;
-            }
-            throw new FormulaError("#NAME?");
-        }
-
-        Sheet resolveSheet(Matcher sm) {
-            String name = sm.group(1) != null ? sm.group(1).replace("''", "'") : sm.group(2);
-            Sheet s = wb.find(name);
-            if (s == null) throw new FormulaError("#REF!");
-            return s;
-        }
-
-        double refValue(Sheet target, int row, int col) {
-            if (skip > 0) return 0;
-            if (row < 0 || col < 0 || row >= target.rowCount || col >= target.colCount) {
-                throw new FormulaError("#REF!");
-            }
-            Cell c = target.getIfPresent(row, col);
-            if (c == null || c.isEmpty()) return 0;
-            evalCell(target, c);
-            if (c.error != null) throw new FormulaError(c.error);
-            if (!c.isNumeric) throw new FormulaError("#VALUE!");
-            return c.computedNumber;
-        }
-
-        // ---- ranges ----
-
-        /** Parses a range (optionally sheet-prefixed) or a single cell at pos; null if neither. */
-        Rect tryRange() {
-            int save = pos;
-            ws();
-            Sheet target = sheet;
-            Matcher sm = SHEETPFX.matcher(src.substring(pos));
-            if (sm.find()) {
-                target = resolveSheet(sm);
-                pos += sm.end();
-            }
-            String rest = src.substring(pos);
-            Matcher rm = RANGE.matcher(rest);
-            if (rm.find()) {
-                pos += rm.end();
-                return rect(target, rm.group(1), rm.group(2), rm.group(3), rm.group(4));
-            }
-            Matcher colm = COLRANGE.matcher(rest);
-            if (colm.find()) {
-                pos += colm.end();
-                return rect(target, colm.group(1), "1", colm.group(2), String.valueOf(target.rowCount));
-            }
-            Matcher rowm = ROWRANGE.matcher(rest);
-            if (rowm.find()) {
-                pos += rowm.end();
-                return rect(target, "A", rowm.group(1), Sheet.colToLetters(target.colCount - 1), rowm.group(2));
-            }
-            Matcher cm = CELL.matcher(rest);
-            if (cm.find()) {
-                int after = pos + cm.end();
-                int p = after;
-                while (p < src.length() && Character.isWhitespace(src.charAt(p))) p++;
-                char nx = p < src.length() ? src.charAt(p) : ')';
-                if (nx == ',' || nx == ')') {
-                    pos = after;
-                    return rect(target, cm.group(1), cm.group(2), cm.group(1), cm.group(2));
+        } else if (n instanceof FormulaParser.Name) {
+            String def = wb.nameDefinition(((FormulaParser.Name) n).name);
+            if (def != null && depthLeft > 0) {
+                try {
+                    collect(FormulaParser.parseClean(def.startsWith("=") ? def.substring(1) : def), home, out,
+                            depthLeft - 1);
+                } catch (RuntimeException ignored) {
+                    // bad definition
                 }
             }
-            pos = save;
-            return null;
-        }
-
-        Rect rect(Sheet t, String l1, String n1, String l2, String n2) {
-            Rect r = new Rect();
-            r.sh = t;
-            int ca = Sheet.lettersToCol(l1), cb = Sheet.lettersToCol(l2);
-            int ra = Integer.parseInt(n1) - 1, rb = Integer.parseInt(n2) - 1;
-            r.r1 = Math.min(ra, rb);
-            r.r2 = Math.max(ra, rb);
-            r.c1 = Math.min(ca, cb);
-            r.c2 = Math.max(ca, cb);
-            if (r.r1 < 0 || r.c1 < 0 || r.r2 >= t.rowCount || r.c2 >= t.colCount) {
-                if (skip == 0) throw new FormulaError("#REF!");
-                r.r1 = r.c1 = 0;
-                r.r2 = r.c2 = -1;
+        } else if (n instanceof FormulaParser.Unary) {
+            collect(((FormulaParser.Unary) n).a, home, out, depthLeft);
+        } else if (n instanceof FormulaParser.Binary) {
+            collect(((FormulaParser.Binary) n).a, home, out, depthLeft);
+            collect(((FormulaParser.Binary) n).b, home, out, depthLeft);
+        } else if (n instanceof FormulaParser.RangeOp) {
+            collect(((FormulaParser.RangeOp) n).a, home, out, depthLeft);
+            collect(((FormulaParser.RangeOp) n).b, home, out, depthLeft);
+        } else if (n instanceof FormulaParser.Call) {
+            FormulaParser.Call cl = (FormulaParser.Call) n;
+            if (cl.callee != null) collect(cl.callee, home, out, depthLeft);
+            for (Node a : cl.args) collect(a, home, out, depthLeft);
+        } else if (n instanceof FormulaParser.ArrLit) {
+            for (Node[] row : ((FormulaParser.ArrLit) n).rows) {
+                for (Node a : row) collect(a, home, out, depthLeft);
             }
-            // Huge ranges (A:A, 1:1, A1:XFD1048576): only the used area can hold data.
-            if ((long) (r.r2 - r.r1 + 1) * (r.c2 - r.c1 + 1) > 200_000L) {
-                r.r2 = Math.min(r.r2, Math.max(r.r1, t.usedMaxRow()));
-                r.c2 = Math.min(r.c2, Math.max(r.c1, t.usedMaxCol()));
-            }
-            return r;
-        }
-
-        /** Collects numeric values (text ignored) or, if countText, 1.0 per non-empty cell. */
-        void addRange(List<Double> out, Rect r, boolean countText) {
-            if (skip > 0) return;
-            for (int row = r.r1; row <= r.r2; row++) {
-                for (int col = r.c1; col <= r.c2; col++) {
-                    Cell c = r.sh.getIfPresent(row, col);
-                    if (c == null || c.isEmpty()) continue;
-                    evalCell(r.sh, c);
-                    if (c.error != null) {
-                        if (countText) {
-                            out.add(1.0);
-                            continue;
-                        }
-                        throw new FormulaError(c.error);
-                    }
-                    if (c.isNumeric) out.add(c.computedNumber);
-                    else if (countText) out.add(1.0);
-                }
-            }
-        }
-
-        List<Double> parseArgList(boolean countText) {
-            List<Double> out = new ArrayList<>();
-            ws();
-            if (peek() == ')') return out;
-            while (true) {
-                Rect r = tryRange();
-                if (r != null) addRange(out, r, countText);
-                else out.add(parseExpr());
-                ws();
-                if (peek() == ',') {
-                    pos++;
-                    continue;
-                }
-                return out;
-            }
-        }
-
-        Rect requireRange() {
-            Rect r = tryRange();
-            if (r == null) {
-                ws();
-                // single cell followed by something else, e.g. A1 handled above; otherwise invalid
-                throw new FormulaError("#VALUE!");
-            }
-            return r;
-        }
-
-        // ---- functions ----
-
-        double evalBranch(boolean evaluate) {
-            if (!evaluate) skip++;
-            try {
-                return parseExpr();
-            } finally {
-                if (!evaluate) skip--;
-            }
-        }
-
-        double evalFunction(String name) {
-            switch (name) {
-                case "SUMIF": case "COUNTIF": case "AVERAGEIF": case "SUMIFS": case "COUNTIFS":
-                    return condAgg(name);
-                case "SUM": case "AVERAGE": case "COUNT": case "MIN": case "MAX":
-                case "PRODUCT": case "MEDIAN":
-                    return reduce(name, parseArgList(false));
-                case "COUNTA":
-                    return parseArgList(true).size();
-                case "AND": case "OR": {
-                    List<Double> a = parseArgList(false);
-                    boolean and = name.equals("AND");
-                    boolean res = and;
-                    for (double d : a) {
-                        if (and) res = res && d != 0;
-                        else res = res || d != 0;
-                    }
-                    return res ? 1 : 0;
-                }
-                case "NOT":
-                    return one() == 0 ? 1 : 0;
-                case "ABS":
-                    return Math.abs(one());
-                case "SQRT": {
-                    double v = one();
-                    return v < 0 ? err("#NUM!") : Math.sqrt(v);
-                }
-                case "INT":
-                    return Math.floor(one());
-                case "SIGN":
-                    return Math.signum(one());
-                case "LN": {
-                    double v = one();
-                    return v <= 0 ? err("#NUM!") : Math.log(v);
-                }
-                case "LOG10": {
-                    double v = one();
-                    return v <= 0 ? err("#NUM!") : Math.log10(v);
-                }
-                case "EXP":
-                    return Math.exp(one());
-                case "PI":
-                    return noArgs(Math.PI);
-                case "TODAY":
-                    return noArgs(Math.floor(System.currentTimeMillis() / 86400000.0) + 25569);
-                case "NOW":
-                    return noArgs(System.currentTimeMillis() / 86400000.0 + 25569);
-                case "ROUND": {
-                    double[] a = two();
-                    if (Double.isNaN(a[0]) || Double.isInfinite(a[0])) return err("#NUM!");
-                    return new BigDecimal(a[0]).setScale((int) a[1], RoundingMode.HALF_UP).doubleValue();
-                }
-                case "POWER": {
-                    double[] a = two();
-                    return Math.pow(a[0], a[1]);
-                }
-                case "MOD": {
-                    double[] a = two();
-                    if (a[1] == 0) return err("#DIV/0!");
-                    return a[0] - a[1] * Math.floor(a[0] / a[1]);
-                }
-                case "DATE": {
-                    List<Double> a = parseArgList(false);
-                    if (a.size() != 3) return err("#VALUE!");
-                    long y = a.get(0).longValue(), m = a.get(1).longValue(), d = a.get(2).longValue();
-                    long ym = y * 12 + (m - 1);
-                    long yy = Math.floorDiv(ym, 12L), mm = Math.floorMod(ym, 12L) + 1;
-                    return daysFromCivil(yy, mm, 1) + (d - 1) + 25569;
-                }
-                case "YEAR": case "MONTH": case "DAY": {
-                    long[] ymd = civilFromDays((long) Math.floor(one()) - 25569L);
-                    return name.equals("YEAR") ? ymd[0] : name.equals("MONTH") ? ymd[1] : ymd[2];
-                }
-                default:
-                    return evalMore(name);
-            }
-        }
-
-        double one() {
-            List<Double> a = parseArgList(false);
-            if (a.size() != 1) return err("#VALUE!");
-            return a.get(0);
-        }
-
-        double[] two() {
-            List<Double> a = parseArgList(false);
-            if (a.size() != 2) {
-                err("#VALUE!");
-                return new double[]{0, 0};
-            }
-            return new double[]{a.get(0), a.get(1)};
-        }
-
-        double noArgs(double v) {
-            ws();
-            if (peek() != ')') throw new FormulaError("#ERROR!");
-            return v;
-        }
-
-        double reduce(String fn, List<Double> v) {
-            if (skip > 0) return 0;
-            if (v.isEmpty()) {
-                switch (fn) {
-                    case "AVERAGE": throw new FormulaError("#DIV/0!");
-                    case "MEDIAN": throw new FormulaError("#NUM!");
-                    default: return 0;
-                }
-            }
-            switch (fn) {
-                case "SUM": {
-                    double s = 0;
-                    for (double d : v) s += d;
-                    return s;
-                }
-                case "AVERAGE": {
-                    double s = 0;
-                    for (double d : v) s += d;
-                    return s / v.size();
-                }
-                case "COUNT":
-                    return v.size();
-                case "MIN": {
-                    double m = Double.POSITIVE_INFINITY;
-                    for (double d : v) m = Math.min(m, d);
-                    return m;
-                }
-                case "MAX": {
-                    double m = Double.NEGATIVE_INFINITY;
-                    for (double d : v) m = Math.max(m, d);
-                    return m;
-                }
-                case "PRODUCT": {
-                    double p = 1;
-                    for (double d : v) p *= d;
-                    return p;
-                }
-                default: { // MEDIAN
-                    List<Double> s = new ArrayList<>(v);
-                    Collections.sort(s);
-                    int n = s.size();
-                    return n % 2 == 1 ? s.get(n / 2) : (s.get(n / 2 - 1) + s.get(n / 2)) / 2;
-                }
-            }
-        }
-
-        // ================= text / lookup support =================
-
-        Object parseTopAny() {
-            ws();
-            Object v = parseAnyConcat();
-            ws();
-            if (!atEnd()) throw new FormulaError("#ERROR!");
-            if (v == BLANK) return 0.0;
-            if (v instanceof Double) {
-                double d = (Double) v;
-                if (Double.isNaN(d) || Double.isInfinite(d)) throw new FormulaError("#NUM!");
-            }
-            return v;
-        }
-
-        char nextNonWs(int i) {
-            while (i < src.length() && Character.isWhitespace(src.charAt(i))) i++;
-            return i < src.length() ? src.charAt(i) : '\0';
-        }
-
-        int matchParen(int open) {
-            int depth = 0;
-            boolean q = false;
-            for (int i = open; i < orig.length(); i++) {
-                char ch = orig.charAt(i);
-                if (ch == '"') {
-                    q = !q;
-                    continue;
-                }
-                if (q) continue;
-                if (ch == '(') depth++;
-                else if (ch == ')') {
-                    depth--;
-                    if (depth == 0) return i;
-                }
-            }
-            return -1;
-        }
-
-        String literal() {
-            StringBuilder sb = new StringBuilder();
-            pos++; // opening quote
-            while (true) {
-                if (pos >= orig.length()) throw new FormulaError("#ERROR!");
-                char ch = orig.charAt(pos++);
-                if (ch == '"') {
-                    if (pos < orig.length() && orig.charAt(pos) == '"') {
-                        sb.append('"');
-                        pos++;
-                        continue;
-                    }
-                    break;
-                }
-                sb.append(ch);
-            }
-            return sb.toString();
-        }
-
-        /**
-         * Parses a standalone operand (string literal, text/lookup function call or single cell)
-         * if it is directly followed by one of the characters in {@code follow}; otherwise returns
-         * null and leaves pos unchanged. '\0' in follow means "end of formula".
-         */
-        Object atom(String follow) {
-            ws();
-            if (atEnd()) return null;
-            int save = pos;
-            char c = peek();
-            if (c == '"') {
-                String s = literal();
-                if (follow.indexOf(nextNonWs(pos)) >= 0) return s;
-                pos = save;
-                return null;
-            }
-            String rest = src.substring(pos);
-            Matcher fm = FUNC.matcher(rest);
-            if (fm.find()) {
-                String name = fm.group(1);
-                if (!POLY.contains(name)) return null;
-                int open = pos + fm.end() - 1;
-                int close = matchParen(open);
-                if (close < 0 || follow.indexOf(nextNonWs(close + 1)) < 0) return null;
-                pos += fm.end();
-                Object v = evalPoly(name);
-                expect(')');
-                return v;
-            }
-            Sheet target = sheet;
-            int p = pos;
-            Matcher sm = SHEETPFX.matcher(rest);
-            if (sm.find()) {
-                target = resolveSheet(sm);
-                p += sm.end();
-                rest = src.substring(p);
-            }
-            Matcher cm = CELL.matcher(rest);
-            if (cm.find()) {
-                int after = p + cm.end();
-                if (follow.indexOf(nextNonWs(after)) < 0) return null;
-                pos = after;
-                return cellObj(target, Integer.parseInt(cm.group(2)) - 1, Sheet.lettersToCol(cm.group(1)));
-            }
-            return null;
-        }
-
-        Object parseAny() {
-            Object a = atom(",)&\0");
-            if (a != null) return a;
-            return parseExpr();
-        }
-
-        Object parseAnyConcat() {
-            Object v = parseAny();
-            ws();
-            if (peek() != '&') return v;
-            StringBuilder sb = new StringBuilder(str(v));
-            while (peek() == '&') {
-                pos++;
-                sb.append(str(parseAny()));
-                ws();
-            }
-            return sb.toString();
-        }
-
-        Object branch(boolean evaluate) {
-            if (!evaluate) skip++;
-            try {
-                return parseAnyConcat();
-            } finally {
-                if (!evaluate) skip--;
-            }
-        }
-
-        Object cellObj(Sheet t, int row, int col) {
-            if (skip > 0) return 0.0;
-            if (row < 0 || col < 0 || row >= t.rowCount || col >= t.colCount) throw new FormulaError("#REF!");
-            Cell c = t.getIfPresent(row, col);
-            if (c == null || c.isEmpty()) return BLANK;
-            evalCell(t, c);
-            if (c.error != null) throw new FormulaError(c.error);
-            if (c.isNumeric) return c.computedNumber;
-            return c.computedText;
-        }
-
-        /** Value of a cell for lookups: null for blank/error cells. */
-        Object lookupVal(Sheet t, int row, int col) {
-            Cell c = t.getIfPresent(row, col);
-            if (c == null || c.isEmpty()) return null;
-            evalCell(t, c);
-            if (c.error != null) return null;
-            return c.isNumeric ? (Object) c.computedNumber : c.computedText;
-        }
-
-        String str(Object o) {
-            if (o == BLANK || o == null) return "";
-            if (o instanceof Double) return General.fmt((Double) o);
-            return o.toString();
-        }
-
-        double num(Object o) {
-            if (o == BLANK || o == null) return 0;
-            if (o instanceof Double) return (Double) o;
-            String s = o.toString().trim();
-            if (NUMERIC_TEXT.matcher(s).matches()) return Double.parseDouble(s);
-            throw new FormulaError("#VALUE!");
-        }
-
-        double compareObjects(Object l) {
-            ws();
-            String op = null;
-            if (src.startsWith("<>", pos)) op = "<>";
-            else if (src.startsWith("<=", pos)) op = "<=";
-            else if (src.startsWith(">=", pos)) op = ">=";
-            else if (peek() == '<') op = "<";
-            else if (peek() == '>') op = ">";
-            else if (peek() == '=') op = "=";
-            if (op == null) throw new FormulaError("#ERROR!");
-            pos += op.length();
-            Object r = parseAny();
-            if (skip > 0) return 0;
-            int cmp;
-            if (l instanceof String || r instanceof String) {
-                cmp = str(l).compareToIgnoreCase(str(r));
-            } else {
-                double a = num(l), b = num(r);
-                cmp = a < b ? -1 : a > b ? 1 : 0;
-            }
-            boolean res;
-            switch (op) {
-                case "<>": res = cmp != 0; break;
-                case "<=": res = cmp <= 0; break;
-                case ">=": res = cmp >= 0; break;
-                case "<": res = cmp < 0; break;
-                case ">": res = cmp > 0; break;
-                default: res = cmp == 0;
-            }
-            return res ? 1 : 0;
-        }
-
-        List<Object> anyArgs() {
-            List<Object> out = new ArrayList<>();
-            ws();
-            if (peek() == ')') return out;
-            while (true) {
-                out.add(parseAnyConcat());
-                ws();
-                if (peek() == ',') {
-                    pos++;
-                    continue;
-                }
-                return out;
-            }
-        }
-
-        void need(List<Object> a, int min, int max) {
-            if (a.size() < min || a.size() > max) throw new FormulaError("#VALUE!");
-        }
-
-        // ---- functions that may return text ----
-
-        Object evalPoly(String name) {
-            switch (name) {
-                case "IF": {
-                    double cond = parseExpr();
-                    boolean c = cond != 0;
-                    expect(',');
-                    Object a = branch(c);
-                    Object b = 0.0;
-                    ws();
-                    if (peek() == ',') {
-                        pos++;
-                        b = branch(!c);
-                    }
-                    return c ? a : b;
-                }
-                case "IFERROR": {
-                    int save = pos;
-                    Object v = null;
-                    boolean failed = false;
-                    try {
-                        v = parseAnyConcat();
-                    } catch (FormulaError fe) {
-                        failed = true;
-                        pos = save;
-                        skip++;
-                        try {
-                            parseAnyConcat();
-                        } finally {
-                            skip--;
-                        }
-                    }
-                    expect(',');
-                    Object alt = branch(failed);
-                    return failed ? alt : v;
-                }
-                case "CHOOSE": {
-                    int k = (int) parseExpr();
-                    Object res = null;
-                    int i = 1;
-                    ws();
-                    while (peek() == ',') {
-                        pos++;
-                        boolean pick = i == k;
-                        Object v = branch(pick);
-                        if (pick) res = v;
-                        i++;
-                        ws();
-                    }
-                    if (skip > 0) return 0.0;
-                    if (res == null) throw new FormulaError("#VALUE!");
-                    return res;
-                }
-                case "VLOOKUP":
-                case "HLOOKUP": {
-                    Object key = parseAnyConcat();
-                    expect(',');
-                    Rect t = requireRange();
-                    expect(',');
-                    int k = (int) parseExpr();
-                    boolean approx = true;
-                    ws();
-                    if (peek() == ',') {
-                        pos++;
-                        approx = parseExpr() != 0;
-                    }
-                    if (skip > 0) return 0.0;
-                    boolean vert = name.equals("VLOOKUP");
-                    int span = vert ? t.c2 - t.c1 + 1 : t.r2 - t.r1 + 1;
-                    if (k < 1) throw new FormulaError("#VALUE!");
-                    if (k > span) throw new FormulaError("#REF!");
-                    int at = findIndex(t, key, vert, approx ? 1 : 0);
-                    if (at < 0) throw new FormulaError("#N/A");
-                    return vert ? cellObj(t.sh, t.r1 + at, t.c1 + k - 1) : cellObj(t.sh, t.r1 + k - 1, t.c1 + at);
-                }
-                case "INDEX": {
-                    Rect t = requireRange();
-                    List<Double> ix = new ArrayList<>();
-                    ws();
-                    while (peek() == ',') {
-                        pos++;
-                        ix.add(parseExpr());
-                        ws();
-                    }
-                    if (skip > 0) return 0.0;
-                    int rows = t.r2 - t.r1 + 1, cols = t.c2 - t.c1 + 1;
-                    int r, c;
-                    if (ix.size() == 1) {
-                        if (cols == 1) {
-                            r = ix.get(0).intValue();
-                            c = 1;
-                        } else if (rows == 1) {
-                            r = 1;
-                            c = ix.get(0).intValue();
-                        } else {
-                            throw new FormulaError("#REF!");
-                        }
-                    } else if (ix.size() == 2) {
-                        r = ix.get(0).intValue();
-                        c = ix.get(1).intValue();
-                    } else {
-                        throw new FormulaError("#VALUE!");
-                    }
-                    if (r < 1 || c < 1) throw new FormulaError("#VALUE!");
-                    if (r > rows || c > cols) throw new FormulaError("#REF!");
-                    return cellObj(t.sh, t.r1 + r - 1, t.c1 + c - 1);
-                }
-                default:
-                    break;
-            }
-
-            List<Object> a = anyArgs();
-            if (skip > 0) return 0.0;
-            switch (name) {
-                case "LEFT": case "RIGHT": {
-                    need(a, 1, 2);
-                    String t = str(a.get(0));
-                    int n = a.size() > 1 ? (int) num(a.get(1)) : 1;
-                    if (n < 0) throw new FormulaError("#VALUE!");
-                    n = Math.min(n, t.length());
-                    return name.equals("LEFT") ? t.substring(0, n) : t.substring(t.length() - n);
-                }
-                case "MID": {
-                    need(a, 3, 3);
-                    String t = str(a.get(0));
-                    int start = (int) num(a.get(1)), n = (int) num(a.get(2));
-                    if (start < 1 || n < 0) throw new FormulaError("#VALUE!");
-                    if (start > t.length()) return "";
-                    return t.substring(start - 1, Math.min(t.length(), start - 1 + n));
-                }
-                case "UPPER":
-                    need(a, 1, 1);
-                    return str(a.get(0)).toUpperCase(Locale.ROOT);
-                case "LOWER":
-                    need(a, 1, 1);
-                    return str(a.get(0)).toLowerCase(Locale.ROOT);
-                case "PROPER": {
-                    need(a, 1, 1);
-                    String t = str(a.get(0));
-                    StringBuilder sb = new StringBuilder();
-                    boolean startWord = true;
-                    for (int i = 0; i < t.length(); i++) {
-                        char ch = t.charAt(i);
-                        if (Character.isLetter(ch)) {
-                            sb.append(startWord ? Character.toUpperCase(ch) : Character.toLowerCase(ch));
-                            startWord = false;
-                        } else {
-                            sb.append(ch);
-                            startWord = true;
-                        }
-                    }
-                    return sb.toString();
-                }
-                case "TRIM":
-                    need(a, 1, 1);
-                    return str(a.get(0)).trim().replaceAll(" {2,}", " ");
-                case "CONCAT": case "CONCATENATE": {
-                    StringBuilder sb = new StringBuilder();
-                    for (Object o : a) sb.append(str(o));
-                    return sb.toString();
-                }
-                case "SUBSTITUTE": {
-                    need(a, 3, 4);
-                    String t = str(a.get(0)), from = str(a.get(1)), to = str(a.get(2));
-                    if (from.isEmpty()) return t;
-                    if (a.size() == 4) {
-                        int which = (int) num(a.get(3)), seen = 0, from0 = 0;
-                        int idx;
-                        while ((idx = t.indexOf(from, from0)) >= 0) {
-                            seen++;
-                            if (seen == which) return t.substring(0, idx) + to + t.substring(idx + from.length());
-                            from0 = idx + from.length();
-                        }
-                        return t;
-                    }
-                    return t.replace(from, to);
-                }
-                case "REPT": {
-                    need(a, 2, 2);
-                    int n = (int) num(a.get(1));
-                    if (n < 0 || n > 10000) throw new FormulaError("#VALUE!");
-                    StringBuilder sb = new StringBuilder();
-                    String t = str(a.get(0));
-                    for (int i = 0; i < n; i++) sb.append(t);
-                    return sb.toString();
-                }
-                case "TEXT": {
-                    need(a, 2, 2);
-                    return textFormat(num(a.get(0)), str(a.get(1)));
-                }
-                default:
-                    throw new FormulaError("#NAME?");
-            }
-        }
-
-        /** Index (0-based) along the first column/row, or -1. mode: 0 exact, 1 largest <= key, -1 smallest >= key. */
-        int findIndex(Rect t, Object key, boolean vertical, int mode) {
-            if (key == BLANK) key = 0.0;
-            int len = vertical ? t.r2 - t.r1 + 1 : t.c2 - t.c1 + 1;
-            int best = -1;
-            Object bestVal = null;
-            for (int i = 0; i < len; i++) {
-                Object v = vertical ? lookupVal(t.sh, t.r1 + i, t.c1) : lookupVal(t.sh, t.r1, t.c1 + i);
-                if (v == null) continue;
-                Integer cmp = compareValues(v, key);
-                if (cmp == null) continue;
-                if (mode == 0) {
-                    if (cmp == 0) return i;
-                } else if (mode > 0) {
-                    if (cmp <= 0) {
-                        Integer vsBest = bestVal == null ? Integer.valueOf(1) : compareValues(v, bestVal);
-                        if (vsBest != null && vsBest >= 0) {
-                            best = i;
-                            bestVal = v;
-                        }
-                    }
-                } else {
-                    if (cmp >= 0) {
-                        Integer vsBest = bestVal == null ? Integer.valueOf(-1) : compareValues(v, bestVal);
-                        if (vsBest != null && vsBest <= 0) {
-                            best = i;
-                            bestVal = v;
-                        }
-                    }
-                }
-            }
-            return best;
-        }
-
-        Integer compareValues(Object a, Object b) {
-            if (a instanceof Double && b instanceof Double) {
-                double x = (Double) a, y = (Double) b;
-                return x < y ? -1 : x > y ? 1 : 0;
-            }
-            if (a instanceof String && b instanceof String) {
-                int c = ((String) a).compareToIgnoreCase((String) b);
-                return c < 0 ? -1 : c > 0 ? 1 : 0;
-            }
-            return null;
-        }
-
-        String textFormat(double v, String f) {
-            String lf = f.toLowerCase(Locale.ROOT);
-            boolean dateLike = (lf.contains("yy") || lf.contains("dd") || lf.contains("mmm"))
-                    || (lf.contains("mm") && !lf.contains("0") && !lf.contains("#"));
-            if (dateLike) {
-                long[] ymd = civilFromDays((long) Math.floor(v) - 25569L);
-                final String[] months = {"January", "February", "March", "April", "May", "June", "July",
-                        "August", "September", "October", "November", "December"};
-                StringBuilder sb = new StringBuilder();
-                int i = 0;
-                while (i < lf.length()) {
-                    char ch = lf.charAt(i);
-                    int j = i;
-                    while (j < lf.length() && lf.charAt(j) == ch) j++;
-                    int n = j - i;
-                    if (ch == 'y') {
-                        sb.append(n >= 4 ? String.format(Locale.US, "%04d", ymd[0])
-                                : String.format(Locale.US, "%02d", ymd[0] % 100));
-                    } else if (ch == 'm') {
-                        if (n == 1) sb.append(ymd[1]);
-                        else if (n == 2) sb.append(String.format(Locale.US, "%02d", ymd[1]));
-                        else {
-                            String nm = months[(int) ymd[1] - 1];
-                            sb.append(n == 3 ? nm.substring(0, 3) : nm);
-                        }
-                    } else if (ch == 'd') {
-                        sb.append(n == 1 ? String.valueOf(ymd[2]) : String.format(Locale.US, "%02d", ymd[2]));
-                    } else {
-                        sb.append(f, i, j);
-                    }
-                    i = j;
-                }
-                return sb.toString();
-            }
-            int first = -1;
-            for (int i = 0; i < f.length(); i++) {
-                char ch = f.charAt(i);
-                if (ch == '0' || ch == '#') {
-                    first = i;
-                    break;
-                }
-            }
-            String prefix = first > 0 ? f.substring(0, first).replace("\"", "") : "";
-            boolean pct = f.trim().endsWith("%");
-            double x = pct ? v * 100 : v;
-            int dot = f.indexOf('.');
-            int dec = 0;
-            if (dot >= 0) {
-                for (int k = dot + 1; k < f.length(); k++) {
-                    char ch = f.charAt(k);
-                    if (ch == '0' || ch == '#') dec++;
-                    else break;
-                }
-            }
-            String pat = (f.contains(",") ? "%," : "%") + "." + dec + "f";
-            return prefix + String.format(Locale.US, pat, x) + (pct ? "%" : "");
-        }
-
-        // ---- numeric functions added in phase 2 ----
-
-        double evalMore(String name) {
-            switch (name) {
-                case "WEEKDAY": {
-                    List<Double> a = parseArgList(false);
-                    if (skip > 0) return 0;
-                    if (a.isEmpty() || a.size() > 2) throw new FormulaError("#VALUE!");
-                    int dow = (int) Math.floorMod((long) Math.floor(a.get(0)) - 1, 7L); // 0 = Sunday
-                    int type = a.size() > 1 ? a.get(1).intValue() : 1;
-                    if (type == 2) return (dow + 6) % 7 + 1;
-                    if (type == 3) return (dow + 6) % 7;
-                    return dow + 1;
-                }
-                case "LEN": {
-                    List<Object> a = anyArgs();
-                    if (skip > 0) return 0;
-                    need(a, 1, 1);
-                    return str(a.get(0)).length();
-                }
-                case "FIND": case "SEARCH": {
-                    List<Object> a = anyArgs();
-                    if (skip > 0) return 0;
-                    need(a, 2, 3);
-                    String f = str(a.get(0)), w = str(a.get(1));
-                    int start = a.size() > 2 ? (int) num(a.get(2)) - 1 : 0;
-                    if (start < 0 || start > w.length()) throw new FormulaError("#VALUE!");
-                    int idx = name.equals("FIND") ? w.indexOf(f, start)
-                            : w.toLowerCase(Locale.ROOT).indexOf(f.toLowerCase(Locale.ROOT), start);
-                    if (idx < 0) throw new FormulaError("#VALUE!");
-                    return idx + 1;
-                }
-                case "VALUE": {
-                    List<Object> a = anyArgs();
-                    if (skip > 0) return 0;
-                    need(a, 1, 1);
-                    return num(a.get(0));
-                }
-                case "EXACT": {
-                    List<Object> a = anyArgs();
-                    if (skip > 0) return 0;
-                    need(a, 2, 2);
-                    return str(a.get(0)).equals(str(a.get(1))) ? 1 : 0;
-                }
-                case "ISBLANK": case "ISNUMBER": case "ISTEXT": {
-                    List<Object> a = anyArgs();
-                    if (skip > 0) return 0;
-                    need(a, 1, 1);
-                    Object o = a.get(0);
-                    if (name.equals("ISBLANK")) return o == BLANK ? 1 : 0;
-                    if (name.equals("ISNUMBER")) return o instanceof Double ? 1 : 0;
-                    return o instanceof String ? 1 : 0;
-                }
-                case "ISERROR": case "ISNA": {
-                    int save = pos;
-                    boolean failed = false;
-                    String code = null;
-                    try {
-                        parseAnyConcat();
-                    } catch (FormulaError fe) {
-                        failed = true;
-                        code = fe.getMessage();
-                        pos = save;
-                        skip++;
-                        try {
-                            parseAnyConcat();
-                        } finally {
-                            skip--;
-                        }
-                    }
-                    if (skip > 0) return 0;
-                    if (name.equals("ISNA")) return failed && "#N/A".equals(code) ? 1 : 0;
-                    return failed ? 1 : 0;
-                }
-                case "ROUNDUP": case "ROUNDDOWN": {
-                    double[] a = two();
-                    if (skip > 0) return 0;
-                    return new BigDecimal(a[0]).setScale((int) a[1],
-                            name.equals("ROUNDUP") ? RoundingMode.UP : RoundingMode.DOWN).doubleValue();
-                }
-                case "CEILING": case "FLOOR": {
-                    double[] a = two();
-                    if (a[1] == 0) return 0;
-                    return (name.equals("CEILING") ? Math.ceil(a[0] / a[1]) : Math.floor(a[0] / a[1])) * a[1];
-                }
-                case "LARGE": case "SMALL": {
-                    Rect r = requireRange();
-                    expect(',');
-                    int k = (int) parseExpr();
-                    if (skip > 0) return 0;
-                    List<Double> v = new ArrayList<>();
-                    addRange(v, r, false);
-                    if (k < 1 || k > v.size()) throw new FormulaError("#NUM!");
-                    Collections.sort(v);
-                    return name.equals("SMALL") ? v.get(k - 1) : v.get(v.size() - k);
-                }
-                case "MATCH": {
-                    Object key = parseAnyConcat();
-                    expect(',');
-                    Rect r = requireRange();
-                    int type = 1;
-                    ws();
-                    if (peek() == ',') {
-                        pos++;
-                        type = (int) parseExpr();
-                    }
-                    if (skip > 0) return 0;
-                    boolean vert = r.r2 > r.r1 || r.c2 == r.c1;
-                    int at = findIndex(r, key, vert, type);
-                    if (at < 0) throw new FormulaError("#N/A");
-                    return at + 1;
-                }
-                case "SUMPRODUCT": {
-                    List<Rect> rs = new ArrayList<>();
-                    ws();
-                    while (true) {
-                        rs.add(requireRange());
-                        ws();
-                        if (peek() == ',') {
-                            pos++;
-                            continue;
-                        }
-                        break;
-                    }
-                    if (skip > 0) return 0;
-                    Rect f = rs.get(0);
-                    int h = f.r2 - f.r1 + 1, w = f.c2 - f.c1 + 1;
-                    for (Rect r : rs) {
-                        if (r.r2 - r.r1 + 1 != h || r.c2 - r.c1 + 1 != w) throw new FormulaError("#VALUE!");
-                    }
-                    double total = 0;
-                    for (int i = 0; i < h; i++) {
-                        for (int j = 0; j < w; j++) {
-                            double prod = 1;
-                            for (Rect r : rs) {
-                                Object v = lookupVal(r.sh, r.r1 + i, r.c1 + j);
-                                prod *= v instanceof Double ? (Double) v : 0;
-                            }
-                            total += prod;
-                        }
-                    }
-                    return total;
-                }
-                case "COUNTBLANK": {
-                    Rect r = requireRange();
-                    if (skip > 0) return 0;
-                    int blanks = 0;
-                    for (int i = r.r1; i <= r.r2; i++) {
-                        for (int j = r.c1; j <= r.c2; j++) {
-                            Cell c = r.sh.getIfPresent(i, j);
-                            if (c == null || c.isEmpty()) blanks++;
-                        }
-                    }
-                    return blanks;
-                }
-                default:
-                    if (POLY.contains(name)) {
-                        Object o = evalPoly(name);
-                        if (o instanceof Double) return (Double) o;
-                        if (o == BLANK) return 0;
-                        return num(o);
-                    }
-                    throw new FormulaError("#NAME?");
-            }
-        }
-
-        // ---- SUMIF family ----
-
-        String parseCrit() {
-            Object o = parseAnyConcat();
-            if (o instanceof String) return (String) o;
-            if (o == BLANK) return "";
-            return "=" + General.fmt((Double) o);
-        }
-
-        boolean critMatches(Sheet sh, int r, int c, String crit) {
-            Cell cell = sh.getIfPresent(r, c);
-            if (cell == null || cell.isEmpty()) return false;
-            String op = "=";
-            String operand = crit;
-            for (String o : new String[]{">=", "<=", "<>", ">", "<", "="}) {
-                if (crit.startsWith(o)) {
-                    op = o;
-                    operand = crit.substring(o.length());
-                    break;
-                }
-            }
-            boolean numericOperand = NUMERIC_TEXT.matcher(operand.trim()).matches();
-            double opNum = numericOperand ? Double.parseDouble(operand.trim()) : 0;
-            evalCell(sh, cell);
-            if (cell.error != null) return false;
-            if (cell.isNumeric && numericOperand) {
-                double x = cell.computedNumber;
-                switch (op) {
-                    case ">=": return x >= opNum;
-                    case "<=": return x <= opNum;
-                    case "<>": return x != opNum;
-                    case ">": return x > opNum;
-                    case "<": return x < opNum;
-                    default: return x == opNum;
-                }
-            }
-            if (!cell.isNumeric && !numericOperand) {
-                String text = cell.displayText();
-                boolean eq;
-                if ((operand.indexOf('*') >= 0 || operand.indexOf('?') >= 0) && (op.equals("=") || op.equals("<>"))) {
-                    StringBuilder rx = new StringBuilder();
-                    for (int i = 0; i < operand.length(); i++) {
-                        char ch = operand.charAt(i);
-                        if (ch == '*') rx.append(".*");
-                        else if (ch == '?') rx.append('.');
-                        else rx.append(Pattern.quote(String.valueOf(ch)));
-                    }
-                    eq = Pattern.compile(rx.toString(), Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(text).matches();
-                } else {
-                    eq = text.equalsIgnoreCase(operand);
-                }
-                return op.equals("=") ? eq : op.equals("<>") && !eq;
-            }
-            return op.equals("<>");
-        }
-
-        double condAgg(String name) {
-            boolean multi = name.endsWith("IFS");
-            List<Rect> ranges = new ArrayList<>();
-            List<String> crits = new ArrayList<>();
-            Rect value = null;
-            if (multi) {
-                if (name.equals("SUMIFS")) {
-                    value = requireRange();
-                    expect(',');
-                }
-                while (true) {
-                    ranges.add(requireRange());
-                    expect(',');
-                    crits.add(parseCrit());
-                    ws();
-                    if (peek() == ',') {
-                        pos++;
-                        continue;
-                    }
-                    break;
-                }
-            } else {
-                ranges.add(requireRange());
-                expect(',');
-                crits.add(parseCrit());
-                ws();
-                if (peek() == ',') {
-                    pos++;
-                    value = requireRange();
-                }
-            }
-            if (skip > 0) return 0;
-            Rect first = ranges.get(0);
-            int h = first.r2 - first.r1 + 1, w = first.c2 - first.c1 + 1;
-            for (Rect r : ranges) {
-                if (r.r2 - r.r1 + 1 != h || r.c2 - r.c1 + 1 != w) throw new FormulaError("#VALUE!");
-            }
-            boolean needsValue = name.equals("SUMIF") || name.equals("SUMIFS") || name.equals("AVERAGEIF");
-            if (needsValue && value == null) value = first;
-            if (value != null && (value.r2 - value.r1 + 1 != h || value.c2 - value.c1 + 1 != w)) {
-                // Excel resizes the value range from its top-left cell; do the same.
-                Rect nv = new Rect();
-                nv.sh = value.sh;
-                nv.r1 = value.r1;
-                nv.c1 = value.c1;
-                nv.r2 = value.r1 + h - 1;
-                nv.c2 = value.c1 + w - 1;
-                value = nv;
-            }
-            double total = 0;
-            int count = 0, numCount = 0;
-            for (int i = 0; i < h; i++) {
-                for (int j = 0; j < w; j++) {
-                    boolean all = true;
-                    for (int k = 0; k < ranges.size() && all; k++) {
-                        Rect r = ranges.get(k);
-                        all = critMatches(r.sh, r.r1 + i, r.c1 + j, crits.get(k));
-                    }
-                    if (!all) continue;
-                    count++;
-                    if (value != null) {
-                        Cell vc = value.sh.getIfPresent(value.r1 + i, value.c1 + j);
-                        if (vc != null && !vc.isEmpty()) {
-                            evalCell(value.sh, vc);
-                            if (vc.error == null && vc.isNumeric) {
-                                total += vc.computedNumber;
-                                numCount++;
-                            }
-                        }
-                    }
-                }
-            }
-            switch (name) {
-                case "SUMIF": case "SUMIFS": return total;
-                case "AVERAGEIF":
-                    if (numCount == 0) throw new FormulaError("#DIV/0!");
-                    return total / numCount;
-                default: return count;
-            }
-        }
-    }
-
-    /** Tiny helper so criteria built from numbers format consistently. */
-    private static final class General {
-        static String fmt(double v) {
-            return general(v);
         }
     }
 }

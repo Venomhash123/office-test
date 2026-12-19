@@ -16,6 +16,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.RadioGroup;
 import android.widget.TextView;
@@ -35,6 +36,8 @@ import com.officelite.app.core.CellStyles;
 import com.officelite.app.core.ClipboardManager;
 import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.FormulaEngine;
+import com.officelite.app.core.FormulaTrace;
+import com.officelite.app.core.FunctionCatalog;
 import com.officelite.app.core.RangeOps;
 import com.officelite.app.core.Sheet;
 import com.officelite.app.core.UndoManager;
@@ -80,6 +83,8 @@ public class SheetActivity extends AppCompatActivity {
     private TextView cellRefLabel;
     private TextView statusText;
     private EditText formulaBar;
+    private final List<int[]> traceArrows = new ArrayList<>();
+    private int traceKind = -1; // 0 = precedents, 1 = dependents
     private LinearLayout tabs;
 
     private final ClipboardManager clipboard = new ClipboardManager();
@@ -147,6 +152,8 @@ public class SheetActivity extends AppCompatActivity {
 
         bind(R.id.btnCommit, v -> commitFormulaBar());
         buildRibbon();
+        FormulaDialogs.setupAutoComplete(formulaBar, (HorizontalScrollView) findViewById(R.id.suggestScroll),
+                (LinearLayout) findViewById(R.id.suggestStrip), (TextView) findViewById(R.id.argHint), formulaHost);
 
         formulaBar.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_DONE) {
@@ -517,6 +524,17 @@ public class SheetActivity extends AppCompatActivity {
             grid.getSheet().condRules.clear();
             condHost.changed();
         });
+
+        Ribbon.Page formulas = ribbon.page("Formulas");
+        formulas.button("Insert function\u2026", () -> FormulaDialogs.functionWizard(formulaHost));
+        formulas.button("Name manager\u2026", () -> FormulaDialogs.nameManager(formulaHost));
+        formulas.button("Name selection\u2026", () -> FormulaDialogs.nameSelection(formulaHost));
+        formulas.separator();
+        formulas.button("Trace precedents", () -> traceCells(true));
+        formulas.button("Trace dependents", () -> traceCells(false));
+        formulas.button("Remove arrows", this::clearTrace);
+        formulas.separator();
+        formulas.button("Function list", this::showFunctions);
 
         Ribbon.Page data = ribbon.page("Data");
         data.button("Sort A\u2192Z", () -> sort(true));
@@ -1074,14 +1092,27 @@ public class SheetActivity extends AppCompatActivity {
     private void showGoTo() {
         final EditText input = new EditText(this);
         input.setSingleLine(true);
-        input.setHint("B7, A1:C5, A:C, 3:9");
+        input.setHint("B7, A1:C5, A:C, 3:9 or a name");
         input.setTextColor(0xFF202124);
         new AlertDialog.Builder(this).setTitle("Go to").setView(input)
-                .setPositiveButton("Go", (d, w) -> goTo(input.getText().toString().trim().toUpperCase()))
+                .setPositiveButton("Go", (d, w) -> {
+                    String typed = input.getText().toString().trim();
+                    if (FormulaTrace.nameTarget(workbook, typed) != null) goTo(typed);
+                    else goTo(typed.toUpperCase());
+                })
                 .setNegativeButton("Cancel", null).show();
     }
 
     private void goTo(String t) {
+        FormulaTrace.Link named = FormulaTrace.nameTarget(workbook, t);
+        if (named != null) {
+            if (named.sheet >= 0 && named.sheet < workbook.sheets.size()
+                    && workbook.sheets.get(named.sheet) != grid.getSheet()) {
+                switchTo(named.sheet);
+            }
+            grid.selectRange(named.r0, named.c0, named.r1, named.c1, true);
+            return;
+        }
         String[] parts = t.split(":");
         try {
             if (parts.length == 1) {
@@ -1123,17 +1154,152 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void showFunctions() {
-        new AlertDialog.Builder(this).setTitle("Supported formulas")
-                .setMessage("Operators: + - * / ^ % = <> < > <= >=\n\n"
-                        + "Maths: SUM AVERAGE COUNT COUNTA COUNTBLANK MIN MAX PRODUCT MEDIAN LARGE SMALL SUMPRODUCT ROUND ROUNDUP ROUNDDOWN CEILING FLOOR ABS SQRT INT SIGN POWER MOD LN LOG10 EXP PI\n\n"
-                        + "Logic: IF IFERROR CHOOSE AND OR NOT ISBLANK ISNUMBER ISTEXT ISERROR ISNA\n\n"
-                        + "Lookup: VLOOKUP HLOOKUP INDEX MATCH  e.g. =VLOOKUP(A2,F1:H20,3,FALSE)\n\n"
-                        + "Text: LEFT RIGHT MID LEN UPPER LOWER PROPER TRIM CONCAT SUBSTITUTE FIND SEARCH REPT TEXT VALUE EXACT and the & operator\n\n"
-                        + "Conditional: SUMIF COUNTIF AVERAGEIF SUMIFS COUNTIFS  e.g. =SUMIF(A1:A9,\">5\")\n\n"
-                        + "Dates: TODAY NOW DATE YEAR MONTH DAY\n\n"
-                        + "References: A1, $A$1, A1:B5, A:A, 1:1, Sheet2!A1, 'My Sheet'!A1:B3\n\n"
-                        + "Formulas from other apps that use functions not listed here keep the value saved in the file.")
-                .setPositiveButton("OK", null).show();
+        StringBuilder sb = new StringBuilder("Operators: + - * / ^ % & = <> < > <= >=  and  A1# (spilled range)\n\n");
+        for (String cat : FunctionCatalog.CATEGORIES) {
+            sb.append(cat).append(": ");
+            boolean first = true;
+            for (FunctionCatalog.Info i : FunctionCatalog.inCategory(cat)) {
+                if (!first) sb.append(' ');
+                sb.append(i.name);
+                first = false;
+            }
+            sb.append("\n\n");
+        }
+        sb.append("References: A1, $A$1, A1:B5, A:A, 1:1, Sheet2!A1, 'My Sheet'!A1:B3, defined names.\n")
+                .append("Tip: Formulas \u2192 Insert function\u2026 explains every argument.");
+        new AlertDialog.Builder(this).setTitle("Supported functions (" + FunctionCatalog.all().size() + ")")
+                .setMessage(sb.toString()).setPositiveButton("OK", null).show();
+    }
+
+    // ---------------- formulas: names, wizard, tracing ----------------
+
+    private final FormulaDialogs.Host formulaHost = new FormulaDialogs.Host() {
+        @Override
+        public Context ctx() {
+            return SheetActivity.this;
+        }
+
+        @Override
+        public Workbook workbook() {
+            return workbook;
+        }
+
+        @Override
+        public Sheet sheet() {
+            return grid.getSheet();
+        }
+
+        @Override
+        public int activeRow() {
+            return grid.getActiveRow();
+        }
+
+        @Override
+        public int activeCol() {
+            return grid.getActiveCol();
+        }
+
+        @Override
+        public List<int[]> selection() {
+            return grid.selectionRanges();
+        }
+
+        @Override
+        public void setFormula(String formula) {
+            formulaBar.setText(formula);
+            formulaBar.requestFocus();
+            formulaBar.setSelection(formula.length());
+        }
+
+        @Override
+        public void changed() {
+            markDirty();
+            grid.recalculate();
+            updateStatus();
+        }
+
+        @Override
+        public void toast(String s) {
+            SheetActivity.this.toast(s);
+        }
+    };
+
+    private void clearTrace() {
+        traceArrows.clear();
+        traceKind = -1;
+        grid.setTraceArrows(null);
+    }
+
+    private static boolean sameArrow(int[] a, int[] b) {
+        return java.util.Arrays.equals(a, b);
+    }
+
+    private void addArrow(List<int[]> out, int[] arrow) {
+        for (int[] x : traceArrows) if (sameArrow(x, arrow)) return;
+        for (int[] x : out) if (sameArrow(x, arrow)) return;
+        out.add(arrow);
+    }
+
+    private String blockText(FormulaTrace.Link l) {
+        Sheet sh = workbook.sheets.get(l.sheet);
+        String a = Sheet.cellRef(l.r0, l.c0);
+        return sh.name + "!" + (l.single() ? a : a + ":" + Sheet.cellRef(l.r1, l.c1));
+    }
+
+    /** Draws arrows to the cells a formula reads (precedents) or from a cell to the formulas that read it. */
+    private void traceCells(boolean precedents) {
+        final int kind = precedents ? 0 : 1;
+        final List<int[]> seeds = new ArrayList<>(); // {sheetIndex, row, col}
+        boolean expand = grid.hasTraceArrows() && traceKind == kind && !traceArrows.isEmpty();
+        if (expand) {
+            for (int[] a : traceArrows) {
+                Sheet s = workbook.sheets.get(a[0]);
+                if (precedents) {
+                    for (Long k : s.snapshotKeys()) {
+                        int rr = Sheet.rowOf(k), cc = Sheet.colOf(k);
+                        if (rr < a[1] || rr > a[3] || cc < a[2] || cc > a[4]) continue;
+                        Cell cell = s.getIfPresent(rr, cc);
+                        if (cell != null && cell.isFormula()) seeds.add(new int[]{a[0], rr, cc});
+                    }
+                } else {
+                    seeds.add(new int[]{a[0], a[5], a[6]});
+                }
+            }
+        } else {
+            traceArrows.clear();
+            seeds.add(new int[]{workbook.sheets.indexOf(grid.getSheet()), grid.getActiveRow(), grid.getActiveCol()});
+        }
+        traceKind = kind;
+        List<int[]> add = new ArrayList<>();
+        StringBuilder other = new StringBuilder();
+        for (int[] sd : seeds) {
+            Sheet s = workbook.sheets.get(sd[0]);
+            if (precedents) {
+                for (FormulaTrace.Link l : FormulaTrace.precedents(workbook, s, sd[1], sd[2])) {
+                    if (l.sheet == sd[0]) addArrow(add, new int[]{l.sheet, l.r0, l.c0, l.r1, l.c1, sd[1], sd[2]});
+                    else other.append("\u2022 ").append(blockText(l)).append("  \u2192  ").append(Sheet.cellRef(sd[1], sd[2])).append('\n');
+                }
+            } else {
+                for (FormulaTrace.Link l : FormulaTrace.dependents(workbook, s, sd[1], sd[2])) {
+                    if (l.sheet == sd[0]) addArrow(add, new int[]{sd[0], sd[1], sd[2], sd[1], sd[2], l.r0, l.c0});
+                    else other.append("\u2022 ").append(blockText(l)).append('\n');
+                }
+            }
+        }
+        if (add.isEmpty() && other.length() == 0) {
+            toast(expand ? "No more " + (precedents ? "precedents" : "dependents")
+                    : precedents ? "This cell has no formula precedents" : "No formula uses this cell");
+            return;
+        }
+        traceArrows.addAll(add);
+        grid.setTraceArrows(traceArrows);
+        if (other.length() > 0) {
+            new AlertDialog.Builder(this)
+                    .setTitle(precedents ? "Also reads from other sheets" : "Also used on other sheets")
+                    .setMessage(other.toString()).setPositiveButton("OK", null).show();
+        } else if (!add.isEmpty()) {
+            toast("Tap again to trace one more level");
+        }
     }
 
     // ---------------- sheet tabs ----------------
@@ -1241,6 +1407,9 @@ public class SheetActivity extends AppCompatActivity {
                         c.rawContent = c.rawContent.replace(oldPrefix, newPrefix);
                     }
                 }
+            }
+            for (Map.Entry<String, String> nm : workbook.names.entrySet()) {
+                if (nm.getValue().contains(oldPrefix)) nm.setValue(nm.getValue().replace(oldPrefix, newPrefix));
             }
             markDirty();
             grid.recalculate();

@@ -44,6 +44,12 @@ public class Cell {
     // Derived state
     public double computedNumber = 0;
     public boolean isNumeric = false;
+    /** The value is a logical TRUE/FALSE (computedNumber is 1/0, isNumeric stays true). */
+    public boolean isBool = false;
+    /** Anchor key (Sheet.key) when this cell only displays part of a dynamic-array result; -1 otherwise. */
+    public long spillAnchor = -1;
+    /** On an anchor: size of the spilled array. */
+    public int spillRows, spillCols;
     public String computedText = "";
     public String error = null;
 
@@ -70,6 +76,10 @@ public class Cell {
         c.copyStyleFrom(this);
         c.computedNumber = computedNumber;
         c.isNumeric = isNumeric;
+        c.isBool = isBool;
+        c.spillAnchor = spillAnchor;
+        c.spillRows = spillRows;
+        c.spillCols = spillCols;
         c.computedText = computedText;
         c.error = error;
         c.importedCache = importedCache;
@@ -92,7 +102,7 @@ public class Cell {
     }
 
     public boolean isEmpty() {
-        return rawContent == null || rawContent.isEmpty();
+        return (rawContent == null || rawContent.isEmpty()) && spillAnchor < 0;
     }
 
     public boolean isFormula() {
@@ -176,6 +186,7 @@ public class Cell {
     public String displayText() {
         if (error != null) return error;
         if (isEmpty()) return "";
+        if (spillAnchor >= 0) return computedText;
         if (format == CellFormat.TEXT) return rawContent;
         if (isFormula() || isNumeric) return computedText;
         return rawContent;

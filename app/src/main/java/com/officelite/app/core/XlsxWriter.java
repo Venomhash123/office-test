@@ -188,17 +188,42 @@ public class XlsxWriter {
             sb.append("<c r=\"").append(ref).append("\"").append(s).append("/>");
             return;
         }
+        if (cell.spillAnchor >= 0) { // a value that a dynamic-array formula spilled here
+            if (cell.error != null) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"e\"><v>")
+                        .append(xml(cell.error)).append("</v></c>");
+            } else if (cell.isBool) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"b\"><v>")
+                        .append(cell.computedNumber != 0 ? "1" : "0").append("</v></c>");
+            } else if (cell.isNumeric) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append("><v>")
+                        .append(ClipboardManager.plain(cell.computedNumber)).append("</v></c>");
+            } else if (cell.computedText == null || cell.computedText.isEmpty()) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append("/>");
+            } else {
+                inline(sb, ref, s, cell.computedText);
+            }
+            return;
+        }
         boolean formula = cell.isFormula() && !valuesOnly;
         if (formula) {
-            String f = xml(cell.rawContent.substring(1));
+            String f = xml(XlsxFormulas.toFile(cell.rawContent.substring(1)));
+            String fTag = "<f>";
+            if (cell.spillRows > 0 && (cell.spillRows > 1 || cell.spillCols > 1)) {
+                int[] rc = cellPos(ref);
+                fTag = "<f t=\"array\" ref=\"" + ref + ":" + Sheet.cellRef(rc[0] + cell.spillRows - 1, rc[1] + cell.spillCols - 1) + "\">";
+            }
             if (cell.error != null) {
-                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"e\"><f>").append(f)
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"e\">").append(fTag).append(f)
                         .append("</f><v>").append(xml(cell.error)).append("</v></c>");
+            } else if (cell.isBool) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"b\">").append(fTag).append(f)
+                        .append("</f><v>").append(cell.computedNumber != 0 ? "1" : "0").append("</v></c>");
             } else if (cell.isNumeric) {
-                sb.append("<c r=\"").append(ref).append("\"").append(s).append("><f>").append(f)
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(">").append(fTag).append(f)
                         .append("</f><v>").append(ClipboardManager.plain(cell.computedNumber)).append("</v></c>");
             } else {
-                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"str\"><f>").append(f)
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"str\">").append(fTag).append(f)
                         .append("</f><v>").append(xml(cell.computedText)).append("</v></c>");
             }
             return;
@@ -210,6 +235,11 @@ public class XlsxWriter {
                         .append(xml(cell.error)).append("</v></c>");
                 return;
             }
+            if (cell.isBool) {
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"b\"><v>")
+                        .append(cell.computedNumber != 0 ? "1" : "0").append("</v></c>");
+                return;
+            }
             if (cell.isNumeric) {
                 sb.append("<c r=\"").append(ref).append("\"").append(s).append("><v>")
                         .append(ClipboardManager.plain(cell.computedNumber)).append("</v></c>");
@@ -218,12 +248,21 @@ public class XlsxWriter {
             inline(sb, ref, s, cell.computedText);
             return;
         }
-        if (cell.isNumeric && cell.format != CellFormat.TEXT) {
+        if (cell.isBool && cell.format != CellFormat.TEXT) {
+            sb.append("<c r=\"").append(ref).append("\"").append(s).append(" t=\"b\"><v>")
+                    .append(cell.computedNumber != 0 ? "1" : "0").append("</v></c>");
+        } else if (cell.isNumeric && cell.format != CellFormat.TEXT) {
             sb.append("<c r=\"").append(ref).append("\"").append(s).append("><v>")
                     .append(ClipboardManager.plain(cell.computedNumber)).append("</v></c>");
         } else {
             inline(sb, ref, s, cell.rawContent);
         }
+    }
+
+    private static int[] cellPos(String ref) {
+        int i = 0;
+        while (i < ref.length() && Character.isLetter(ref.charAt(i))) i++;
+        return new int[]{Integer.parseInt(ref.substring(i)) - 1, Sheet.lettersToCol(ref.substring(0, i))};
     }
 
     private void inline(StringBuilder sb, String ref, String s, String text) {
@@ -609,7 +648,16 @@ public class XlsxWriter {
                     .append("\" r:id=\"rId").append(i + 1).append("\"")
                     .append(wb.sheets.get(i).hidden && anyVisible ? " state=\"hidden\"" : "").append("/>");
         }
-        sb.append("</sheets><calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>");
+        sb.append("</sheets>");
+        if (!wb.names.isEmpty()) {
+            sb.append("<definedNames>");
+            for (java.util.Map.Entry<String, String> en : wb.names.entrySet()) {
+                sb.append("<definedName name=\"").append(xml(en.getKey())).append("\">")
+                        .append(xml(XlsxFormulas.toFile(en.getValue()))).append("</definedName>");
+            }
+            sb.append("</definedNames>");
+        }
+        sb.append("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>");
         return sb.toString();
     }
 

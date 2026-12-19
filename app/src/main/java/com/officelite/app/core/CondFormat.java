@@ -263,6 +263,7 @@ public final class CondFormat {
                 f = FormulaShifter.shift(f, r - base[0], c - base[1]);
                 try {
                     Object o = ENGINE.evaluate(wb, s, f);
+                    if (o instanceof Boolean) return (Boolean) o;
                     if (o instanceof Double) return (Double) o != 0;
                     return o instanceof String && "TRUE".equalsIgnoreCase((String) o);
                 } catch (RuntimeException e) {
