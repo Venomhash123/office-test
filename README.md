@@ -43,7 +43,7 @@ You can also open the folder in Android Studio and press Run.
 
 ## Limitations
 
-- Not a full MS Office replacement. No charts, pivot tables or conditional formatting yet. Formulas: 65+ functions incl. VLOOKUP, HLOOKUP, INDEX, MATCH, SUMIFS, COUNTIFS, text functions.
+- Not a full MS Office replacement. No charts or pivot tables yet. Formulas: 202 functions (see "Sheets: formulas and functions").
 - Docs: no images or table editing. Slides: no images or shapes.
 - Legacy .xls / .doc / .ppt are not supported; re-save as .xlsx / .docx / .pptx.
 - The Android UI code was written without access to the Android SDK. Only the document engine (`core` package) was
