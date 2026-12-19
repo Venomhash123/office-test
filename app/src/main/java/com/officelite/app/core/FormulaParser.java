@@ -133,6 +133,93 @@ public final class FormulaParser {
         }
     }
 
+    /** "$AB$12" / "ab12" -> {column, row (1-based)} or null. */
+    static int[] cellOf(String w) {
+        int n = w.length(), i = 0;
+        if (i < n && w.charAt(i) == '$') i++;
+        int ls = i;
+        while (i < n && i - ls < 4 && isAsciiLetter(w.charAt(i))) i++;
+        int letters = i - ls;
+        if (letters < 1 || letters > 3) return null;
+        int le = i;
+        if (i < n && w.charAt(i) == '$') i++;
+        int ds = i;
+        while (i < n && w.charAt(i) >= '0' && w.charAt(i) <= '9') i++;
+        if (i != n || i == ds) return null;
+        int col = Sheet.lettersToCol(w.substring(ls, le).toUpperCase());
+        return new int[]{col, Integer.parseInt(w.substring(ds))};
+    }
+
+    /** "$AB" / "ab" -> column index, or -1. */
+    static int colOnly(String w) {
+        int n = w.length(), i = 0;
+        if (i < n && w.charAt(i) == '$') i++;
+        int ls = i;
+        while (i < n && isAsciiLetter(w.charAt(i))) i++;
+        if (i != n || i - ls < 1 || i - ls > 3) return -1;
+        return Sheet.lettersToCol(w.substring(ls).toUpperCase());
+    }
+
+    private static boolean isAsciiLetter(char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    }
+
+    /** "$3:$7" at pos (not followed by a word character or '(') -> {a, b, endPos}, else null. */
+    static int[] rowsAt(String s, int pos) {
+        int n = s.length(), i = pos;
+        if (i < n && s.charAt(i) == '$') i++;
+        int d1 = i;
+        while (i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9') i++;
+        if (i == d1 || i >= n || s.charAt(i) != ':') return null;
+        int a = parseSmall(s, d1, i);
+        i++;
+        if (i < n && s.charAt(i) == '$') i++;
+        int d2 = i;
+        while (i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9') i++;
+        if (i == d2) return null;
+        if (i < n) {
+            char nx = s.charAt(i);
+            if (isAsciiLetter(nx) || (nx >= '0' && nx <= '9') || nx == '_' || nx == '.' || nx == '(') return null;
+        }
+        return new int[]{a, parseSmall(s, d2, i), i};
+    }
+
+    private static int parseSmall(String s, int from, int to) {
+        if (to - from > 9) throw new ParseError("bad row");
+        return Integer.parseInt(s.substring(from, to));
+    }
+
+    /** End index of a number literal starting at pos (digits, optional fraction and exponent), or pos if none. */
+    static int numberEnd(String s, int pos) {
+        int n = s.length(), i = pos;
+        boolean digits = false;
+        while (i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9') {
+            i++;
+            digits = true;
+        }
+        if (i < n && s.charAt(i) == '.') {
+            int j = i + 1;
+            boolean frac = false;
+            while (j < n && s.charAt(j) >= '0' && s.charAt(j) <= '9') {
+                j++;
+                frac = true;
+            }
+            if (digits || frac) {
+                i = j;
+                digits = true;
+            }
+        }
+        if (!digits) return pos;
+        if (i < n && (s.charAt(i) == 'e' || s.charAt(i) == 'E')) {
+            int j = i + 1;
+            if (j < n && (s.charAt(j) == '+' || s.charAt(j) == '-')) j++;
+            int ds = j;
+            while (j < n && s.charAt(j) >= '0' && s.charAt(j) <= '9') j++;
+            if (j > ds) i = j;
+        }
+        return i;
+    }
+
     private static final Pattern CELL = Pattern.compile("^(\\$?)([A-Za-z]{1,3})(\\$?)([0-9]+)$");
     private static final Pattern COLW = Pattern.compile("^(\\$?)([A-Za-z]{1,3})$");
     private static final Pattern NUMBER = Pattern.compile("^(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?");
@@ -328,18 +415,22 @@ public final class FormulaParser {
                 String sheet = quotedSheet();
                 return refAfterSheet(sheet);
             }
-            String rest = s.substring(pos);
-            Matcher rm = ROWS.matcher(rest);
-            if (rm.find()) {
-                pos += rm.end();
-                int a = Integer.parseInt(rm.group(1)) - 1, b = Integer.parseInt(rm.group(2)) - 1;
-                if (a < 0 || b < 0) throw new ParseError("bad row");
-                return new Ref(null, Math.min(a, b), 0, Math.max(a, b), END, false);
+            if ((c >= '0' && c <= '9') || c == '$') {
+                int[] rr = rowsAt(s, pos);
+                if (rr != null) {
+                    pos = rr[2];
+                    int a = rr[0] - 1, b = rr[1] - 1;
+                    if (a < 0 || b < 0) throw new ParseError("bad row");
+                    return new Ref(null, Math.min(a, b), 0, Math.max(a, b), END, false);
+                }
             }
-            Matcher nm = NUMBER.matcher(rest);
-            if (nm.find() && !(Character.isLetter(c))) {
-                pos += nm.end();
-                return new Num(Double.parseDouble(nm.group()));
+            if ((c >= '0' && c <= '9') || c == '.') {
+                int e = numberEnd(s, pos);
+                if (e > pos) {
+                    double v = Double.parseDouble(s.substring(pos, e));
+                    pos = e;
+                    return new Num(v);
+                }
             }
             if (Character.isLetter(c) || c == '_' || c == '$' || c == '\\' || c > 127) return word();
             throw new ParseError("unexpected " + c);
@@ -431,7 +522,7 @@ public final class FormulaParser {
             // function call?
             int save = pos;
             ws();
-            if (peek() == '(' && !CELL.matcher(w).matches()) {
+            if (peek() == '(' && cellOf(w) == null) {
                 pos++;
                 String name = normalizeFunctionName(w);
                 return new Call(name, null, args());
@@ -443,11 +534,14 @@ public final class FormulaParser {
         Node refAfterSheet(String sheet) {
             ws();
             int start = pos;
-            Matcher rm = ROWS.matcher(s.substring(pos));
-            if (rm.find()) {
-                pos += rm.end();
-                int a = Integer.parseInt(rm.group(1)) - 1, b = Integer.parseInt(rm.group(2)) - 1;
-                return new Ref(sheet, Math.min(a, b), 0, Math.max(a, b), END, false);
+            char c0 = pos < s.length() ? s.charAt(pos) : ' ';
+            if ((c0 >= '0' && c0 <= '9') || c0 == '$') {
+                int[] rr = rowsAt(s, pos);
+                if (rr != null) {
+                    pos = rr[2];
+                    int a = rr[0] - 1, b = rr[1] - 1;
+                    return new Ref(sheet, Math.min(a, b), 0, Math.max(a, b), END, false);
+                }
             }
             String w = readWord();
             if (w.isEmpty()) throw new ParseError("bad reference");
@@ -455,20 +549,20 @@ public final class FormulaParser {
         }
 
         Node refOrName(String sheet, String w, int start) {
-            Matcher cm = CELL.matcher(w);
-            if (cm.matches()) {
-                int col = Sheet.lettersToCol(cm.group(2).toUpperCase());
-                int row = Integer.parseInt(cm.group(4)) - 1;
+            int[] cm = cellOf(w);
+            if (cm != null) {
+                int col = cm[0];
+                int row = cm[1] - 1;
                 if (row < 0) throw new ParseError("bad row");
                 if (peek() == ':') {
                     int save = pos;
                     pos++;
                     int st2 = pos;
                     String w2 = readWord();
-                    Matcher cm2 = CELL.matcher(w2);
-                    if (cm2.matches()) {
-                        int c2 = Sheet.lettersToCol(cm2.group(2).toUpperCase());
-                        int r2 = Integer.parseInt(cm2.group(4)) - 1;
+                    int[] cm2 = cellOf(w2);
+                    if (cm2 != null) {
+                        int c2 = cm2[0];
+                        int r2 = cm2[1] - 1;
                         return new Ref(sheet, Math.min(row, r2), Math.min(col, c2), Math.max(row, r2),
                                 Math.max(col, c2), false);
                     }
@@ -480,15 +574,15 @@ public final class FormulaParser {
                 }
                 return new Ref(sheet, row, col, row, col, true);
             }
-            Matcher colm = COLW.matcher(w);
-            if (colm.matches() && peek() == ':') {
+            int colA = colOnly(w);
+            if (colA >= 0 && peek() == ':') {
                 int save = pos;
                 pos++;
                 String w2 = readWord();
-                Matcher c2 = COLW.matcher(w2);
-                if (c2.matches()) {
-                    int ca = Sheet.lettersToCol(colm.group(2).toUpperCase());
-                    int cb = Sheet.lettersToCol(c2.group(2).toUpperCase());
+                int colB = colOnly(w2);
+                if (colB >= 0) {
+                    int ca = colA;
+                    int cb = colB;
                     return new Ref(sheet, 0, Math.min(ca, cb), END, Math.max(ca, cb), false);
                 }
                 pos = save;

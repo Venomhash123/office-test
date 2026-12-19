@@ -71,8 +71,9 @@ public class XlsxReader {
 
         Map<String, String> rels = parseRels(files.get("xl/_rels/workbook.xml.rels"));
         Document wbDoc = parseXml(files.get("xl/workbook.xml"));
-        NodeList sheetNodes = wbDoc.getElementsByTagName("sheet");
+        NodeList sheetNodes = byTag(wbDoc, "sheet");
 
+        needRecalc = false;
         Workbook wb = new Workbook(true);
         for (int i = 0; i < sheetNodes.getLength(); i++) {
             Element se = (Element) sheetNodes.item(i);
@@ -89,7 +90,7 @@ public class XlsxReader {
             parsed.hidden = "hidden".equals(state) || "veryHidden".equals(state);
             wb.sheets.add(parsed);
         }
-        NodeList dn = wbDoc.getElementsByTagName("definedName");
+        NodeList dn = byTag(wbDoc, "definedName");
         for (int i = 0; i < dn.getLength(); i++) {
             Element d = (Element) dn.item(i);
             String nm = d.getAttribute("name");
@@ -99,6 +100,7 @@ public class XlsxReader {
         }
         if (wb.sheets.isEmpty()) wb.sheets.add(new Sheet("Sheet1", Workbook.MAX_ROWS, Workbook.MAX_COLS));
         wb.firstVisible(); // a workbook must show at least one sheet
+        wb.needsRecalc = needRecalc;
         return wb;
     }
 
@@ -126,6 +128,37 @@ public class XlsxReader {
         return out;
     }
 
+    private static final class Found implements NodeList {
+        final ArrayList<Node> items = new ArrayList<>();
+
+        @Override
+        public int getLength() {
+            return items.size();
+        }
+
+        @Override
+        public Node item(int i) {
+            return items.get(i);
+        }
+    }
+
+    /** Like getElementsByTagName but a plain list (the DOM's live node list is very slow to index on big files). */
+    private static NodeList byTag(Node root, String tag) {
+        Found out = new Found();
+        java.util.ArrayDeque<Node> stack = new java.util.ArrayDeque<>();
+        stack.push(root);
+        while (!stack.isEmpty()) {
+            Node n = stack.pop();
+            // push children in reverse so document order is kept
+            Node last = n.getLastChild();
+            for (Node ch = last; ch != null; ch = ch.getPreviousSibling()) {
+                if (ch.getNodeType() == Node.ELEMENT_NODE) stack.push(ch);
+            }
+            if (n != root && n.getNodeType() == Node.ELEMENT_NODE && tag.equals(n.getNodeName())) out.items.add(n);
+        }
+        return out;
+    }
+
     private Document parseXml(byte[] xml) throws IOException {
         try {
             DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
@@ -145,7 +178,7 @@ public class XlsxReader {
     private Map<String, String> parseRels(byte[] xml) throws IOException {
         Map<String, String> m = new HashMap<>();
         if (xml == null) return m;
-        NodeList l = parseXml(xml).getElementsByTagName("Relationship");
+        NodeList l = byTag(parseXml(xml), "Relationship");
         for (int i = 0; i < l.getLength(); i++) {
             Element e = (Element) l.item(i);
             m.put(e.getAttribute("Id"), e.getAttribute("Target"));
@@ -175,7 +208,7 @@ public class XlsxReader {
     private List<String> parseSharedStrings(byte[] xml) throws IOException {
         List<String> out = new ArrayList<>();
         if (xml == null) return out;
-        NodeList si = parseXml(xml).getElementsByTagName("si");
+        NodeList si = byTag(parseXml(xml), "si");
         for (int i = 0; i < si.getLength(); i++) out.add(richText((Element) si.item(i)));
         return out;
     }
@@ -193,7 +226,7 @@ public class XlsxReader {
         if (xml == null) return;
         Document d = parseXml(xml);
 
-        NodeList nf = d.getElementsByTagName("numFmt");
+        NodeList nf = byTag(d, "numFmt");
         for (int i = 0; i < nf.getLength(); i++) {
             Element e = (Element) nf.item(i);
             try {
@@ -361,7 +394,7 @@ public class XlsxReader {
     }
 
     private Element firstElement(Document d, String tag) {
-        NodeList l = d.getElementsByTagName(tag);
+        NodeList l = byTag(d, tag);
         return l.getLength() == 0 ? null : (Element) l.item(0);
     }
 
@@ -462,17 +495,73 @@ public class XlsxReader {
         int row, col;
     }
 
+    /** Set when some formula has no usable saved result (or is volatile): the workbook must be calculated once. */
+    private boolean needRecalc;
+
+    private static boolean volatileFormula(String f) {
+        if (f == null || f.indexOf('(') < 0) return false;
+        String u = f.toUpperCase(java.util.Locale.ROOT);
+        return u.contains("TODAY(") || u.contains("NOW(") || u.contains("RAND(") || u.contains("RANDBETWEEN(")
+                || u.contains("RANDARRAY(");
+    }
+
+    /** Uses the result the file saved for a formula, so opening needs no calculation. */
+    private static boolean applyCache(Cell cell, String type, String v) {
+        if (v == null) return false;
+        switch (type) {
+            case "b":
+                cell.isBool = true;
+                cell.isNumeric = true;
+                cell.computedNumber = v.trim().equals("1") ? 1 : 0;
+                cell.computedText = cell.computedNumber != 0 ? "TRUE" : "FALSE";
+                return true;
+            case "e":
+                cell.error = v.trim();
+                cell.computedText = cell.error;
+                cell.isNumeric = false;
+                return true;
+            case "str":
+            case "inlineStr":
+                cell.isNumeric = false;
+                cell.computedNumber = 0;
+                cell.computedText = v;
+                return true;
+            default: {
+                String t = v.trim();
+                if (!FormulaEngine.NUMERIC_TEXT.matcher(t).matches()) return false;
+                cell.computedNumber = Double.parseDouble(t);
+                cell.isNumeric = true;
+                cell.computedText = FormulaEngine.formatCell(cell.computedNumber, cell);
+                return true;
+            }
+        }
+    }
+
     private Sheet parseSheet(String name, byte[] xml, List<String> shared) throws IOException {
         Document doc = parseXml(xml);
-        NodeList cellNodes = doc.getElementsByTagName("c");
+        final List<Element> cellNodes = new ArrayList<>();
+        {
+            // walk <sheetData><row><c> directly: getElementsByTagName is very slow on big sheets
+            Element root = doc.getDocumentElement();
+            for (org.w3c.dom.Node n = root == null ? null : root.getFirstChild(); n != null; n = n.getNextSibling()) {
+                if (!(n instanceof Element) || !"sheetData".equals(((Element) n).getLocalName() != null
+                        ? ((Element) n).getLocalName() : n.getNodeName())) continue;
+                for (org.w3c.dom.Node rw = n.getFirstChild(); rw != null; rw = rw.getNextSibling()) {
+                    if (!(rw instanceof Element)) continue;
+                    for (org.w3c.dom.Node cn = rw.getFirstChild(); cn != null; cn = cn.getNextSibling()) {
+                        if (cn instanceof Element && "c".equals(cn.getNodeName())) cellNodes.add((Element) cn);
+                    }
+                }
+            }
+        }
 
         List<Object[]> loaded = new ArrayList<>(); // {row, col, Cell}
         List<int[][]> arrays = new ArrayList<>(); // array-formula ranges: cached values inside are re-created by spilling
         Map<String, Shared> masters = new HashMap<>();
         int maxRow = 0, maxCol = 0;
 
-        for (int i = 0; i < cellNodes.getLength(); i++) {
-            Element c = (Element) cellNodes.item(i);
+        for (int i = 0; i < cellNodes.size(); i++) {
+            Element c = cellNodes.get(i);
             String ref = c.getAttribute("r");
             int[] rc = parseRef(ref);
             if (rc == null) continue;
@@ -515,6 +604,7 @@ public class XlsxReader {
                     if (v != null) {
                         cell.importedCache = "b".equals(type) ? (v.trim().equals("1") ? "TRUE" : "FALSE") : v;
                     }
+                    if (!applyCache(cell, type, v) || volatileFormula(text)) needRecalc = true;
                     loaded.add(new Object[]{rc[0], rc[1], cell});
                     continue;
                 }
@@ -556,6 +646,7 @@ public class XlsxReader {
         }
 
         if (!arrays.isEmpty()) {
+            needRecalc = true; // spilled results are re-created by calculating
             List<Object[]> kept = new ArrayList<>();
             for (Object[] o : loaded) {
                 int r = (Integer) o[0], c = (Integer) o[1];
@@ -572,9 +663,13 @@ public class XlsxReader {
         int rows = Math.max(Workbook.MAX_ROWS, maxRow + 1);
         int cols = Math.max(Workbook.MAX_COLS, maxCol + 1);
         Sheet sheet = new Sheet(name == null || name.isEmpty() ? "Sheet" : name, rows, cols);
-        for (Object[] o : loaded) sheet.set((Integer) o[0], (Integer) o[1], (Cell) o[2]);
+        for (Object[] o : loaded) {
+            Cell cc = (Cell) o[2];
+            if (!cc.isFormula()) FormulaEngine.setConstant(cc);
+            sheet.set((Integer) o[0], (Integer) o[1], cc);
+        }
 
-        NodeList colNodes = doc.getElementsByTagName("col");
+        NodeList colNodes = byTag(doc, "col");
         for (int i = 0; i < colNodes.getLength(); i++) {
             Element ce = (Element) colNodes.item(i);
             try {
@@ -602,7 +697,7 @@ public class XlsxReader {
                 // skip malformed column definition
             }
         }
-        NodeList rowNodes = doc.getElementsByTagName("row");
+        NodeList rowNodes = byTag(doc, "row");
         for (int i = 0; i < rowNodes.getLength(); i++) {
             Element re = (Element) rowNodes.item(i);
             if (isTrue(re.getAttribute("customFormat")) && re.hasAttribute("s")) {
@@ -632,7 +727,7 @@ public class XlsxReader {
                 // skip malformed row definition
             }
         }
-        NodeList mergeNodes = doc.getElementsByTagName("mergeCell");
+        NodeList mergeNodes = byTag(doc, "mergeCell");
         for (int i = 0; i < mergeNodes.getLength(); i++) {
             String ref = ((Element) mergeNodes.item(i)).getAttribute("ref");
             int colon = ref.indexOf(':');
@@ -693,7 +788,7 @@ public class XlsxReader {
     }
 
     private void parseConditional(Document doc, Sheet sheet, int rows, int cols) {
-        NodeList groups = doc.getElementsByTagName("conditionalFormatting");
+        NodeList groups = byTag(doc, "conditionalFormatting");
         List<CondRule> found = new ArrayList<>();
         List<Integer> prios = new ArrayList<>();
         for (int g = 0; g < groups.getLength(); g++) {

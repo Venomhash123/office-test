@@ -376,7 +376,7 @@ public class SheetActivity extends AppCompatActivity {
                 }
             }
         }
-        grid.recalculate();
+        grid.refreshValues();
         if (touchedTemplates) grid.refreshLayout();
         updateStatus();
     }
@@ -653,7 +653,7 @@ public class SheetActivity extends AppCompatActivity {
             pushUndoAllSheets();
             int n = CellStyles.restyle(workbook, name, template);
             if (n > 0) {
-                grid.recalculate();
+                grid.refreshValues();
                 grid.refreshLayout();
             }
         }
@@ -689,7 +689,7 @@ public class SheetActivity extends AppCompatActivity {
         @Override
         public void changed() {
             grid.getSheet().touch();
-            grid.recalculate();
+            grid.refreshValues();
             updateStatus();
         }
 
@@ -758,7 +758,7 @@ public class SheetActivity extends AppCompatActivity {
                 }
             }
         }
-        grid.recalculate();
+        grid.refreshValues();
         updateStatus();
     }
 
@@ -1472,23 +1472,42 @@ public class SheetActivity extends AppCompatActivity {
         if (uri != null) loadUri(uri);
     }
 
-    private void loadUri(Uri uri) {
-        try (InputStream in = getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException("Cannot open file");
-            Workbook wb = new XlsxReader().read(in);
-            workbook = wb;
-            um.clear();
-                        grid.setData(workbook, workbook.firstVisible());
-            rebuildTabs();
-            currentUri = null;
-            uriWritable = false;
-            currentName = FileUtil.baseName(FileUtil.displayName(this, uri));
-            RecentFiles.add(this, uri, FileUtil.displayName(this, uri));
-            dirty = false;
-            updateTitle();
-        } catch (Exception e) {
-            Toast.makeText(this, "Could not open file: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
+    private void loadUri(final Uri uri) {
+        final String shownName = FileUtil.displayName(this, uri);
+        final AlertDialog wait = new AlertDialog.Builder(this).setTitle("Opening\u2026")
+                .setMessage(shownName).setCancelable(false).create();
+        wait.show();
+        new Thread(() -> {
+            Workbook wb = null;
+            Throwable err = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("Cannot open file");
+                wb = new XlsxReader().read(in);
+            } catch (Exception | OutOfMemoryError e) {
+                err = e;
+            }
+            final Workbook fw = wb;
+            final Throwable fe = err;
+            runOnUiThread(() -> {
+                if (wait.isShowing()) wait.dismiss();
+                if (isFinishing()) return;
+                if (fe != null || fw == null) {
+                    Toast.makeText(this, "Could not open file: " + (fe == null ? "" : fe.getMessage()),
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                workbook = fw;
+                um.clear();
+                grid.setData(workbook, workbook.firstVisible());
+                rebuildTabs();
+                currentUri = null;
+                uriWritable = false;
+                currentName = FileUtil.baseName(shownName);
+                RecentFiles.add(this, uri, shownName);
+                dirty = false;
+                updateTitle();
+            });
+        }, "open-file").start();
     }
 
     private void startSave(Pending mode) {
@@ -1514,7 +1533,7 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private boolean writeTo(Uri uri, Pending mode) {
-        grid.recalculate();
+        if (workbook.needsRecalc) grid.recalculate();
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Cannot open file for writing");
             XlsxWriter w = new XlsxWriter();

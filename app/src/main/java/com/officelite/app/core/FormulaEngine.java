@@ -5,6 +5,7 @@ import java.math.MathContext;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -140,6 +141,9 @@ public class FormulaEngine {
     private boolean spilled;
     private int depth;
     private final Map<String, Node> parseCache = new HashMap<>();
+    private Set<Cell> stale; // non-null during an incremental recalculation: only these cells are re-evaluated
+    private DepGraph graph;
+    private GraphBuilder builder;
 
     // ---------------- public API ----------------
 
@@ -150,8 +154,23 @@ public class FormulaEngine {
     }
 
     public void recalculate(Workbook workbook) {
+        recalculate(workbook, false);
+    }
+
+    /** Recalculates every value but keeps the dependency graph (for changes that cannot alter any formula). */
+    public void recalculateValues(Workbook workbook) {
+        recalculate(workbook, true);
+    }
+
+    private void recalculate(Workbook workbook, boolean keepGraph) {
         wb = workbook;
         trust = false;
+        if (!keepGraph || graph == null || !graph.matches(workbook)) {
+            graph = null; // formulas may have changed: dependencies are rebuilt in the background
+            builder = null;
+        }
+        stale = null;
+        workbook.needsRecalc = false;
         clearSpills();
         spilled = false;
         pass();
@@ -241,7 +260,7 @@ public class FormulaEngine {
         Node n = parseCache.get(body);
         if (n == null) {
             n = FormulaParser.parseClean(body);
-            if (parseCache.size() > 4000) parseCache.clear();
+            if (parseCache.size() > 200_000) parseCache.clear();
             parseCache.put(body, n);
         }
         return n;
@@ -254,6 +273,7 @@ public class FormulaEngine {
 
     private void evalCell(Sheet sheet, Cell cell, int r, int c) {
         if (trust) return;
+        if (stale != null && !stale.contains(cell)) return;
         if (done.contains(cell)) return;
         if (cell.spillAnchor >= 0) return; // filled in by its anchor
         if (visiting.contains(cell)) throw new FormulaError("#CIRCULAR!");
@@ -262,36 +282,7 @@ public class FormulaEngine {
 
         if (!cell.isFormula()) {
             if (cell.spillRows > 0) removeSpill(sheet, r, c, cell);
-            String t = cell.rawContent.trim();
-            if (cell.isEmpty()) {
-                cell.isNumeric = false;
-                cell.computedText = "";
-                cell.computedNumber = 0;
-            } else if (cell.format == CellFormat.TEXT) {
-                cell.isNumeric = false;
-                cell.computedText = cell.rawContent;
-                cell.computedNumber = 0;
-            } else if (NUMERIC_TEXT.matcher(t).matches()) {
-                cell.computedNumber = Double.parseDouble(t);
-                cell.isNumeric = true;
-                cell.computedText = formatCell(cell.computedNumber, cell);
-            } else if (t.equalsIgnoreCase("TRUE") || t.equalsIgnoreCase("FALSE")) {
-                cell.isBool = true;
-                cell.isNumeric = true;
-                cell.computedNumber = t.equalsIgnoreCase("TRUE") ? 1 : 0;
-                cell.computedText = t.toUpperCase(Locale.ROOT);
-            } else {
-                Double dt = isDateLike(cell) ? NumFmt.parseDateTime(t) : null;
-                if (dt != null) {
-                    cell.computedNumber = dt;
-                    cell.isNumeric = true;
-                    cell.computedText = formatCell(dt, cell);
-                } else {
-                    cell.isNumeric = false;
-                    cell.computedText = cell.rawContent;
-                    cell.computedNumber = 0;
-                }
-            }
+            setConstant(cell);
             done.add(cell);
             return;
         }
@@ -325,6 +316,41 @@ public class FormulaEngine {
             visiting.remove(cell);
             done.add(cell);
         }
+    }
+
+
+    /** Computed value of a cell that holds a constant (number, text, TRUE/FALSE, date text). */
+    static void setConstant(Cell cell) {
+            String t = cell.rawContent.trim();
+            if (cell.isEmpty()) {
+                cell.isNumeric = false;
+                cell.computedText = "";
+                cell.computedNumber = 0;
+            } else if (cell.format == CellFormat.TEXT) {
+                cell.isNumeric = false;
+                cell.computedText = cell.rawContent;
+                cell.computedNumber = 0;
+            } else if (NUMERIC_TEXT.matcher(t).matches()) {
+                cell.computedNumber = Double.parseDouble(t);
+                cell.isNumeric = true;
+                cell.computedText = formatCell(cell.computedNumber, cell);
+            } else if (t.equalsIgnoreCase("TRUE") || t.equalsIgnoreCase("FALSE")) {
+                cell.isBool = true;
+                cell.isNumeric = true;
+                cell.computedNumber = t.equalsIgnoreCase("TRUE") ? 1 : 0;
+                cell.computedText = t.toUpperCase(Locale.ROOT);
+            } else {
+                Double dt = isDateLike(cell) ? NumFmt.parseDateTime(t) : null;
+                if (dt != null) {
+                    cell.computedNumber = dt;
+                    cell.isNumeric = true;
+                    cell.computedText = formatCell(dt, cell);
+                } else {
+                    cell.isNumeric = false;
+                    cell.computedText = cell.rawContent;
+                    cell.computedNumber = 0;
+                }
+            }
     }
 
     private void storeValue(Cell cell, Object v, int hint) {
@@ -929,7 +955,7 @@ public class FormulaEngine {
     List<Rng> referencesOf(String body, Sheet home, int depthLeft) {
         List<Rng> out = new ArrayList<>();
         try {
-            collect(FormulaParser.parseClean(body), home, out, depthLeft);
+            collect(parse(body), home, out, depthLeft);
         } catch (RuntimeException ignored) {
             // unparsable formula: no references
         }
@@ -973,5 +999,140 @@ public class FormulaEngine {
                 for (Node a : row) collect(a, home, out, depthLeft);
             }
         }
+    }
+
+    // ---------------- incremental recalculation ----------------
+
+    private final class GraphBuilder {
+        final DepGraph g;
+        final Workbook w;
+        int sheetIdx;
+        List<Long> keys;
+        int pos;
+
+        GraphBuilder(Workbook w) {
+            this.w = w;
+            this.g = new DepGraph(w);
+        }
+
+        /** Returns true when the whole graph is built. */
+        boolean step(long untilNanos) {
+            while (sheetIdx < w.sheets.size()) {
+                Sheet sh = w.sheets.get(sheetIdx);
+                if (keys == null) {
+                    keys = new ArrayList<>(sh.snapshotKeys());
+                    pos = 0;
+                }
+                while (pos < keys.size()) {
+                    long k = keys.get(pos++);
+                    int r = Sheet.rowOf(k), c = Sheet.colOf(k);
+                    Cell cell = sh.getIfPresent(r, c);
+                    if (cell != null && cell.isFormula()) {
+                        g.add(FormulaEngine.this, sheetIdx, sh, r, c, cell.rawContent.substring(1));
+                    }
+                    if ((pos & 63) == 0 && System.nanoTime() > untilNanos) return false;
+                }
+                keys = null;
+                sheetIdx++;
+            }
+            return true;
+        }
+    }
+
+    /** True once the dependency graph for this workbook is complete. */
+    public boolean graphReady(Workbook w) {
+        return graph != null && builder == null && graph.matches(w);
+    }
+
+    /**
+     * Builds the dependency graph a little at a time (call repeatedly from the UI thread's idle time).
+     * Returns true when it is complete.
+     */
+    public boolean buildGraphStep(Workbook w, int budgetMs) {
+        wb = w;
+        if (graphReady(w)) return true;
+        if (builder == null || builder.w != w || !builder.g.matches(w)) {
+            graph = null;
+            builder = new GraphBuilder(w);
+        }
+        if (builder.step(System.nanoTime() + budgetMs * 1_000_000L)) {
+            graph = builder.g;
+            builder = null;
+            return true;
+        }
+        return false;
+    }
+
+    private boolean ensureGraph(Workbook w) {
+        try {
+            while (!buildGraphStep(w, 1000)) {
+                // keep going: the user edited before the idle build finished
+            }
+            return true;
+        } catch (RuntimeException e) {
+            graph = null;
+            builder = null;
+            return false;
+        }
+    }
+
+    /**
+     * Recalculates after ONE cell was edited: only that cell, the formulas that read it (directly or through
+     * other formulas) and volatile formulas are evaluated. Returns false when the caller must do a full
+     * {@link #recalculate(Workbook)} (arrays / spills involved, or no graph possible); in that case nothing
+     * has been left half-done.
+     */
+    public boolean recalculateAfterEdit(Workbook w, Sheet sheet, int r, int c) {
+        wb = w;
+        if (!ensureGraph(w) || graph == null || graph.hasArrays) return false;
+        int si = graph.indexOf(sheet);
+        if (si < 0) return false;
+        long me = DepGraph.pack(si, r, c);
+        Cell edited = sheet.getIfPresent(r, c);
+        graph.remove(me);
+        if (edited != null && edited.isFormula()) {
+            graph.add(this, si, sheet, r, c, edited.rawContent.substring(1));
+            if (graph.hasArrays) return false;
+        }
+        Set<Long> seeds = new HashSet<>(graph.volatileCells);
+        seeds.add(me);
+        Set<Long> aff = graph.affected(seeds);
+
+        List<Object[]> work = new ArrayList<>(aff.size());
+        Set<Cell> st = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+        boolean[] sheetTouched = new boolean[wb.sheets.size()];
+        for (Long p : aff) {
+            int s = DepGraph.sheetOf(p);
+            if (s >= wb.sheets.size()) return false;
+            Sheet sh = wb.sheets.get(s);
+            int rr = DepGraph.rowOf(p), cc = DepGraph.colOf(p);
+            Cell cell = sh.getIfPresent(rr, cc);
+            sheetTouched[s] = true;
+            if (cell == null) continue;
+            st.add(cell);
+            work.add(new Object[]{sh, cell, rr, cc});
+        }
+        visiting = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+        done = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+        stale = st;
+        trust = false;
+        spilled = false;
+        try {
+            for (Object[] o : work) {
+                try {
+                    evalCell((Sheet) o[0], (Cell) o[1], (Integer) o[2], (Integer) o[3]);
+                } catch (FormulaError ignored) {
+                    // cycle: the cell carries its own error
+                }
+            }
+        } finally {
+            stale = null;
+        }
+        if (spilled) { // an implicit array appeared: values may spill, take the safe full path from now on
+            graph.hasArrays = true;
+            return false;
+        }
+        for (int i = 0; i < sheetTouched.length; i++) if (sheetTouched[i]) wb.sheets.get(i).touch();
+        return true;
     }
 }

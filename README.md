@@ -104,3 +104,13 @@ computes values of type number / text / TRUE-FALSE / error / array / reference /
 
 Notes: names are not part of Undo. Dynamic arrays are saved as classic array formulas, so desktop Excel shows them
 with `{}` braces but the same values.
+
+## Performance (big workbooks)
+
+- **Opens from saved results**: the values stored in the xlsx are shown immediately; formulas are recalculated only
+  when the file has none (or uses TODAY/NOW/RAND).
+- **Opening runs in the background** with an "Opening…" dialog, so the screen never freezes.
+- **Switching sheets does not recalculate.**
+- **Edits recalculate only the changed cell and the cells that depend on it** (a dependency graph is built in small
+  idle slices after opening). Array/spill formulas fall back to a full recalculation.
+- Faster formula parser (no per-token regex) and a large parse cache; faster xlsx reader.

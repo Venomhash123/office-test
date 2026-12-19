@@ -46,6 +46,9 @@ public class Workbook {
         return !(n.equalsIgnoreCase("TRUE") || n.equalsIgnoreCase("FALSE"));
     }
 
+    /** False when every formula already carries a valid computed value (a file just opened with cached results). */
+    public boolean needsRecalc = true;
+
     public Workbook() {
         sheets.add(new Sheet("Sheet1", DEFAULT_ROWS, DEFAULT_COLS));
     }

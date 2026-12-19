@@ -6,6 +6,8 @@ import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.Handler;
+import android.os.Looper;
 import android.graphics.Paint;
 import android.text.Layout;
 import android.text.StaticLayout;
@@ -72,6 +74,33 @@ public class SpreadsheetView extends View {
     private Workbook workbook;
     private Sheet sheet;
     private final FormulaEngine engine = new FormulaEngine();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private List<Sheet> shownSheets = new ArrayList<>();
+    /** Builds the formula dependency graph in small slices while the user looks at the sheet. */
+    private final Runnable graphStep = new Runnable() {
+        @Override
+        public void run() {
+            if (workbook == null) return;
+            boolean done;
+            try {
+                done = engine.buildGraphStep(workbook, 8);
+            } catch (RuntimeException e) {
+                return; // an edit will build it when needed
+            }
+            if (!done) uiHandler.postDelayed(this, 16);
+        }
+    };
+
+    private void scheduleGraph() {
+        uiHandler.removeCallbacks(graphStep);
+        if (workbook != null && !engine.graphReady(workbook)) uiHandler.postDelayed(graphStep, 400);
+    }
+
+    private boolean sameSheets(Workbook wb) {
+        if (shownSheets.size() != wb.sheets.size()) return false;
+        for (int i = 0; i < shownSheets.size(); i++) if (shownSheets.get(i) != wb.sheets.get(i)) return false;
+        return true;
+    }
     private Listener listener;
 
     private float density;
@@ -257,10 +286,14 @@ public class SpreadsheetView extends View {
         extra.clear();
         traceArrows.clear();
         rebuildLayout();
-        engine.recalculate(wb);
+        // A freshly opened file already carries every result: no calculation is needed to show it, and
+        // switching sheets never recalculates.
+        if (wb.needsRecalc || !sameSheets(wb)) engine.recalculate(wb);
+        shownSheets = new ArrayList<>(wb.sheets);
         snapToMerges();
         invalidate();
         notifySelection();
+        scheduleGraph();
     }
 
     public Sheet getSheet() {
@@ -277,6 +310,13 @@ public class SpreadsheetView extends View {
 
     public void recalculate() {
         if (workbook != null) engine.recalculate(workbook);
+        invalidate();
+        scheduleGraph();
+    }
+
+    /** Redraws after a change that cannot alter formulas (formatting, conditional formats). */
+    public void refreshValues() {
+        if (workbook != null) engine.recalculateValues(workbook);
         invalidate();
     }
 
@@ -759,7 +799,13 @@ public class SpreadsheetView extends View {
     public void commitActiveCellContent(String raw) {
         sheet.setRawContent(anchorRow, anchorCol, raw);
         traceArrows.clear();
-        recalculate();
+        // only the edited cell and the formulas that depend on it are recalculated
+        if (workbook != null && engine.recalculateAfterEdit(workbook, sheet, anchorRow, anchorCol)) {
+            invalidate();
+            scheduleGraph();
+        } else {
+            recalculate();
+        }
     }
 
     public void startRangeMode() {
