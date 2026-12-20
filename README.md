@@ -141,8 +141,16 @@ with `{}` braces but the same values.
 - **PivotChart**: column, stacked column, bar, line and pie; tap a category to read its values.
 - **Refresh / Refresh all / Change data source / Options** (name, location, grand totals, subtotals, delete). Inserting or deleting rows and columns in the source moves the source range along. Undo / redo covers every pivot change.
 
-Honest notes:
-- A pivot table is saved inside the .xlsx in OfficeLite's own part (`xl/officelite-pivots.xml`), so OfficeLite reopens it live. Excel / WPS see ordinary cells with the values, not a native PivotTable.
-- The PivotChart is a viewer dialog; it is not an embedded sheet object and is not saved in the xlsx.
-- Slicers and the timeline are dialogs, not floating objects on the sheet.
+### Pivot tables in the xlsx file
+- Every pivot table is written as a **native PivotTable** (pivotCacheDefinition, pivotCacheRecords, pivotTable parts), marked "refresh on load", so Excel, WPS and LibreOffice open it as a real, editable PivotTable (fields, grouping, filters, show-values-as, sort, grand totals). OfficeLite also keeps its own part (`xl/officelite-pivots.xml`) and reopens the pivot live from it.
+- Slicers and timelines are saved as **page filters** of the PivotTable (the hidden items / date range), so Excel shows the same filtered data. Excel's own slicer objects are not written.
+- Verified here with LibreOffice (opens the file, rebuilds the pivot from the cache and gets the same numbers) and openpyxl (parses every part). Not tested in Microsoft Excel itself.
+
+### Objects on the sheet
+- **Insert chart on sheet** (Pivot tab, or "Insert on sheet" in the PivotChart dialog): column, stacked column, bar, line or pie chart floating next to the pivot table. Tap to select, drag to move, drag the corner to resize, long-press for chart type / delete. It follows the table when the pivot refreshes and is saved in the xlsx as a native chart linked to the pivot cells (when the cells are contiguous).
+- **Slicer and timeline panels** float over the sheet: tap an item to filter, tap again to unfilter, the red cross clears. A timeline selects months / days / years; tap a period to select it, tap another to extend the range. Move and resize like a chart.
+- All of it takes part in undo / redo and moves when rows or columns are inserted or deleted.
+
+Notes:
+- Excel / WPS see charts and pivot tables as native objects; slicers become page filters there.
 - The pivot output is not recalculated while you edit the source; use Refresh (or Refresh all).

@@ -22,6 +22,7 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import com.officelite.app.core.FloatObj;
 import com.officelite.app.core.Pivot;
 import com.officelite.app.core.Sheet;
 import com.officelite.app.core.Workbook;
@@ -945,8 +946,106 @@ public final class PivotDialogs {
                 public void onNothingSelected(AdapterView<?> parent) {
                 }
             });
-            new AlertDialog.Builder(c).setTitle("PivotChart").setView(box).setPositiveButton("Close", null).show();
+            new AlertDialog.Builder(c).setTitle("PivotChart").setView(box).setPositiveButton("Close", null)
+                    .setNeutralButton("Insert on sheet", (d, w) -> insertChartOnSheet(h, ref, type.getSelectedItemPosition())).show();
         });
+    }
+
+    /** Puts a chart object next to the pivot table; it is saved with the workbook and follows the table. */
+    static void insertChartOnSheet(final Host h, final Ref ref, final int type) {
+        h.before(false);
+        FloatObj o = ref.p.ensureChart(h.workbook(), ref.host);
+        o.ctype = type;
+        h.changed(true);
+        h.toast("Chart added next to the table. Tap it to select, then drag to move or drag the corner to resize. Long-press for options.");
+    }
+
+    public static void insertChart(final Host h) {
+        withPivot(h, ref -> {
+            if (ref.p.values.isEmpty() || (ref.p.rows.isEmpty() && ref.p.cols.isEmpty())) {
+                h.toast("Add a field to Values and a field to Rows first");
+                return;
+            }
+            insertChartOnSheet(h, ref, PivotChartView.COLUMN);
+        });
+    }
+
+    private static Pivot pivotNamed(Sheet host, String name) {
+        for (Pivot p : host.pivots) if (p.name.equals(name)) return p;
+        return null;
+    }
+
+    /** A slicer item, timeline period or clear button on the sheet was tapped. */
+    public static void floatEdit(final Host h, final FloatObj o, final int action, final int index, final double a, final double b) {
+        Pivot p = pivotNamed(h.sheet(), o.pivot);
+        if (p == null) return;
+        final Ref ref = new Ref(h.sheet(), p);
+        final int col = o.srcCol;
+        final String label = index >= 0 && index < o.items.size() ? o.items.get(index).toLowerCase(Locale.ROOT) : "";
+        edit(h, ref, t -> {
+            if (o.kind == FloatObj.SLICER) {
+                Pivot.Slicer s = t.slicerFor(col);
+                if (s == null) return;
+                if (action == FloatLayer.A_CLEAR) s.hidden.clear();
+                else if (action == FloatLayer.A_TOGGLE && !s.hidden.remove(label)) s.hidden.add(label);
+            } else if (o.kind == FloatObj.TIMELINE) {
+                Pivot.Timeline tl = t.timelineFor(col);
+                if (tl == null) return;
+                if (action == FloatLayer.A_CLEAR) {
+                    tl.from = Double.NaN;
+                    tl.to = Double.NaN;
+                } else if (action == FloatLayer.A_RANGE) {
+                    tl.from = a;
+                    tl.to = b;
+                }
+            }
+        });
+    }
+
+    /** Long-press menu of a chart / slicer / timeline on the sheet. */
+    public static void floatMenu(final Host h, final FloatObj o) {
+        final Context c = h.ctx();
+        final List<String> items = new ArrayList<>();
+        if (o.kind == FloatObj.CHART) items.add("Chart type\u2026");
+        else items.add("Clear filter");
+        items.add(o.kind == FloatObj.CHART ? "Delete chart" : o.kind == FloatObj.SLICER ? "Delete slicer" : "Delete timeline");
+        new AlertDialog.Builder(c).setTitle(o.name).setItems(namesOf(items), (d, which) -> {
+            if (which == 0) {
+                if (o.kind == FloatObj.CHART) {
+                    new AlertDialog.Builder(c).setTitle("Chart type").setItems(PivotChartView.TYPE_NAMES, (d2, t) -> {
+                        h.before(false);
+                        o.ctype = t;
+                        h.changed(false);
+                    }).show();
+                } else {
+                    floatEdit(h, o, FloatLayer.A_CLEAR, 0, 0, 0);
+                }
+            } else if (o.kind == FloatObj.CHART) {
+                h.before(false);
+                h.sheet().floats.remove(o);
+                h.changed(false);
+            } else {
+                Pivot p = pivotNamed(h.sheet(), o.pivot);
+                if (p == null) {
+                    h.before(false);
+                    h.sheet().floats.remove(o);
+                    h.changed(false);
+                    return;
+                }
+                final int col = o.srcCol;
+                final boolean slicer = o.kind == FloatObj.SLICER;
+                edit(h, new Ref(h.sheet(), p), t -> {
+                    List<?> l = slicer ? t.slicers : t.timelines;
+                    for (int i = l.size() - 1; i >= 0; i--) {
+                        int cc = slicer ? t.slicers.get(i).col : t.timelines.get(i).col;
+                        if (cc == col) {
+                            if (slicer) t.slicers.remove(i);
+                            else t.timelines.remove(i);
+                        }
+                    }
+                });
+            }
+        }).show();
     }
 
     // ================= refresh / change data source / options =================
@@ -1092,6 +1191,7 @@ public final class PivotDialogs {
                             h.before(false);
                             ref.p.clear(ref.host);
                             ref.host.pivots.remove(ref.p);
+                            for (int k = ref.host.floats.size() - 1; k >= 0; k--) if (ref.host.floats.get(k).pivot.equals(ref.p.name)) ref.host.floats.remove(k);
                             h.changed(true);
                             h.toast("Pivot table deleted");
                         }).show()).create();
@@ -1116,14 +1216,18 @@ public final class PivotDialogs {
                 return;
             }
             final String fnm = nm;
-            if (edit(h, ref, t -> {
+            final String oldName = ref.p.name;
+            for (FloatObj f : ref.host.floats) if (f.pivot.equals(oldName)) f.pivot = fnm;
+            boolean okEdit = edit(h, ref, t -> {
                 t.name = fnm;
                 t.destRow = dd[0];
                 t.destCol = dd[1];
                 t.grandRows = gr.isChecked();
                 t.grandCols = gc.isChecked();
                 t.subtotals = st.isChecked();
-            })) {
+            });
+            if (!okEdit) for (FloatObj f : ref.host.floats) if (f.pivot.equals(fnm)) f.pivot = oldName;
+            if (okEdit) {
                 d.dismiss();
                 h.select(ref.p.destRow, ref.p.destCol, ref.p.destRow, ref.p.destCol);
             }

@@ -43,6 +43,7 @@ import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.FormulaTrace;
 import com.officelite.app.core.FunctionCatalog;
 import com.officelite.app.core.RangeOps;
+import com.officelite.app.core.FloatObj;
 import com.officelite.app.core.Sheet;
 import com.officelite.app.core.UndoManager;
 import com.officelite.app.core.Workbook;
@@ -157,6 +158,21 @@ public class SheetActivity extends AppCompatActivity {
             @Override
             public void onFillRequested(int r0, int c0, int r1, int c1, int dir, int count) {
                 doFill(r0, c0, r1, c1, dir, count);
+            }
+
+            @Override
+            public void onFloatEdit(FloatObj o, int action, int index, double a, double b) {
+                PivotDialogs.floatEdit(pivotHost, o, action, index, a, b);
+            }
+
+            @Override
+            public void onFloatMenu(FloatObj o) {
+                PivotDialogs.floatMenu(pivotHost, o);
+            }
+
+            @Override
+            public void onFloatMoved() {
+                markDirty();
             }
         });
         cellRefLabel.setOnClickListener(v -> showGoTo());
@@ -623,6 +639,7 @@ public class SheetActivity extends AppCompatActivity {
         pivot.separator();
         pivot.button("Slicers & timeline\u2026", () -> PivotDialogs.slicers(pivotHost));
         pivot.button("PivotChart\u2026", () -> PivotDialogs.chart(pivotHost));
+        pivot.button("Insert chart on sheet", () -> PivotDialogs.insertChart(pivotHost));
         pivot.separator();
         pivot.button("Refresh", () -> PivotDialogs.refresh(pivotHost));
         pivot.button("Refresh all", () -> PivotDialogs.refreshAll(pivotHost));

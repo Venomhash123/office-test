@@ -330,6 +330,184 @@ public final class Pivot {
         return desc && !(a.blank && b.blank) ? -c : c;
     }
 
+    /** Fixes automatic number ranges (start at the smallest value of the data); called before every build. */
+    public void prepare(Workbook wb) {
+        for (List<Field> fl : java.util.Arrays.asList(rows, cols, filters)) {
+            for (Field f : fl) {
+                if (f.group == G_NUMBER && f.autoRange) {
+                    double[] nr = numberRange(wb, f.col);
+                    if (nr != null) {
+                        double step = f.gStep > 0 ? f.gStep : 1;
+                        f.gStart = Math.floor(nr[0] / step) * step;
+                        f.gEnd = nr[1];
+                    }
+                }
+            }
+        }
+    }
+
+    /** Item text of a source cell for a field (grouping applied), as shown in the table. */
+    public static String itemLabel(Field f, Cell c) {
+        return itemOf(f, c).label;
+    }
+
+    /** Item text of a number for a number-grouped field. */
+    public static String labelForNumber(Field f, double v) {
+        Cell c = new Cell(fmtNum(v));
+        c.isNumeric = true;
+        c.computedNumber = v;
+        return itemOf(f, c).label;
+    }
+
+    /** Rows above the table body taken by filters, slicers and timelines (including the blank row). */
+    public int filterAreaRows() {
+        int n = filters.size() + slicers.size() + timelines.size();
+        return n > 0 ? n + 1 : 0;
+    }
+
+    private Slicer slicerOf(int col) {
+        for (Slicer s : slicers) if (s.col == col) return s;
+        return null;
+    }
+
+    private Timeline timelineOf(int col) {
+        for (Timeline t : timelines) if (t.col == col) return t;
+        return null;
+    }
+
+    private FloatObj floatOf(Sheet host, int kind, int col) {
+        for (FloatObj o : host.floats) if (o.pivot.equals(name) && o.kind == kind && (kind == FloatObj.CHART || o.srcCol == col)) return o;
+        return null;
+    }
+
+    /** Next free spot to the right of the table for a new object of the given height (dp). */
+    private void place(Sheet host, FloatObj o) {
+        int row = lastRect == null ? destRow : lastRect[0];
+        int col = lastRect == null ? destCol + 4 : lastRect[3] + 2;
+        for (FloatObj f : host.floats) {
+            if (f == o || !f.pivot.equals(name)) continue;
+            row = Math.max(row, f.row + (int) Math.ceil((f.offY + f.h) / 20.0) + 1);
+        }
+        o.row = row;
+        o.col = col;
+    }
+
+    /** Keeps the slicer / timeline panels and charts of this pivot in step with its definition and data. */
+    void refreshFloats(Workbook wb, Sheet host, Grid g) {
+        for (java.util.Iterator<FloatObj> it = host.floats.iterator(); it.hasNext(); ) {
+            FloatObj o = it.next();
+            if (!o.pivot.equals(name)) continue;
+            if ((o.kind == FloatObj.SLICER && slicerOf(o.srcCol) == null) || (o.kind == FloatObj.TIMELINE && timelineOf(o.srcCol) == null)) it.remove();
+        }
+        for (Slicer s : slicers) {
+            if (floatOf(host, FloatObj.SLICER, s.col) != null) continue;
+            FloatObj o = new FloatObj();
+            o.kind = FloatObj.SLICER;
+            o.pivot = name;
+            o.srcCol = s.col;
+            o.name = s.name;
+            o.w = 200;
+            o.h = 190;
+            place(host, o);
+            host.floats.add(o);
+        }
+        for (Timeline t : timelines) {
+            if (floatOf(host, FloatObj.TIMELINE, t.col) != null) continue;
+            FloatObj o = new FloatObj();
+            o.kind = FloatObj.TIMELINE;
+            o.pivot = name;
+            o.srcCol = t.col;
+            o.name = t.name;
+            o.w = 360;
+            o.h = 120;
+            place(host, o);
+            host.floats.add(o);
+        }
+        for (FloatObj o : host.floats) {
+            if (!o.pivot.equals(name)) continue;
+            if (o.kind == FloatObj.CHART) {
+                o.title = name;
+                o.cats = new ArrayList<>(g.chartCategories);
+                o.series = new ArrayList<>(g.chartSeries);
+                o.data = new ArrayList<>();
+                for (double[] d : g.chartData) o.data.add(d.clone());
+                o.catRange = null;
+                o.valRanges = new ArrayList<>();
+                int n = g.chartRows.size();
+                boolean contiguous = n > 0;
+                for (int i = 1; i < n && contiguous; i++) contiguous = g.chartRows.get(i) == g.chartRows.get(i - 1) + 1;
+                if (contiguous) {
+                    if (rows.size() == 1) {
+                        o.catRange = new int[]{destRow + g.chartRows.get(0), destCol, destRow + g.chartRows.get(n - 1), destCol};
+                    }
+                    for (int sIdx = 0; sIdx < g.chartCols.size(); sIdx++) {
+                        int c = destCol + g.chartCols.get(sIdx);
+                        o.valRanges.add(new int[]{destRow + g.chartRows.get(0), c, destRow + g.chartRows.get(n - 1), c});
+                    }
+                } else {
+                    for (int sIdx = 0; sIdx < g.chartCols.size(); sIdx++) o.valRanges.add(null);
+                }
+            } else if (o.kind == FloatObj.SLICER) {
+                Field tmp = new Field();
+                tmp.col = o.srcCol;
+                o.items = itemLabels(wb, tmp);
+                Slicer s = slicerOf(o.srcCol);
+                if (s != null) o.name = s.name;
+            } else {
+                double[] nr = dateRange(wb, o.srcCol);
+                o.tMin = nr == null ? Double.NaN : nr[0];
+                o.tMax = nr == null ? Double.NaN : nr[1];
+                Timeline t = timelineOf(o.srcCol);
+                if (t != null) o.name = t.name;
+            }
+        }
+    }
+
+    /** Earliest and latest date of a source column {min, max} (whole days), or null. */
+    public double[] dateRange(Workbook wb, int col) {
+        double[] r = numberRange(wb, col);
+        return r == null ? null : new double[]{Math.floor(r[0]), Math.floor(r[1])};
+    }
+
+    /** Creates the chart object of this pivot on the host sheet (or returns the existing one). */
+    public FloatObj ensureChart(Workbook wb, Sheet host) {
+        FloatObj o = floatOf(host, FloatObj.CHART, 0);
+        if (o == null) {
+            o = new FloatObj();
+            o.kind = FloatObj.CHART;
+            o.pivot = name;
+            o.name = name + " chart";
+            o.w = 400;
+            o.h = 260;
+            place(host, o);
+            host.floats.add(o);
+        }
+        Grid g = build(wb);
+        if (g.error == null) refreshFloats(wb, host, g);
+        return o;
+    }
+
+    /** Serial number of a calendar date. */
+    public static double serial(int y, int m, int d) {
+        return (double) (FormulaEngine.daysFromCivil(y, m, d) + FnMath.EPOCH);
+    }
+
+    /** {year, month, day} of a serial number. */
+    public static int[] ymd(double serial) {
+        long[] r = FormulaEngine.civilFromDays((long) Math.floor(serial) - FnMath.EPOCH);
+        return new int[]{(int) r[0], (int) r[1], (int) r[2]};
+    }
+
+    /** Pivot slicer of a source column, or null. */
+    public Slicer slicerFor(int col) {
+        return slicerOf(col);
+    }
+
+    /** Pivot timeline of a source column, or null. */
+    public Timeline timelineFor(int col) {
+        return timelineOf(col);
+    }
+
     /** A number without a trailing .0 (for edit boxes). */
     public static String fmtPlain(double v) {
         return fmtNum(v);
@@ -447,6 +625,8 @@ public final class Pivot {
         public List<String> chartCategories = new ArrayList<>();
         public List<String> chartSeries = new ArrayList<>();
         public List<double[]> chartData = new ArrayList<>();
+        /** Grid rows of the chart categories and grid columns of the chart series (relative to the table's top-left cell). */
+        public List<Integer> chartRows = new ArrayList<>(), chartCols = new ArrayList<>();
         public String error;
 
         Grid(int r, int c) {
@@ -486,19 +666,7 @@ public final class Pivot {
         if (s == null) return error("The source sheet \"" + srcSheet + "\" no longer exists.");
         if (src[2] <= src[0]) return error("The source range needs a header row and at least one record.");
         final int R = rows.size(), C = cols.size(), V = values.size();
-        // automatic number ranges start at the smallest value of the data
-        for (List<Field> fl : java.util.Arrays.asList(rows, cols, filters)) {
-            for (Field f : fl) {
-                if (f.group == G_NUMBER && f.autoRange) {
-                    double[] nr = numberRange(wb, f.col);
-                    if (nr != null) {
-                        double step = f.gStep > 0 ? f.gStep : 1;
-                        f.gStart = Math.floor(nr[0] / step) * step;
-                        f.gEnd = nr[1];
-                    }
-                }
-            }
-        }
+        prepare(wb);
         // ---- select the records ----
         List<Integer> recs = new ArrayList<>();
         Item[][] rowItems = new Item[src[2] - src[0]][];
@@ -794,6 +962,7 @@ public final class Pivot {
             StringBuilder cat = new StringBuilder();
             for (int j = 0; j < R; j++) cat.append(j > 0 ? " / " : "").append(rsp.tuple[j].label);
             g.chartCategories.add(R == 0 ? "Total" : cat.toString());
+            g.chartRows.add(dr0 + i);
         }
         for (int k = 0; k < cs.size(); k++) {
             Spec csp = cs.get(k);
@@ -803,6 +972,7 @@ public final class Pivot {
                 for (int j = 0; j < C; j++) nm.append(j > 0 ? " / " : "").append(csp.tuple[j].label);
                 if (V > 1 || C == 0) nm.append(nm.length() > 0 ? " - " : "").append(V == 0 ? "Count" : values.get(v).name);
                 g.chartSeries.add(nm.toString());
+                g.chartCols.add(rowLabelCols + k * perCol + v);
                 double[] ser = new double[g.chartCategories.size()];
                 int ci = 0;
                 for (int i = 0; i < rs.size(); i++) {
@@ -951,6 +1121,7 @@ public final class Pivot {
             }
         }
         lastRect = new int[]{destRow, destCol, r1, c1};
+        refreshFloats(wb, host, g);
         host.touch();
         return null;
     }

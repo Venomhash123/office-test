@@ -61,22 +61,39 @@ public class XlsxWriter {
         xfs.add(new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
 
         List<String> names = uniqueNames(wb);
+        parts = new XlsxParts(wb.sheets.size());
+        if (!valuesOnly) {
+            PivotXlsx.add(wb, names, parts);
+            FloatXlsx.add(wb, names, parts);
+        }
         List<String> sheetXml = new ArrayList<>();
-        for (Sheet s : wb.sheets) sheetXml.add(sheetXml(s, valuesOnly));
+        for (int i = 0; i < wb.sheets.size(); i++) {
+            sheetIdx = i;
+            sheetXml.add(sheetXml(wb.sheets.get(i), valuesOnly));
+        }
 
         ZipOutputStream zip = new ZipOutputStream(out);
         put(zip, "[Content_Types].xml", contentTypes(wb.sheets.size()));
         put(zip, "_rels/.rels", ROOT_RELS);
         put(zip, "xl/workbook.xml", workbookXml(names, wb));
         put(zip, "xl/_rels/workbook.xml.rels", workbookRels(wb.sheets.size()));
+        for (java.util.Map.Entry<String, String> en : parts.files.entrySet()) put(zip, en.getKey(), en.getValue());
+        for (java.util.Map.Entry<Integer, List<String[]>> en : parts.sheetRels().entrySet()) {
+            put(zip, "xl/worksheets/_rels/sheet" + (en.getKey() + 1) + ".xml.rels", XlsxParts.relsXml(en.getValue()));
+        }
         put(zip, "xl/styles.xml", stylesXml());
         for (int i = 0; i < sheetXml.size(); i++) {
             put(zip, "xl/worksheets/sheet" + (i + 1) + ".xml", sheetXml.get(i));
         }
         String pivots = Pivot.writeAll(wb);
         if (pivots != null) put(zip, "xl/officelite-pivots.xml", pivots);
+        String floats = valuesOnly ? null : FloatObj.writeAll(wb);
+        if (floats != null) put(zip, "xl/officelite-floats.xml", floats);
         zip.finish();
     }
+
+    private XlsxParts parts = new XlsxParts(0);
+    private int sheetIdx;
 
     private List<String> uniqueNames(Workbook wb) {
         List<String> names = new ArrayList<>();
@@ -106,7 +123,7 @@ public class XlsxWriter {
 
     private String sheetXml(Sheet sheet, boolean valuesOnly) {
         StringBuilder sb = new StringBuilder(HEAD);
-        sb.append("<worksheet xmlns=\"").append(NS).append("\">");
+        sb.append("<worksheet xmlns=\"").append(NS).append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
         if (!sheet.summaryBelow || !sheet.summaryRight) {
             sb.append("<sheetPr><outlinePr summaryBelow=\"").append(sheet.summaryBelow ? 1 : 0)
                     .append("\" summaryRight=\"").append(sheet.summaryRight ? 1 : 0).append("\"/></sheetPr>");
@@ -189,6 +206,7 @@ public class XlsxWriter {
         }
         condXml(sb, sheet);
         validationXml(sb, sheet);
+        sb.append(parts.tailOf(sheetIdx));
         sb.append("</worksheet>");
         return sb.toString();
     }
@@ -835,7 +853,7 @@ public class XlsxWriter {
             }
             sb.append("</definedNames>");
         }
-        sb.append("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>");
+        sb.append("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/>").append(parts.workbookTail).append("</workbook>");
         return sb.toString();
     }
 
@@ -849,7 +867,11 @@ public class XlsxWriter {
         }
         sb.append("<Relationship Id=\"rId").append(n + 1).append("\" ")
                 .append("Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" ")
-                .append("Target=\"styles.xml\"/></Relationships>");
+                .append("Target=\"styles.xml\"/>");
+        for (String[] r : parts.workbookRels) {
+            sb.append("<Relationship Id=\"").append(r[0]).append("\" Type=\"").append(r[1]).append("\" Target=\"").append(r[2]).append("\"/>");
+        }
+        sb.append("</Relationships>");
         return sb.toString();
     }
 
@@ -863,6 +885,9 @@ public class XlsxWriter {
         for (int i = 1; i <= n; i++) {
             sb.append("<Override PartName=\"/xl/worksheets/sheet").append(i)
                     .append(".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
+        }
+        for (String[] o : parts.overrides) {
+            sb.append("<Override PartName=\"").append(o[0]).append("\" ContentType=\"").append(o[1]).append("\"/>");
         }
         sb.append("</Types>");
         return sb.toString();

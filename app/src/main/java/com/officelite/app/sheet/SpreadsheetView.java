@@ -28,7 +28,9 @@ import com.officelite.app.core.DataFilter;
 import com.officelite.app.core.DataValidation;
 import com.officelite.app.core.Outline;
 import com.officelite.app.core.FillSeries;
+import com.officelite.app.core.FloatObj;
 import com.officelite.app.core.FormulaEngine;
+import com.officelite.app.core.Pivot;
 import com.officelite.app.core.Sheet;
 import com.officelite.app.core.Workbook;
 
@@ -76,6 +78,18 @@ public class SpreadsheetView extends View {
         /** The drop-down arrow of the active cell (list validation) was tapped. */
         default void onValidationArrow(int row, int col) {
         }
+
+        /** A slicer item, timeline period or clear button on the sheet was tapped (see FloatLayer.A_*). */
+        default void onFloatEdit(FloatObj o, int action, int index, double a, double b) {
+        }
+
+        /** Long press on a chart / slicer / timeline floating over the sheet. */
+        default void onFloatMenu(FloatObj o) {
+        }
+
+        /** A floating object was moved or resized (the sheet content changed, mark the file dirty). */
+        default void onFloatMoved() {
+        }
     }
 
     public static final float MIN_ZOOM = 0.4f, MAX_ZOOM = 3f;
@@ -113,6 +127,73 @@ public class SpreadsheetView extends View {
         return true;
     }
     private Listener listener;
+    private FloatLayer floatLayer;
+
+    /** The object (chart / slicer / timeline) selected on the sheet, or null. */
+    public FloatObj selectedFloat() {
+        return floatLayer == null ? null : floatLayer.selected();
+    }
+
+    private FloatLayer floats() {
+        if (floatLayer == null) {
+            floatLayer = new FloatLayer(new FloatLayer.Geo() {
+                @Override
+                public float x(int col) {
+                    return X(col);
+                }
+
+                @Override
+                public float y(int row) {
+                    return Y(row);
+                }
+
+                @Override
+                public int colAt(float x) {
+                    return SpreadsheetView.this.colAt(x);
+                }
+
+                @Override
+                public int rowAt(float y) {
+                    return SpreadsheetView.this.rowAt(y);
+                }
+
+                @Override
+                public float unit() {
+                    return density * zoom;
+                }
+            }, new FloatLayer.Callback() {
+                @Override
+                public void before() {
+                    SpreadsheetView.this.before();
+                }
+
+                @Override
+                public void changed(boolean persistent) {
+                    if (persistent && listener != null) listener.onFloatMoved();
+                    invalidate();
+                }
+
+                @Override
+                public void edit(FloatObj o, int action, int index, double a, double b) {
+                    if (listener != null) listener.onFloatEdit(o, action, index, a, b);
+                }
+
+                @Override
+                public void menu(FloatObj o) {
+                    if (listener != null) listener.onFloatMenu(o);
+                }
+
+                @Override
+                public Pivot pivotOf(FloatObj o) {
+                    if (sheet == null) return null;
+                    for (Pivot p : sheet.pivots) if (p.name.equals(o.pivot)) return p;
+                    return null;
+                }
+            }, density);
+            floatLayer.setSheet(sheet);
+        }
+        return floatLayer;
+    }
 
     private float density;
     private float headerW, headerH, textPx, pad;
@@ -273,6 +354,10 @@ public class SpreadsheetView extends View {
 
             @Override
             public void onLongPress(MotionEvent e) {
+                if (floatLayer != null && floatLayer.any() && e.getX() > headerW && e.getY() > headerH && floatLayer.longPress(e.getX(), e.getY())) {
+                    invalidate();
+                    return;
+                }
                 if (resizingCol < 0 && resizingRow < 0) startDragSelect(e.getX(), e.getY());
             }
         });
@@ -294,6 +379,7 @@ public class SpreadsheetView extends View {
     public void setData(Workbook wb, Sheet s) {
         this.workbook = wb;
         this.sheet = s;
+        if (floatLayer != null) floatLayer.setSheet(s);
         anchorRow = curRow = 0;
         anchorCol = curCol = 0;
         offX = offY = 0;
@@ -1164,6 +1250,10 @@ public class SpreadsheetView extends View {
 
     private void handleTap(float x, float y) {
         if (sheet == null) return;
+        if (floatLayer != null && floatLayer.any() && x > headerW && y > headerH && floatLayer.tap(x, y)) {
+            invalidate();
+            return;
+        }
         if (handleOverlayTap(x, y)) return;
         boolean inColHeader = y < headerH, inRowHeader = x < headerW;
         if (inColHeader && inRowHeader) {
@@ -1322,6 +1412,10 @@ public class SpreadsheetView extends View {
                 finishFill();
                 return true;
             }
+            return true;
+        }
+        if (floatLayer != null && floatLayer.any() && ev.getPointerCount() == 1 && floatLayer.touch(ev)) {
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             return true;
         }
         scaleDetector.onTouchEvent(ev);
@@ -1919,6 +2013,7 @@ public class SpreadsheetView extends View {
             canvas.drawRect(hx - hs, hy - hs, hx + hs, hy + hs, fill);
         }
         drawDataOverlays(canvas, firstCol, lastCol, firstRow, lastRow);
+        if (sheet.floats.size() > 0) floats().draw(canvas, w, h);
         drawTraceArrows(canvas, w, h);
         canvas.restore();
 
