@@ -39,6 +39,10 @@ public class Sheet {
     public final Map<Integer, Integer> rowLevel = new HashMap<>(), colLevel = new HashMap<>();
     public final Set<Integer> collapsedRows = new HashSet<>(), collapsedCols = new HashSet<>();
     public boolean summaryBelow = true, summaryRight = true;
+    /** Pivot tables that live on this sheet. */
+    public final List<Pivot> pivots = new ArrayList<>();
+    /** The row/column edit that last restructured this sheet: {1 = rows else 0, at, n, 1 = insert else 0}. */
+    public int[] lastStruct;
 
     /** The validation rule that covers the cell, or null. */
     public DataValidation validationAt(int row, int col) {
@@ -62,6 +66,8 @@ public class Sheet {
         collapsedCols.addAll(o.collapsedCols);
         summaryBelow = o.summaryBelow;
         summaryRight = o.summaryRight;
+        pivots.clear();
+        for (Pivot p : o.pivots) pivots.add(p.copy());
     }
 
     /** Style template for a cell that has no stored data (column style wins over row style), or null. */
@@ -332,6 +338,8 @@ public class Sheet {
         for (int i = 0; i < validations.size(); i++) {
             if (!validations.get(i).key().equals(d.validations.get(i).key())) return false;
         }
+        if (pivots.size() != d.pivots.size()) return false;
+        for (int i = 0; i < pivots.size(); i++) if (!pivots.get(i).sig().equals(d.pivots.get(i).sig())) return false;
         return rowLevel.equals(d.rowLevel) && colLevel.equals(d.colLevel) && collapsedRows.equals(d.collapsedRows)
                 && collapsedCols.equals(d.collapsedCols) && summaryBelow == d.summaryBelow && summaryRight == d.summaryRight;
     }
@@ -691,6 +699,22 @@ public class Sheet {
                 }
             }
         }
+        // pivot tables: source range and output position follow the edit
+        for (Iterator<Pivot> it = pivots.iterator(); it.hasNext(); ) {
+            Pivot p = it.next();
+            if (p.srcSheet.equalsIgnoreCase(name) && !adjustBlock(p.src, rows, at, n, insert)) {
+                it.remove();
+                continue;
+            }
+            if (p.lastRect != null) {
+                if (adjustBlock(p.lastRect, rows, at, n, insert)) {
+                    p.destRow = p.lastRect[0];
+                    p.destCol = p.lastRect[1];
+                } else {
+                    p.lastRect = null;
+                }
+            }
+        }
         // validations
         for (Iterator<DataValidation> it = validations.iterator(); it.hasNext(); ) {
             DataValidation v = it.next();
@@ -747,6 +771,7 @@ public class Sheet {
         restructureRules(rows, at, n, insert, op);
         restructureData(rows, at, n, insert, op);
         lastOp = op;
+        lastStruct = new int[]{rows ? 1 : 0, at, n, insert ? 1 : 0};
         Map<Long, Cell> moved = new HashMap<>();
         for (Map.Entry<Long, Cell> e : cells.entrySet()) {
             int r = rowOf(e.getKey()), c = colOf(e.getKey());
@@ -770,6 +795,16 @@ public class Sheet {
         }
         cells.clear();
         cells.putAll(moved);
+    }
+
+    /** Moves the source range of pivots on this sheet that read from the edited sheet. */
+    public void applyPivotSources(Sheet edited) {
+        int[] st = edited.lastStruct;
+        if (st == null || edited == this) return;
+        for (Iterator<Pivot> it = pivots.iterator(); it.hasNext(); ) {
+            Pivot p = it.next();
+            if (p.srcSheet.equalsIgnoreCase(edited.name) && !adjustBlock(p.src, st[0] == 1, st[1], st[2], st[3] == 1)) it.remove();
+        }
     }
 
     /** Fixes references that point at sheet `target` (written Sheet!A1) after it was restructured. */

@@ -615,6 +615,20 @@ public class SheetActivity extends AppCompatActivity {
         data.button("Clear", this::clearSelection);
         data.button("Functions", this::showFunctions);
 
+        Ribbon.Page pivot = ribbon.page("Pivot");
+        pivot.button("New pivot table\u2026", () -> PivotDialogs.create(pivotHost));
+        pivot.button("Fields\u2026", () -> PivotDialogs.fieldsPane(pivotHost));
+        pivot.button("Value settings\u2026", () -> PivotDialogs.valueSettings(pivotHost));
+        pivot.button("Group\u2026", () -> PivotDialogs.groupDialog(pivotHost));
+        pivot.separator();
+        pivot.button("Slicers & timeline\u2026", () -> PivotDialogs.slicers(pivotHost));
+        pivot.button("PivotChart\u2026", () -> PivotDialogs.chart(pivotHost));
+        pivot.separator();
+        pivot.button("Refresh", () -> PivotDialogs.refresh(pivotHost));
+        pivot.button("Refresh all", () -> PivotDialogs.refreshAll(pivotHost));
+        pivot.button("Change data source\u2026", () -> PivotDialogs.changeSource(pivotHost));
+        pivot.button("Options / delete\u2026", () -> PivotDialogs.options(pivotHost));
+
         Ribbon.Page view = ribbon.page("View");
         view.button("Zoom \u2212", () -> grid.zoomBy(1f / 1.2f));
         zoomButton = view.button("100%", () -> grid.setZoom(1f));
@@ -1125,6 +1139,77 @@ public class SheetActivity extends AppCompatActivity {
         @Override
         public void circles(List<int[]> cells) {
             grid.setInvalidCircles(cells);
+        }
+    };
+
+    private final PivotDialogs.Host pivotHost = new PivotDialogs.Host() {
+        @Override
+        public Sheet newSheet() {
+            Sheet s = workbook.addSheet();
+            markDirty();
+            grid.setData(workbook, s);
+            rebuildTabs();
+            return s;
+        }
+
+        @Override
+        public Context ctx() {
+            return dataHost.ctx();
+        }
+
+        @Override
+        public Workbook workbook() {
+            return dataHost.workbook();
+        }
+
+        @Override
+        public Sheet sheet() {
+            return dataHost.sheet();
+        }
+
+        @Override
+        public FormulaEngine engine() {
+            return dataHost.engine();
+        }
+
+        @Override
+        public int activeRow() {
+            return dataHost.activeRow();
+        }
+
+        @Override
+        public int activeCol() {
+            return dataHost.activeCol();
+        }
+
+        @Override
+        public List<int[]> selection() {
+            return dataHost.selection();
+        }
+
+        @Override
+        public void before(boolean allSheets) {
+            dataHost.before(allSheets);
+        }
+
+        @Override
+        public void changed(boolean layout) {
+            dataHost.changed(layout);
+        }
+
+        @Override
+        public void toast(String s) {
+            dataHost.toast(s);
+        }
+
+        @Override
+        public void select(int r0, int c0, int r1, int c1) {
+            dataHost.select(r0, c0, r1, c1);
+        }
+
+        @Override
+        public void circles(List<int[]> cells) {
+            dataHost.circles(cells);
         }
     };
 

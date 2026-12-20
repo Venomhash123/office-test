@@ -131,3 +131,18 @@ with `{}` braces but the same values.
   rows and columns (levels, +/- buttons in the margin, Level 1/2/3, Hide / Show detail).
 - Filters, validation and outlines are saved to and loaded from xlsx. SUBTOTAL ignores filtered rows and nested
   subtotals.
+
+## Pivot tables (Pivot tab)
+- **New pivot table**: source range (defaults to the current region) on any sheet; put it on a new sheet or at a cell of this sheet.
+- **Fields pane**: tick a field to add it (numbers go to Values, the rest to Rows), or use **+ Add** per area: Filters, Columns, Rows, Values. Reorder with the arrows, move between areas from the field menu. Several fields per area, nested row/column fields with subtotals and grand totals.
+- **Value field settings**: Sum, Count, Average, Max, Min, Product, Count Numbers, StdDev, StdDevP, Var, VarP; show values as % of grand / row / column total, running total, difference from previous, rank; custom name and number format. Several value fields at once.
+- **Field settings**: sort A-Z / Z-A / by value, subtotals on or off, show or hide single items, **grouping** of dates (years, quarters, months, days) and numbers (start / end / by).
+- **Slicers and Timeline**: slicer = choose the items of any field that feed the table; timeline = from / to date on a date field. Their state is shown in filter rows above the table.
+- **PivotChart**: column, stacked column, bar, line and pie; tap a category to read its values.
+- **Refresh / Refresh all / Change data source / Options** (name, location, grand totals, subtotals, delete). Inserting or deleting rows and columns in the source moves the source range along. Undo / redo covers every pivot change.
+
+Honest notes:
+- A pivot table is saved inside the .xlsx in OfficeLite's own part (`xl/officelite-pivots.xml`), so OfficeLite reopens it live. Excel / WPS see ordinary cells with the values, not a native PivotTable.
+- The PivotChart is a viewer dialog; it is not an embedded sheet object and is not saved in the xlsx.
+- Slicers and the timeline are dialogs, not floating objects on the sheet.
+- The pivot output is not recalculated while you edit the source; use Refresh (or Refresh all).

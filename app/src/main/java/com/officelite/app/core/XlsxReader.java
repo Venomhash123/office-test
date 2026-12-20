@@ -102,6 +102,7 @@ public class XlsxReader {
         }
         if (wb.sheets.isEmpty()) wb.sheets.add(new Sheet("Sheet1", Workbook.MAX_ROWS, Workbook.MAX_COLS));
         wb.firstVisible(); // a workbook must show at least one sheet
+        Pivot.readAll(files.get("xl/officelite-pivots.xml"), wb);
         wb.needsRecalc = needRecalc;
         return wb;
     }

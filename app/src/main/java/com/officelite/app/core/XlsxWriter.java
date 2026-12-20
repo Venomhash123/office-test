@@ -73,6 +73,8 @@ public class XlsxWriter {
         for (int i = 0; i < sheetXml.size(); i++) {
             put(zip, "xl/worksheets/sheet" + (i + 1) + ".xml", sheetXml.get(i));
         }
+        String pivots = Pivot.writeAll(wb);
+        if (pivots != null) put(zip, "xl/officelite-pivots.xml", pivots);
         zip.finish();
     }
 

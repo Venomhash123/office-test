@@ -82,7 +82,9 @@ public class Workbook {
         if (clean.isEmpty()) return false;
         Sheet other = find(clean);
         if (other != null && other != sheet) return false;
+        String old = sheet.name;
         sheet.name = clean;
+        for (Sheet o : sheets) for (Pivot p : o.pivots) if (p.srcSheet.equalsIgnoreCase(old)) p.srcSheet = clean;
         return true;
     }
 
@@ -95,7 +97,10 @@ public class Workbook {
     // Structure edits that also fix references written in other sheets (Sheet1!A1).
 
     private void fixOthers(Sheet edited) {
-        for (Sheet o : sheets) o.applyPrefixed(edited.name, edited.lastOp);
+        for (Sheet o : sheets) {
+            o.applyPrefixed(edited.name, edited.lastOp);
+            o.applyPivotSources(edited);
+        }
     }
 
     public void insertRows(Sheet s, int at, int n) {
