@@ -234,10 +234,13 @@ final class FnMath {
             return t;
         });
         r("SUBTOTAL", 2, MANY, (a, c, e) -> {
-            int fn = (int) num(e.firstValue(a[0])) % 100;
+            int code = (int) num(e.firstValue(a[0]));
+            boolean ignoreHidden = code >= 101;
+            int fn = code % 100;
             String[] names = {"", "AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV", "STDEVP", "SUM", "VAR", "VARP"};
-            if (fn < 1 || fn > 11) throw fe("#VALUE!");
-            Object[] rest = Arrays.copyOfRange(a, 1, a.length);
+            if (fn < 1 || fn > 11 || (code > 11 && code < 101) || code > 111) throw fe("#VALUE!");
+            Object[] rest = new Object[a.length - 1];
+            for (int i = 1; i < a.length; i++) rest[i - 1] = e.subtotalArg(a[i], ignoreHidden);
             return get(names[fn]).fn.call(rest, c, e);
         });
 

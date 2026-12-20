@@ -24,6 +24,9 @@ import com.officelite.app.core.AxisLayout;
 import com.officelite.app.core.Cell;
 import com.officelite.app.core.CondFormat;
 import com.officelite.app.core.CondRule;
+import com.officelite.app.core.DataFilter;
+import com.officelite.app.core.DataValidation;
+import com.officelite.app.core.Outline;
 import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.Sheet;
@@ -65,6 +68,14 @@ public class SpreadsheetView extends View {
         /** The fill handle was dragged: fill `count` rows/columns beyond the range in direction dir. */
         default void onFillRequested(int r0, int c0, int r1, int c1, int dir, int count) {
         }
+
+        /** The drop-down button of a filter header cell was tapped. */
+        default void onFilterButton(int col) {
+        }
+
+        /** The drop-down arrow of the active cell (list validation) was tapped. */
+        default void onValidationArrow(int row, int col) {
+        }
     }
 
     public static final float MIN_ZOOM = 0.4f, MAX_ZOOM = 3f;
@@ -105,6 +116,10 @@ public class SpreadsheetView extends View {
 
     private float density;
     private float headerW, headerH, textPx, pad;
+    private float baseHeaderW, baseHeaderH, rowOutW, colOutH;
+    private List<int[]> circles = new ArrayList<>();
+    private final Paint ovl = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path ovlPath = new Path();
     private double offX, offY;
     private float zoom = 1f;
     private final AxisLayout colsL = new AxisLayout(), rowsL = new AxisLayout();
@@ -148,8 +163,8 @@ public class SpreadsheetView extends View {
 
     private void init(Context context) {
         density = context.getResources().getDisplayMetrics().density;
-        headerW = 48 * density;
-        headerH = 30 * density;
+        baseHeaderW = headerW = 48 * density;
+        baseHeaderH = headerH = 30 * density;
         textPx = 15 * density;
         pad = 6 * density;
 
@@ -328,8 +343,18 @@ public class SpreadsheetView extends View {
 
     // ---------------- layout, zoom, sizes ----------------
 
+    /** Room for the outline (group) buttons left of the row numbers / above the column letters. */
+    private void updateOutlineMetrics() {
+        int rl = Outline.maxLevel(sheet, true), cl = Outline.maxLevel(sheet, false);
+        rowOutW = rl > 0 ? (Math.min(rl, 4) * 5 + 10) * density : 0;
+        colOutH = cl > 0 ? (Math.min(cl, 4) * 5 + 10) * density : 0;
+        headerW = baseHeaderW + rowOutW;
+        headerH = baseHeaderH + colOutH;
+    }
+
     private void rebuildLayout() {
         if (sheet == null) return;
+        updateOutlineMetrics();
         double scale = density * zoom;
         colsL.rebuild(sheet.colCount, DEF_COL_DP * scale, sheet.colWidths, sheet.hiddenCols, scale);
         rowsL.rebuild(sheet.rowCount, DEF_ROW_DP * scale, sheet.rowHeights, sheet.hiddenRows, scale);
@@ -968,8 +993,178 @@ public class SpreadsheetView extends View {
         else extra.clear();
     }
 
+    private float arrowBox() {
+        return 18 * density;
+    }
+
+    /** Taps on filter buttons, the validation arrow and outline +/- buttons. Returns true if one was hit. */
+    private boolean handleOverlayTap(float x, float y) {
+        if (rowOutW > 0 && x < rowOutW && y > headerH) {
+            int r = rowAt(y);
+            if (Outline.isSummary(sheet, true, r)) {
+                before();
+                Outline.toggle(sheet, true, r);
+                relayout();
+                return true;
+            }
+        }
+        if (colOutH > 0 && y < colOutH && x > headerW) {
+            int c = colAt(x);
+            if (Outline.isSummary(sheet, false, c)) {
+                before();
+                Outline.toggle(sheet, false, c);
+                relayout();
+                return true;
+            }
+        }
+        if (x <= headerW || y <= headerH) return false;
+        int r = rowAt(y), c = colAt(x);
+        DataFilter f = sheet.filter;
+        if (f != null && r == f.range[0] && c >= f.range[1] && c <= f.range[3]) {
+            float right = X(c + 1), bottom = Y(r + 1);
+            float box = Math.min(arrowBox(), (right - X(c)) * 0.6f) + 6 * density;
+            if (x > right - box && y > bottom - box - 4 * density) {
+                if (listener != null) listener.onFilterButton(c);
+                return true;
+            }
+        }
+        if (r == anchorRow && c == anchorCol && selMinRow() == selMaxRow() && selMinCol() == selMaxCol()) {
+            DataValidation v = sheet.validationAt(r, c);
+            if (v != null && v.type == DataValidation.T_LIST && v.dropdown) {
+                float right = X(c + 1);
+                if (x > right - arrowBox() - 6 * density) {
+                    if (listener != null) listener.onValidationArrow(r, c);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public void setInvalidCircles(List<int[]> cells) {
+        circles = cells == null ? new ArrayList<int[]>() : new ArrayList<>(cells);
+        invalidate();
+    }
+
+    public boolean hasInvalidCircles() {
+        return !circles.isEmpty();
+    }
+
+    private void drawArrowButton(Canvas canvas, float right, float bottom, float size, boolean active) {
+        float l = right - size - 1.5f * density, t = bottom - size - 1.5f * density, r = right - 1.5f * density, b = bottom - 1.5f * density;
+        ovl.setStyle(Paint.Style.FILL);
+        ovl.setColor(active ? Color.rgb(210, 227, 252) : Color.WHITE);
+        canvas.drawRect(l, t, r, b, ovl);
+        ovl.setStyle(Paint.Style.STROKE);
+        ovl.setStrokeWidth(Math.max(1f, density));
+        ovl.setColor(active ? Color.rgb(26, 115, 232) : Color.rgb(154, 160, 166));
+        canvas.drawRect(l, t, r, b, ovl);
+        float cx = (l + r) / 2f, cy = (t + b) / 2f, a = size * 0.22f;
+        ovlPath.reset();
+        ovlPath.moveTo(cx - a, cy - a * 0.5f);
+        ovlPath.lineTo(cx + a, cy - a * 0.5f);
+        ovlPath.lineTo(cx, cy + a * 0.8f);
+        ovlPath.close();
+        ovl.setStyle(Paint.Style.FILL);
+        ovl.setColor(active ? Color.rgb(26, 115, 232) : Color.rgb(95, 99, 104));
+        canvas.drawPath(ovlPath, ovl);
+    }
+
+    /** Filter buttons, the list arrow of the active cell and the "circle invalid data" ovals. */
+    private void drawDataOverlays(Canvas canvas, int firstCol, int lastCol, int firstRow, int lastRow) {
+        DataFilter f = sheet.filter;
+        if (f != null && f.range[0] >= firstRow && f.range[0] <= lastRow && !rowsL.isHidden(f.range[0])) {
+            float bottom = Y(f.range[0] + 1);
+            for (int c = Math.max(firstCol, f.range[1]); c <= Math.min(lastCol, f.range[3]); c++) {
+                float right = X(c + 1), left = X(c);
+                if (right - left < 14 * density) continue;
+                float size = Math.min(arrowBox(), (right - left) * 0.6f);
+                drawArrowButton(canvas, right, bottom, size, f.cols.containsKey(c));
+            }
+        }
+        if (selMinRow() == selMaxRow() && selMinCol() == selMaxCol()) {
+            DataValidation v = sheet.validationAt(anchorRow, anchorCol);
+            if (v != null && v.type == DataValidation.T_LIST && v.dropdown) {
+                drawArrowButton(canvas, X(anchorCol + 1), Y(anchorRow + 1), Math.min(arrowBox(), (X(anchorCol + 1) - X(anchorCol)) * 0.6f), false);
+            }
+        }
+        if (!circles.isEmpty()) {
+            ovl.setStyle(Paint.Style.STROKE);
+            ovl.setStrokeWidth(2f * density);
+            ovl.setColor(Color.rgb(217, 48, 37));
+            for (int[] p : circles) {
+                if (p[0] < firstRow || p[0] > lastRow || p[1] < firstCol || p[1] > lastCol) continue;
+                float l = X(p[1]), t = Y(p[0]), r = X(p[1] + 1), b = Y(p[0] + 1);
+                if (r <= l || b <= t) continue;
+                canvas.drawOval(new RectF(l - 2 * density, t - 2 * density, r + 2 * density, b + 2 * density), ovl);
+            }
+        }
+    }
+
+    /** The +/- group buttons and bracket lines in the margin of the row and column headers. */
+    private void drawOutlineGutters(Canvas canvas, int w, int h) {
+        float step = 5 * density, box = 9 * density;
+        ovl.setStrokeWidth(Math.max(1f, density));
+        if (rowOutW > 0) {
+            canvas.save();
+            canvas.clipRect(0, headerH, rowOutW, h);
+            for (int[] run : Outline.runs(sheet, true)) {
+                float x = (Math.min(run[0], 4) - 0.5f) * step + 3 * density;
+                float t = clampPx(Y(run[1])), b = clampPx(Y(Math.min(run[2] + 1, sheet.rowCount)));
+                ovl.setColor(Color.rgb(95, 99, 104));
+                ovl.setStyle(Paint.Style.STROKE);
+                if (b > t) {
+                    canvas.drawLine(x, t, x, b, ovl);
+                    boolean below = sheet.summaryBelow;
+                    canvas.drawLine(x, below ? b : t, x + 3 * density, below ? b : t, ovl);
+                }
+                int sm = run[3];
+                if (sm < 0 || sm >= sheet.rowCount || rowsL.isHidden(sm)) continue;
+                float top = Y(sm), hh = Y(sm + 1) - top;
+                if (top + hh < headerH || top > h || hh <= 0) continue;
+                float cy = top + hh / 2f, bx = Math.min(box, hh - 2);
+                drawToggle(canvas, x, cy, bx, Outline.isCollapsed(sheet, true, run));
+            }
+            canvas.restore();
+        }
+        if (colOutH > 0) {
+            canvas.save();
+            canvas.clipRect(headerW, 0, w, colOutH);
+            for (int[] run : Outline.runs(sheet, false)) {
+                float y = (Math.min(run[0], 4) - 0.5f) * step + 3 * density;
+                float l = clampPx(X(run[1])), r = clampPx(X(Math.min(run[2] + 1, sheet.colCount)));
+                ovl.setColor(Color.rgb(95, 99, 104));
+                ovl.setStyle(Paint.Style.STROKE);
+                if (r > l) {
+                    canvas.drawLine(l, y, r, y, ovl);
+                    boolean right = sheet.summaryRight;
+                    canvas.drawLine(right ? r : l, y, right ? r : l, y + 3 * density, ovl);
+                }
+                int sm = run[3];
+                if (sm < 0 || sm >= sheet.colCount || colsL.isHidden(sm)) continue;
+                float left = X(sm), ww = X(sm + 1) - left;
+                if (left + ww < headerW || left > w || ww <= 0) continue;
+                drawToggle(canvas, left + ww / 2f, y, Math.min(box, ww - 2), Outline.isCollapsed(sheet, false, run));
+            }
+            canvas.restore();
+        }
+    }
+
+    private void drawToggle(Canvas canvas, float cx, float cy, float size, boolean collapsed) {
+        float a = size / 2f;
+        ovl.setStyle(Paint.Style.FILL);
+        ovl.setColor(Color.WHITE);
+        canvas.drawRect(cx - a, cy - a, cx + a, cy + a, ovl);
+        ovl.setStyle(Paint.Style.STROKE);
+        ovl.setColor(Color.rgb(95, 99, 104));
+        canvas.drawRect(cx - a, cy - a, cx + a, cy + a, ovl);
+        canvas.drawLine(cx - a * 0.55f, cy, cx + a * 0.55f, cy, ovl);
+        if (collapsed) canvas.drawLine(cx, cy - a * 0.55f, cx, cy + a * 0.55f, ovl);
+    }
+
     private void handleTap(float x, float y) {
         if (sheet == null) return;
+        if (handleOverlayTap(x, y)) return;
         boolean inColHeader = y < headerH, inRowHeader = x < headerW;
         if (inColHeader && inRowHeader) {
             selectAll();
@@ -1723,6 +1918,7 @@ public class SpreadsheetView extends View {
             fill.setColor(Color.rgb(26, 115, 232));
             canvas.drawRect(hx - hs, hy - hs, hx + hs, hy + hs, fill);
         }
+        drawDataOverlays(canvas, firstCol, lastCol, firstRow, lastRow);
         drawTraceArrows(canvas, w, h);
         canvas.restore();
 
@@ -1739,7 +1935,7 @@ public class SpreadsheetView extends View {
             }
             headerText.setFakeBoldText(selected);
             canvas.drawText(Sheet.colToLetters(c), left + cw / 2f,
-                    headerH / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
+                    (colOutH + headerH) / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
             canvas.drawLine(left, 0, left, headerH, line);
             if (c > 0 && colsL.isHidden(c - 1)) drawHiddenMark(canvas, left, headerH, true);
         }
@@ -1757,7 +1953,7 @@ public class SpreadsheetView extends View {
                 canvas.drawRect(0, top, headerW, top + ch, fill);
             }
             headerText.setFakeBoldText(selected);
-            canvas.drawText(String.valueOf(r + 1), headerW / 2f,
+            canvas.drawText(String.valueOf(r + 1), (rowOutW + headerW) / 2f,
                     top + ch / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
             canvas.drawLine(0, top, headerW, top, line);
             if (r > 0 && rowsL.isHidden(r - 1)) drawHiddenMark(canvas, top, headerW, false);
@@ -1768,6 +1964,7 @@ public class SpreadsheetView extends View {
         // corner
         fill.setColor(Color.rgb(232, 234, 237));
         canvas.drawRect(0, 0, headerW, headerH, fill);
+        drawOutlineGutters(canvas, w, h);
     }
 
     private Paint outlinePaint;

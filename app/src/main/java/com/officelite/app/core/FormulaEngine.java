@@ -254,6 +254,48 @@ public class FormulaEngine {
         }
     }
 
+    /** Evaluates an expression to a flat list of values (row by row); blanks are null. Used for list sources. */
+    public List<Object> evaluateList(Workbook workbook, Sheet sheet, int row, int col, String expr) {
+        wb = workbook;
+        boolean old = trust;
+        trust = true;
+        try {
+            Object v = eval(parse(expr), new Ctx(sheet, row, col, null));
+            Arr a = toArr(v);
+            List<Object> out = new ArrayList<>();
+            for (Object[] r : a.v) {
+                for (Object o : r) {
+                    if (o instanceof Err || o == MISSING) o = null;
+                    out.add(o);
+                }
+            }
+            return out;
+        } catch (FormulaParser.ParseError pe) {
+            throw new FormulaError("#ERROR!");
+        } finally {
+            trust = old;
+        }
+    }
+
+    /** SUBTOTAL: leaves out filtered rows, nested SUBTOTALs and (for 101-111) manually hidden rows. */
+    Object subtotalArg(Object arg, boolean ignoreHidden) {
+        if (!(arg instanceof Rng)) return arg;
+        Rng r = (Rng) arg;
+        Object[][] o = new Object[r.rows()][r.cols()];
+        for (int i = 0; i < o.length; i++) {
+            int row = r.r0 + i;
+            boolean skipRow = (r.sh.filter != null && r.sh.filter.hidden.contains(row))
+                    || (ignoreHidden && r.sh.hiddenRows.contains(row));
+            for (int j = 0; j < o[i].length; j++) {
+                if (skipRow) continue;
+                Cell c = r.sh.getIfPresent(row, r.c0 + j);
+                if (c != null && c.isFormula() && c.rawContent.toUpperCase(Locale.ROOT).contains("SUBTOTAL(")) continue;
+                o[i][j] = cellValue(r.sh, row, r.c0 + j);
+            }
+        }
+        return new Arr(o);
+    }
+
     // ---------------- parsing ----------------
 
     Node parse(String body) {

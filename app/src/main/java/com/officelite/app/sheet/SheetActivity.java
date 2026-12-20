@@ -34,7 +34,11 @@ import com.officelite.app.core.Cell;
 import com.officelite.app.core.CellFormat;
 import com.officelite.app.core.CellStyles;
 import com.officelite.app.core.ClipboardManager;
+import com.officelite.app.core.DataFilter;
+import com.officelite.app.core.DataOps;
+import com.officelite.app.core.DataValidation;
 import com.officelite.app.core.FillSeries;
+import com.officelite.app.core.Outline;
 import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.FormulaTrace;
 import com.officelite.app.core.FunctionCatalog;
@@ -131,6 +135,16 @@ public class SheetActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onFilterButton(int col) {
+                DataDialogs.filterMenu(dataHost, col);
+            }
+
+            @Override
+            public void onValidationArrow(int row, int col) {
+                DataDialogs.pickFromList(dataHost, row, col, item -> applyValue(item, false));
+            }
+
+            @Override
             public void onZoomChanged() {
                 updateZoomLabel();
             }
@@ -219,6 +233,12 @@ public class SheetActivity extends AppCompatActivity {
         updateSizeLabel();
         formulaBar.setText(grid.activeCellRawContent());
         updateStatus();
+        if (grid.selMinRow() == grid.selMaxRow() && grid.selMinCol() == grid.selMaxCol()) {
+            DataValidation dv = grid.getSheet().validationAt(grid.getActiveRow(), grid.getActiveCol());
+            if (dv != null && dv.showInput && (!dv.inTitle.isEmpty() || !dv.inMsg.isEmpty())) {
+                toast(dv.inTitle.isEmpty() ? dv.inMsg : dv.inMsg.isEmpty() ? dv.inTitle : dv.inTitle + ": " + dv.inMsg);
+            }
+        }
     }
 
     private void updateStatus() {
@@ -253,9 +273,34 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void commitFormulaBar() {
+        final String text = formulaBar.getText().toString();
+        final DataValidation v = DataOps.validateInput(workbook, dataEngine, grid.getSheet(),
+                grid.getActiveRow(), grid.getActiveCol(), text);
+        if (v == null || !v.showError) {
+            applyValue(text, true);
+            return;
+        }
+        String title = v.errTitle.isEmpty() ? "Invalid entry" : v.errTitle;
+        String msg = v.errMsg.isEmpty() ? v.defaultError() : v.errMsg;
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this).setTitle(title);
+        final DialogInterface.OnClickListener restore = (d, w) -> formulaBar.setText(grid.activeCellRawContent());
+        if (v.errorStyle == DataValidation.E_STOP) {
+            b.setMessage(msg).setPositiveButton("Retry", null).setNegativeButton("Cancel", restore);
+        } else if (v.errorStyle == DataValidation.E_WARNING) {
+            b.setMessage(msg + "\n\nDo you want to continue?").setPositiveButton("Yes", (d, w) -> applyValue(text, true))
+                    .setNegativeButton("No", null).setNeutralButton("Cancel", restore);
+        } else {
+            b.setMessage(msg).setPositiveButton("OK", (d, w) -> applyValue(text, true)).setNegativeButton("Cancel", restore);
+        }
+        b.show();
+    }
+
+    private void applyValue(String text, boolean advance) {
         pushUndo();
-        grid.commitActiveCellContent(formulaBar.getText().toString());
-        grid.moveSelection(1, 0);
+        grid.commitActiveCellContent(text);
+        grid.setInvalidCircles(null);
+        if (advance) grid.moveSelection(1, 0);
+        else onSelectionChanged();
         updateStatus();
     }
 
@@ -539,6 +584,30 @@ public class SheetActivity extends AppCompatActivity {
         Ribbon.Page data = ribbon.page("Data");
         data.button("Sort A\u2192Z", () -> sort(true));
         data.button("Sort Z\u2192A", () -> sort(false));
+        data.button("Sort\u2026", () -> DataDialogs.sortDialog(dataHost));
+        data.separator();
+        data.button("Filter", () -> DataDialogs.toggleFilter(dataHost));
+        data.button("Clear filter", () -> DataDialogs.clearFilter(dataHost));
+        data.button("Reapply", () -> DataDialogs.reapplyFilter(dataHost));
+        data.button("Advanced filter\u2026", () -> DataDialogs.advancedFilter(dataHost));
+        data.separator();
+        data.button("Remove duplicates\u2026", () -> DataDialogs.removeDuplicates(dataHost));
+        data.button("Text to columns\u2026", () -> DataDialogs.textToColumns(dataHost));
+        data.separator();
+        data.button("Data validation\u2026", () -> DataDialogs.validationDialog(dataHost));
+        data.button("Circle invalid data", () -> DataDialogs.circleInvalid(dataHost));
+        data.button("Clear circles", () -> grid.setInvalidCircles(null));
+        data.separator();
+        data.button("Subtotal\u2026", () -> DataDialogs.subtotalDialog(dataHost));
+        data.button("Group", () -> groupSelection(true));
+        data.button("Ungroup", () -> groupSelection(false));
+        data.button("Hide detail", () -> outlineDetail(true));
+        data.button("Show detail", () -> outlineDetail(false));
+        data.button("Level 1", () -> outlineLevel(1));
+        data.button("Level 2", () -> outlineLevel(2));
+        data.button("Level 3", () -> outlineLevel(3));
+        data.button("Clear outline", this::clearOutline);
+        data.button("Summary side", this::toggleSummarySide);
         data.separator();
         data.button("Fill down", () -> fill(true));
         data.button("Fill right", () -> fill(false));
@@ -898,23 +967,166 @@ public class SheetActivity extends AppCompatActivity {
     private void sort(boolean asc) {
         Sheet s = grid.getSheet();
         int[] rg = effectiveRanges(false).get(0);
-        int r0 = rg[0], r1 = rg[2], c0 = rg[1], c1 = rg[3];
-        int key = c0;
-        if (r0 == r1 && c0 == c1) {
-            r0 = 0;
-            r1 = Math.max(0, s.usedMaxRow());
-            c0 = 0;
-            c1 = Math.max(0, s.usedMaxCol());
-            key = grid.getActiveCol();
-        } else if (grid.getActiveCol() >= c0 && grid.getActiveCol() <= c1) {
-            key = grid.getActiveCol();
+        int[] b;
+        boolean header;
+        int key = grid.getActiveCol();
+        if (s.filter != null && s.filter.inRange(grid.getActiveRow(), grid.getActiveCol())) {
+            b = s.filter.range.clone();
+            header = true;
+        } else if (rg[0] == rg[2] && rg[1] == rg[3]) {
+            b = DataOps.currentRegion(s, rg[0], rg[1]);
+            header = DataOps.detectHeader(s, b[0], b[1], b[2], b[3]);
+        } else {
+            b = s.effectiveRange(rg[0], rg[1], rg[2], rg[3]);
+            header = false;
         }
+        if (key < b[1] || key > b[3]) key = b[1];
         pushUndo();
         grid.recalculate();
-        RangeOps.sortRows(s, r0, c0, r1, c1, key, asc);
+        List<DataOps.SortKey> keys = new ArrayList<>();
+        keys.add(new DataOps.SortKey(key, asc));
+        String err = DataOps.sort(s, b[0], b[1], b[2], b[3], keys, header, false);
+        if (err != null) toast(err);
         grid.recalculate();
         updateStatus();
     }
+
+    // ---------------- group / outline ----------------
+
+    private void afterOutline() {
+        grid.refreshLayout();
+        onSelectionChanged();
+        markDirty();
+    }
+
+    private void groupSelection(final boolean group) {
+        final Sheet s = grid.getSheet();
+        final int r0 = grid.selMinRow(), r1 = grid.selMaxRow(), c0 = grid.selMinCol(), c1 = grid.selMaxCol();
+        boolean wholeRows = c0 == 0 && c1 >= s.colCount - 1, wholeCols = r0 == 0 && r1 >= s.rowCount - 1;
+        if (wholeRows != wholeCols) {
+            doGroup(wholeRows, group, wholeRows ? r0 : c0, wholeRows ? r1 : c1);
+            return;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle(group ? "Group" : "Ungroup")
+                .setItems(new String[]{"Rows", "Columns"}, (d, which) -> doGroup(which == 0, group, which == 0 ? r0 : c0, which == 0 ? r1 : c1)).show();
+    }
+
+    private void doGroup(boolean rows, boolean group, int a, int b) {
+        pushUndo();
+        if (group) Outline.group(grid.getSheet(), rows, a, b);
+        else Outline.ungroup(grid.getSheet(), rows, a, b);
+        afterOutline();
+    }
+
+    private void outlineDetail(boolean hide) {
+        Sheet s = grid.getSheet();
+        boolean wholeCols = grid.selMinRow() == 0 && grid.selMaxRow() >= s.rowCount - 1;
+        pushUndo();
+        if (wholeCols) Outline.setDetail(s, false, grid.selMinCol(), grid.selMaxCol(), hide);
+        else Outline.setDetail(s, true, grid.selMinRow(), grid.selMaxRow(), hide);
+        afterOutline();
+    }
+
+    private void outlineLevel(int n) {
+        Sheet s = grid.getSheet();
+        if (Outline.maxLevel(s, true) == 0 && Outline.maxLevel(s, false) == 0) {
+            toast("There is no outline - group some rows or columns first");
+            return;
+        }
+        pushUndo();
+        if (Outline.maxLevel(s, true) > 0) Outline.showLevel(s, true, n);
+        if (Outline.maxLevel(s, false) > 0) Outline.showLevel(s, false, n);
+        afterOutline();
+    }
+
+    private void clearOutline() {
+        Sheet s = grid.getSheet();
+        pushUndo();
+        for (int r : new ArrayList<>(s.rowLevel.keySet())) s.hiddenRows.remove(r);
+        for (int c : new ArrayList<>(s.colLevel.keySet())) s.hiddenCols.remove(c);
+        Outline.clearAll(s, true);
+        Outline.clearAll(s, false);
+        afterOutline();
+    }
+
+    private void toggleSummarySide() {
+        Sheet s = grid.getSheet();
+        pushUndo();
+        s.summaryBelow = !s.summaryBelow;
+        s.summaryRight = s.summaryBelow;
+        Outline.refresh(s, true);
+        Outline.refresh(s, false);
+        afterOutline();
+        toast(s.summaryBelow ? "Summary rows below, columns right" : "Summary rows above, columns left");
+    }
+
+    private final FormulaEngine dataEngine = new FormulaEngine();
+
+    private final DataDialogs.Host dataHost = new DataDialogs.Host() {
+        @Override
+        public Context ctx() {
+            return SheetActivity.this;
+        }
+
+        @Override
+        public Workbook workbook() {
+            return workbook;
+        }
+
+        @Override
+        public Sheet sheet() {
+            return grid.getSheet();
+        }
+
+        @Override
+        public FormulaEngine engine() {
+            return dataEngine;
+        }
+
+        @Override
+        public int activeRow() {
+            return grid.getActiveRow();
+        }
+
+        @Override
+        public int activeCol() {
+            return grid.getActiveCol();
+        }
+
+        @Override
+        public List<int[]> selection() {
+            return grid.selectionRanges();
+        }
+
+        @Override
+        public void before(boolean allSheets) {
+            if (allSheets) pushUndoAllSheets();
+            else pushUndo();
+        }
+
+        @Override
+        public void changed(boolean layout) {
+            markDirty();
+            if (layout) grid.refreshLayout();
+            grid.recalculate();
+            onSelectionChanged();
+        }
+
+        @Override
+        public void toast(String s) {
+            SheetActivity.this.toast(s);
+        }
+
+        @Override
+        public void select(int r0, int c0, int r1, int c1) {
+            grid.selectRange(r0, c0, r1, c1, false);
+        }
+
+        @Override
+        public void circles(List<int[]> cells) {
+            grid.setInvalidCircles(cells);
+        }
+    };
 
     private void structure(boolean rows, boolean insert) {
         pushUndoAllSheets();

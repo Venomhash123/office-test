@@ -31,6 +31,38 @@ public class Sheet {
     public final Map<Integer, Cell> rowStyles = new HashMap<>();
     /** The edit that last restructured this sheet, so the workbook can fix references in other sheets. */
     public RefAdjust.Op lastOp;
+    /** AutoFilter / advanced filter of this sheet, or null. */
+    public DataFilter filter;
+    /** Data-validation rules. */
+    public final List<DataValidation> validations = new ArrayList<>();
+    /** Outline levels of rows / columns (0 = none) and the collapsed groups (summaryLine * 16 + level). */
+    public final Map<Integer, Integer> rowLevel = new HashMap<>(), colLevel = new HashMap<>();
+    public final Set<Integer> collapsedRows = new HashSet<>(), collapsedCols = new HashSet<>();
+    public boolean summaryBelow = true, summaryRight = true;
+
+    /** The validation rule that covers the cell, or null. */
+    public DataValidation validationAt(int row, int col) {
+        for (int i = validations.size() - 1; i >= 0; i--) {
+            if (validations.get(i).covers(row, col)) return validations.get(i);
+        }
+        return null;
+    }
+
+    private void copyDataFrom(Sheet o) {
+        filter = o.filter == null ? null : o.filter.copy();
+        validations.clear();
+        for (DataValidation v : o.validations) validations.add(v.copy());
+        rowLevel.clear();
+        rowLevel.putAll(o.rowLevel);
+        colLevel.clear();
+        colLevel.putAll(o.colLevel);
+        collapsedRows.clear();
+        collapsedRows.addAll(o.collapsedRows);
+        collapsedCols.clear();
+        collapsedCols.addAll(o.collapsedCols);
+        summaryBelow = o.summaryBelow;
+        summaryRight = o.summaryRight;
+    }
 
     /** Style template for a cell that has no stored data (column style wins over row style), or null. */
     public Cell styleTemplate(int row, int col) {
@@ -64,6 +96,7 @@ public class Sheet {
     }
 
     public void copySizesFrom(Sheet o) {
+        copyDataFrom(o);
         condRules.clear();
         for (CondRule cr : o.condRules) condRules.add(cr.copy());
         colWidths.clear();
@@ -233,6 +266,7 @@ public class Sheet {
         public Map<Integer, Float> colWidths, rowHeights;
         public Map<Integer, Cell> colStyles, rowStyles;
         public List<CondRule> condRules = new ArrayList<>();
+        public Sheet data; // holds filter / validations / outline copies
         public int cellCount() {
             return cells.size();
         }
@@ -253,6 +287,8 @@ public class Sheet {
         st.rowStyles = new HashMap<>();
         for (Map.Entry<Integer, Cell> e : rowStyles.entrySet()) st.rowStyles.put(e.getKey(), e.getValue().copy());
         for (CondRule cr : condRules) st.condRules.add(cr.copy());
+        st.data = new Sheet("", 1, 1);
+        st.data.copyDataFrom(this);
         return st;
     }
 
@@ -273,6 +309,7 @@ public class Sheet {
         for (Map.Entry<Integer, Cell> e : st.rowStyles.entrySet()) rowStyles.put(e.getKey(), e.getValue().copy());
         condRules.clear();
         for (CondRule cr : st.condRules) condRules.add(cr.copy());
+        if (st.data != null) copyDataFrom(st.data);
         modCount++;
     }
 
@@ -284,7 +321,19 @@ public class Sheet {
         return hiddenRows.equals(o.hiddenRows) && hiddenCols.equals(o.hiddenCols)
                 && colWidths.equals(o.colWidths) && rowHeights.equals(o.rowHeights)
                 && sameStyles(colStyles, o.colStyles) && sameStyles(rowStyles, o.rowStyles)
-                && sameRules(o.condRules);
+                && sameRules(o.condRules) && sameData(o.data);
+    }
+
+    private boolean sameData(Sheet d) {
+        if (d == null) return true;
+        if ((filter == null) != (d.filter == null)) return false;
+        if (filter != null && !filter.key().equals(d.filter.key())) return false;
+        if (validations.size() != d.validations.size()) return false;
+        for (int i = 0; i < validations.size(); i++) {
+            if (!validations.get(i).key().equals(d.validations.get(i).key())) return false;
+        }
+        return rowLevel.equals(d.rowLevel) && colLevel.equals(d.colLevel) && collapsedRows.equals(d.collapsedRows)
+                && collapsedCols.equals(d.collapsedCols) && summaryBelow == d.summaryBelow && summaryRight == d.summaryRight;
     }
 
     private boolean sameRules(List<CondRule> o) {
@@ -565,6 +614,98 @@ public class Sheet {
         }
     }
 
+    /** Moves / resizes a block {r0,c0,r1,c1} for an insert or delete; false if the block vanished. */
+    private static boolean adjustBlock(int[] m, boolean rows, int at, int n, boolean insert) {
+        int lo = rows ? 0 : 1, hi = rows ? 2 : 3;
+        if (insert) {
+            if (at <= m[lo]) {
+                m[lo] += n;
+                m[hi] += n;
+            } else if (at <= m[hi]) {
+                m[hi] += n;
+            }
+            return true;
+        }
+        int a = m[lo], b = m[hi];
+        int na = a < at ? a : (a >= at + n ? a - n : at);
+        int nb = b < at ? b : (b >= at + n ? b - n : at - 1);
+        if (nb < na) return false;
+        m[lo] = na;
+        m[hi] = nb;
+        return true;
+    }
+
+    private void restructureData(boolean rows, int at, int n, boolean insert, RefAdjust.Op op) {
+        int limit = rows ? rowCount : colCount;
+        // outline levels + collapsed groups
+        Map<Integer, Integer> lv = rows ? rowLevel : colLevel;
+        Map<Integer, Integer> nl = new HashMap<>();
+        for (Map.Entry<Integer, Integer> e : lv.entrySet()) {
+            int np = mapIndex(e.getKey(), at, n, insert);
+            if (np >= 0 && np < limit) nl.put(np, e.getValue());
+        }
+        if (insert) {
+            int above = nl.containsKey(at - 1) ? nl.get(at - 1) : 0, below = nl.containsKey(at + n) ? nl.get(at + n) : 0;
+            int fill = Math.min(above, below);
+            if (fill > 0) for (int i = at; i < at + n && i < limit; i++) nl.put(i, fill);
+        }
+        lv.clear();
+        lv.putAll(nl);
+        Set<Integer> coll = rows ? collapsedRows : collapsedCols;
+        Set<Integer> nc = new HashSet<>();
+        for (int k : coll) {
+            int sm = Math.floorDiv(k, 16), level = Math.floorMod(k, 16);
+            int ns = sm < 0 ? sm : mapIndex(sm, at, n, insert);
+            if (ns >= -1) nc.add(ns * 16 + level);
+        }
+        coll.clear();
+        coll.addAll(nc);
+        // filter
+        if (filter != null) {
+            boolean headerGone = rows && !insert && filter.range[0] >= at && filter.range[0] < at + n;
+            if (headerGone || !adjustBlock(filter.range, rows, at, n, insert)) {
+                filter = null;
+            } else {
+                Set<Integer> hs = new HashSet<>();
+                if (rows) {
+                    for (int r : filter.hidden) {
+                        int np = mapIndex(r, at, n, insert);
+                        if (np >= 0 && np < limit) hs.add(np);
+                    }
+                    filter.hidden.clear();
+                    filter.hidden.addAll(hs);
+                }
+                Map<Integer, DataFilter.Criteria> nm = new java.util.TreeMap<>();
+                if (!rows) {
+                    for (Map.Entry<Integer, DataFilter.Criteria> e : filter.cols.entrySet()) {
+                        int np = mapIndex(e.getKey(), at, n, insert);
+                        if (np >= 0) nm.put(np, e.getValue());
+                    }
+                    filter.cols.clear();
+                    filter.cols.putAll(nm);
+                }
+                if (filter.advList != null && (!adjustBlock(filter.advList, rows, at, n, insert)
+                        || filter.advCrit == null || !adjustBlock(filter.advCrit, rows, at, n, insert))) {
+                    filter.advList = null;
+                    filter.advCrit = null;
+                }
+            }
+        }
+        // validations
+        for (Iterator<DataValidation> it = validations.iterator(); it.hasNext(); ) {
+            DataValidation v = it.next();
+            for (Iterator<int[]> ri = v.ranges.iterator(); ri.hasNext(); ) {
+                if (!adjustBlock(ri.next(), rows, at, n, insert)) ri.remove();
+            }
+            if (v.ranges.isEmpty()) {
+                it.remove();
+                continue;
+            }
+            if (v.f1.startsWith("=")) v.f1 = RefAdjust.apply(v.f1, op, null);
+            if (v.f2.startsWith("=")) v.f2 = RefAdjust.apply(v.f2, op, null);
+        }
+    }
+
     private void restructureRules(boolean rows, int at, int n, boolean insert, RefAdjust.Op op) {
         int lo = rows ? 0 : 1, hi = rows ? 2 : 3;
         for (Iterator<CondRule> it = condRules.iterator(); it.hasNext(); ) {
@@ -604,6 +745,7 @@ public class Sheet {
         restructureLayout(rows, at, n, insert);
         final RefAdjust.Op op = insert ? RefAdjust.insert(rows, at, n) : RefAdjust.delete(rows, at, n);
         restructureRules(rows, at, n, insert, op);
+        restructureData(rows, at, n, insert, op);
         lastOp = op;
         Map<Long, Cell> moved = new HashMap<>();
         for (Map.Entry<Long, Cell> e : cells.entrySet()) {

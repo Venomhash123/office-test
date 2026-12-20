@@ -114,3 +114,20 @@ with `{}` braces but the same values.
 - **Edits recalculate only the changed cell and the cells that depend on it** (a dependency graph is built in small
   idle slices after opening). Array/spill formulas fall back to a full recalculation.
 - Faster formula parser (no per-token regex) and a large parse cache; faster xlsx reader.
+
+## Data management (Data tab)
+
+- **Sort**: A→Z / Z→A (auto-detects the header row, works on the data block around the cell), and **Sort…** with many
+  levels: by value, cell colour, font colour or custom list (Sun–Sat, Jan–Dec or your own); top-to-bottom or
+  left-to-right. Formulas move with their row; with a filter on, only the visible rows are sorted.
+- **Filter**: drop-down in each header cell — value checklist with search, text / number / date filters
+  (equals, begins/ends/contains, between, top 10 items/percent, above/below average, today / this week / month /
+  quarter / year, quarter and month pickers), custom AND/OR, filter by fill or font colour. Reapply, Clear.
+  **Advanced filter** with a criteria range (in place, or copy to another place, unique records).
+- **Remove duplicates**, **Text to columns** (delimited with qualifier, or fixed width; General / Text / Date / skip
+  per column), **Data validation** (whole, decimal, list, date, time, text length, custom formula; input message,
+  stop / warning / information alerts, in-cell dropdown, Circle invalid data).
+- **Subtotal** (11 functions, summary above/below, grand total, replace / remove all) and **Group & Outline** for
+  rows and columns (levels, +/- buttons in the margin, Level 1/2/3, Hide / Show detail).
+- Filters, validation and outlines are saved to and loaded from xlsx. SUBTOTAL ignores filtered rows and nested
+  subtotals.

@@ -6,9 +6,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -669,6 +671,13 @@ public class XlsxReader {
             sheet.set((Integer) o[0], (Integer) o[1], cc);
         }
 
+        Set<Integer> collapsedCols = new HashSet<>(), collapsedRows = new HashSet<>();
+        NodeList outPr = byTag(doc, "outlinePr");
+        if (outPr.getLength() > 0) {
+            Element op = (Element) outPr.item(0);
+            if (op.hasAttribute("summaryBelow")) sheet.summaryBelow = isTrue(op.getAttribute("summaryBelow"));
+            if (op.hasAttribute("summaryRight")) sheet.summaryRight = isTrue(op.getAttribute("summaryRight"));
+        }
         NodeList colNodes = byTag(doc, "col");
         for (int i = 0; i < colNodes.getLength(); i++) {
             Element ce = (Element) colNodes.item(i);
@@ -677,6 +686,13 @@ public class XlsxReader {
                 int maxAll = Integer.parseInt(ce.getAttribute("max")) - 1;
                 if (isTrue(ce.getAttribute("hidden"))) {
                     for (int c = Math.max(0, min); c <= maxAll && c < cols; c++) sheet.hiddenCols.add(c);
+                }
+                int cLevel = intAttr(ce, "outlineLevel");
+                if (cLevel > 0) {
+                    for (int c = Math.max(0, min); c <= maxAll && c < cols && c <= min + 2000; c++) sheet.colLevel.put(c, Math.min(Outline.MAX_LEVEL, cLevel));
+                }
+                if (isTrue(ce.getAttribute("collapsed"))) {
+                    for (int c = Math.max(0, min); c <= maxAll && c < cols && c <= min + 2000; c++) collapsedCols.add(c);
                 }
                 if (ce.hasAttribute("style")) {
                     int st = intAttr(ce, "style");
@@ -706,6 +722,16 @@ public class XlsxReader {
                     Cell tpl = new Cell();
                     applyStyle(tpl, intAttr(re, "s"));
                     if (sr >= 0 && sr < rows && tpl.hasStyle()) sheet.rowStyles.put(sr, tpl);
+                } catch (NumberFormatException ignored) {
+                    // skip malformed row
+                }
+            }
+            if (re.hasAttribute("outlineLevel") || isTrue(re.getAttribute("collapsed"))) {
+                try {
+                    int or = Integer.parseInt(re.getAttribute("r")) - 1;
+                    int lvl = intAttr(re, "outlineLevel");
+                    if (or >= 0 && or < rows && lvl > 0) sheet.rowLevel.put(or, Math.min(Outline.MAX_LEVEL, lvl));
+                    if (or >= 0 && isTrue(re.getAttribute("collapsed"))) collapsedRows.add(or);
                 } catch (NumberFormatException ignored) {
                     // skip malformed row
                 }
@@ -740,7 +766,161 @@ public class XlsxReader {
             if (r0 != r1 || c0 != c1) sheet.merges.add(new int[]{r0, c0, r1, c1});
         }
         parseConditional(doc, sheet, rows, cols);
+        Outline.markCollapsed(sheet, true, collapsedRows);
+        Outline.markCollapsed(sheet, false, collapsedCols);
+        parseAutoFilter(doc, sheet, rows, cols);
+        parseValidations(doc, sheet, rows, cols);
         return sheet;
+    }
+
+    private void parseAutoFilter(Document doc, Sheet sheet, int rows, int cols) {
+        NodeList afl = byTag(doc, "autoFilter");
+        if (afl.getLength() == 0) return;
+        Element af = (Element) afl.item(0);
+        int[][] rg = parseRange(af.getAttribute("ref"));
+        if (rg == null || rg[1][0] >= rows || rg[1][1] >= cols) return;
+        DataFilter f = new DataFilter(rg[0][0], rg[0][1], rg[1][0], rg[1][1]);
+        for (Element fc : childElements(af, "filterColumn")) {
+            int col = f.range[1] + intAttr(fc, "colId");
+            DataFilter.Criteria cr = null;
+            Element e;
+            if ((e = firstChild(fc, "filters")) != null) {
+                cr = new DataFilter.Criteria();
+                cr.kind = DataFilter.K_VALUES;
+                cr.blanks = isTrue(e.getAttribute("blank"));
+                for (Element v : childElements(e, "filter")) cr.values.add(v.getAttribute("val").toLowerCase(java.util.Locale.ROOT));
+                if (firstChild(e, "dateGroupItem") != null && cr.values.isEmpty()) cr = null;
+            } else if ((e = firstChild(fc, "customFilters")) != null) {
+                cr = new DataFilter.Criteria();
+                cr.kind = DataFilter.K_CUSTOM;
+                cr.and = isTrue(e.getAttribute("and"));
+                int n = 0;
+                for (Element cf : childElements(e, "customFilter")) {
+                    String val = cf.getAttribute("val"), opn = cf.getAttribute("operator");
+                    int op = opn.equals("notEqual") ? DataFilter.OP_NE : opn.equals("greaterThan") ? DataFilter.OP_GT
+                            : opn.equals("greaterThanOrEqual") ? DataFilter.OP_GE : opn.equals("lessThan") ? DataFilter.OP_LT
+                            : opn.equals("lessThanOrEqual") ? DataFilter.OP_LE : DataFilter.OP_EQ;
+                    boolean neg = op == DataFilter.OP_NE;
+                    boolean ws = val.startsWith("*"), we = val.endsWith("*") && val.length() > 1;
+                    String core = val;
+                    if ((op == DataFilter.OP_EQ || neg) && (ws || we) && val.indexOf('?') < 0) {
+                        String inner = val.substring(ws ? 1 : 0, val.length() - (we ? 1 : 0));
+                        if (inner.indexOf('*') < 0) {
+                            core = inner;
+                            if (ws && we) op = neg ? DataFilter.OP_NOT_CONTAINS : DataFilter.OP_CONTAINS;
+                            else if (we) op = neg ? DataFilter.OP_NOT_BEGINS : DataFilter.OP_BEGINS;
+                            else op = neg ? DataFilter.OP_NOT_ENDS : DataFilter.OP_ENDS;
+                        }
+                    }
+                    if (n == 0) {
+                        cr.op1 = op;
+                        cr.v1 = core;
+                    } else if (n == 1) {
+                        cr.op2 = op;
+                        cr.v2 = core;
+                    }
+                    n++;
+                }
+                if (cr.op1 < 0) cr = null;
+            } else if ((e = firstChild(fc, "top10")) != null) {
+                cr = new DataFilter.Criteria();
+                cr.kind = DataFilter.K_TOP;
+                cr.top = !"0".equals(e.getAttribute("top"));
+                cr.percent = isTrue(e.getAttribute("percent"));
+                try {
+                    cr.n = (int) Math.round(Double.parseDouble(e.getAttribute("val")));
+                } catch (NumberFormatException ex) {
+                    cr.n = 10;
+                }
+            } else if ((e = firstChild(fc, "dynamicFilter")) != null) {
+                cr = new DataFilter.Criteria();
+                cr.kind = DataFilter.K_DYNAMIC;
+                cr.dynamic = e.getAttribute("type");
+                if (cr.dynamic.matches("[Mm]([1-9]|1[0-2])")) cr.dynamic = "M" + cr.dynamic.substring(1);
+                if (cr.dynamic.matches("[Qq][1-4]")) cr.dynamic = "Q" + cr.dynamic.substring(1);
+                if (cr.dynamic.isEmpty()) cr = null;
+            } else if ((e = firstChild(fc, "colorFilter")) != null) {
+                int di = intAttr(e, "dxfId");
+                if (di >= 0 && di < dxfs.size()) {
+                    cr = new DataFilter.Criteria();
+                    cr.kind = DataFilter.K_COLOR;
+                    cr.fill = !"0".equals(e.getAttribute("cellColor"));
+                    cr.color = cr.fill ? dxfs.get(di).bgColor : dxfs.get(di).textColor;
+                }
+            }
+            if (cr != null && col >= f.range[1] && col <= f.range[3]) f.cols.put(col, cr);
+        }
+        if (f.active()) {
+            for (int r = f.range[0] + 1; r <= f.range[2]; r++) if (sheet.hiddenRows.contains(r)) f.hidden.add(r);
+        }
+        sheet.filter = f;
+    }
+
+    private static String valOperandIn(int type, String f) {
+        if (f == null) return "";
+        String t = f.trim();
+        if (type == DataValidation.T_LIST) {
+            if (t.length() >= 2 && t.startsWith("\"") && t.endsWith("\"")) return t.substring(1, t.length() - 1).replace("\"\"", "\"");
+            return "=" + t;
+        }
+        if (type == DataValidation.T_CUSTOM) return "=" + t;
+        if (FormulaEngine.NUMERIC_TEXT.matcher(t).matches()) {
+            if (type == DataValidation.T_DATE) {
+                try {
+                    return NumFmt.format(Double.parseDouble(t), "yyyy-mm-dd");
+                } catch (RuntimeException ex) {
+                    return t;
+                }
+            }
+            if (type == DataValidation.T_TIME) {
+                try {
+                    return NumFmt.format(Double.parseDouble(t), "hh:mm:ss");
+                } catch (RuntimeException ex) {
+                    return t;
+                }
+            }
+            return t;
+        }
+        return t.isEmpty() ? "" : "=" + t;
+    }
+
+    private void parseValidations(Document doc, Sheet sheet, int rows, int cols) {
+        NodeList nl = byTag(doc, "dataValidation");
+        String[] types = {"none", "whole", "decimal", "list", "date", "time", "textLength", "custom"};
+        String[] ops = {"between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual"};
+        for (int i = 0; i < nl.getLength(); i++) {
+            Element e = (Element) nl.item(i);
+            DataValidation v = new DataValidation();
+            String t = e.getAttribute("type");
+            for (int k = 0; k < types.length; k++) if (types[k].equals(t)) v.type = k;
+            String o = e.getAttribute("operator");
+            for (int k = 0; k < ops.length; k++) if (ops[k].equals(o)) v.op = k;
+            String es = e.getAttribute("errorStyle");
+            v.errorStyle = es.equals("warning") ? DataValidation.E_WARNING : es.equals("information") ? DataValidation.E_INFO : DataValidation.E_STOP;
+            v.allowBlank = isTrue(e.getAttribute("allowBlank"));
+            v.dropdown = !isTrue(e.getAttribute("showDropDown"));
+            v.showInput = isTrue(e.getAttribute("showInputMessage"));
+            v.showError = isTrue(e.getAttribute("showErrorMessage"));
+            v.errTitle = e.getAttribute("errorTitle");
+            v.errMsg = e.getAttribute("error");
+            v.inTitle = e.getAttribute("promptTitle");
+            v.inMsg = e.getAttribute("prompt");
+            Element f1 = firstChild(e, "formula1"), f2 = firstChild(e, "formula2");
+            if (f1 != null) v.f1 = valOperandIn(v.type, f1.getTextContent());
+            if (f2 != null) v.f2 = valOperandIn(v.type, f2.getTextContent());
+            for (String part : e.getAttribute("sqref").trim().split("\\s+")) {
+                if (part.isEmpty()) continue;
+                int[][] rg = parseRange(part);
+                if (rg == null) {
+                    int[] one = parseRef(part);
+                    if (one == null) continue;
+                    rg = new int[][]{one, one};
+                }
+                if (rg[1][0] >= rows || rg[1][1] >= cols) continue;
+                v.ranges.add(new int[]{rg[0][0], rg[0][1], rg[1][0], rg[1][1]});
+            }
+            if (!v.ranges.isEmpty()) sheet.validations.add(v);
+        }
     }
 
     private Cell parseDxf(Element dx) {

@@ -105,11 +105,26 @@ public class XlsxWriter {
     private String sheetXml(Sheet sheet, boolean valuesOnly) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<worksheet xmlns=\"").append(NS).append("\">");
-        if (!sheet.colWidths.isEmpty() || !sheet.hiddenCols.isEmpty() || !sheet.colStyles.isEmpty()) {
+        if (!sheet.summaryBelow || !sheet.summaryRight) {
+            sb.append("<sheetPr><outlinePr summaryBelow=\"").append(sheet.summaryBelow ? 1 : 0)
+                    .append("\" summaryRight=\"").append(sheet.summaryRight ? 1 : 0).append("\"/></sheetPr>");
+        }
+        int maxRowLevel = Outline.maxLevel(sheet, true), maxColLevel = Outline.maxLevel(sheet, false);
+        if (maxRowLevel > 0 || maxColLevel > 0) {
+            sb.append("<sheetFormatPr defaultRowHeight=\"15\"");
+            if (maxRowLevel > 0) sb.append(" outlineLevelRow=\"").append(maxRowLevel).append("\"");
+            if (maxColLevel > 0) sb.append(" outlineLevelCol=\"").append(maxColLevel).append("\"");
+            sb.append("/>");
+        }
+        java.util.Set<Integer> collapsedCols = Outline.collapsedSummaries(sheet, false);
+        if (!sheet.colWidths.isEmpty() || !sheet.hiddenCols.isEmpty() || !sheet.colStyles.isEmpty()
+                || !sheet.colLevel.isEmpty() || !collapsedCols.isEmpty()) {
             sb.append("<cols>");
             java.util.TreeSet<Integer> colKeys = new java.util.TreeSet<>(sheet.colWidths.keySet());
             colKeys.addAll(sheet.hiddenCols);
             colKeys.addAll(sheet.colStyles.keySet());
+            colKeys.addAll(sheet.colLevel.keySet());
+            for (int cc : collapsedCols) if (cc >= 0 && cc < sheet.colCount) colKeys.add(cc);
             for (int col : colKeys) {
                 Float w = sheet.colWidths.get(col);
                 double chars = w == null ? 9.14 : Math.max(1.0, (w - 12.0) / 10.0);
@@ -119,6 +134,9 @@ public class XlsxWriter {
                 Cell ct = sheet.colStyles.get(col);
                 if (ct != null && styleIndex(ct) != 0) sb.append(" style=\"").append(styleIndex(ct)).append("\"");
                 if (sheet.hiddenCols.contains(col)) sb.append(" hidden=\"1\"");
+                int cl = Outline.levelOf(sheet, false, col);
+                if (cl > 0) sb.append(" outlineLevel=\"").append(cl).append("\"");
+                if (collapsedCols.contains(col)) sb.append(" collapsed=\"1\"");
                 sb.append("/>");
             }
             sb.append("</cols>");
@@ -129,6 +147,9 @@ public class XlsxWriter {
         java.util.TreeSet<Integer> extraRows = new java.util.TreeSet<>(sheet.rowHeights.keySet());
         extraRows.addAll(sheet.hiddenRows);
         extraRows.addAll(sheet.rowStyles.keySet());
+        extraRows.addAll(sheet.rowLevel.keySet());
+        collapsedRowSet = Outline.collapsedSummaries(sheet, true);
+        for (int cr : collapsedRowSet) if (cr >= 0 && cr < sheet.rowCount) extraRows.add(cr);
         int currentRow = -1;
         for (Map.Entry<Long, Cell> e : sorted.entrySet()) {
             Cell cell = e.getValue();
@@ -155,6 +176,7 @@ public class XlsxWriter {
             sb.append("</row>");
         }
         sb.append("</sheetData>");
+        filterXml(sb, sheet);
         if (!sheet.merges.isEmpty()) {
             sb.append("<mergeCells count=\"").append(sheet.merges.size()).append("\">");
             for (int[] m : sheet.merges) {
@@ -164,6 +186,7 @@ public class XlsxWriter {
             sb.append("</mergeCells>");
         }
         condXml(sb, sheet);
+        validationXml(sb, sheet);
         sb.append("</worksheet>");
         return sb.toString();
     }
@@ -178,7 +201,160 @@ public class XlsxWriter {
         Cell rt = sheet.rowStyles.get(r);
         if (rt != null && styleIndex(rt) != 0) sb.append(" s=\"").append(styleIndex(rt)).append("\" customFormat=\"1\"");
         if (sheet.hiddenRows.contains(r)) sb.append(" hidden=\"1\"");
+        int rl = Outline.levelOf(sheet, true, r);
+        if (rl > 0) sb.append(" outlineLevel=\"").append(rl).append("\"");
+        if (collapsedRowSet.contains(r)) sb.append(" collapsed=\"1\"");
         sb.append(">");
+    }
+
+    private java.util.Set<Integer> collapsedRowSet = new java.util.HashSet<>();
+
+    // ---- auto filter ----
+
+    private static String rangeRef(int[] r) {
+        return Sheet.cellRef(r[0], r[1]) + ":" + Sheet.cellRef(r[2], r[3]);
+    }
+
+    private static String filterOp(int op) {
+        switch (op) {
+            case DataFilter.OP_NE: case DataFilter.OP_NOT_CONTAINS: case DataFilter.OP_NOT_BEGINS: case DataFilter.OP_NOT_ENDS:
+                return " operator=\"notEqual\"";
+            case DataFilter.OP_GT: return " operator=\"greaterThan\"";
+            case DataFilter.OP_GE: return " operator=\"greaterThanOrEqual\"";
+            case DataFilter.OP_LT: return " operator=\"lessThan\"";
+            case DataFilter.OP_LE: return " operator=\"lessThanOrEqual\"";
+            default: return "";
+        }
+    }
+
+    private static String filterVal(int op, String v) {
+        String t = v;
+        if (op == DataFilter.OP_CONTAINS || op == DataFilter.OP_NOT_CONTAINS) t = "*" + v + "*";
+        else if (op == DataFilter.OP_BEGINS || op == DataFilter.OP_NOT_BEGINS) t = v + "*";
+        else if (op == DataFilter.OP_ENDS || op == DataFilter.OP_NOT_ENDS) t = "*" + v;
+        else {
+            Double d = DataFilter.parseNumber(v);
+            if (d != null && !v.trim().isEmpty()) t = ClipboardManager.plain(d);
+        }
+        return xml(t);
+    }
+
+    private void customXml(StringBuilder sb, DataFilter.Criteria cr) {
+        sb.append("<customFilters").append(cr.op2 >= 0 && cr.and ? " and=\"1\"" : "").append(">");
+        sb.append("<customFilter").append(filterOp(cr.op1)).append(" val=\"").append(filterVal(cr.op1, cr.v1)).append("\"/>");
+        if (cr.op2 >= 0) sb.append("<customFilter").append(filterOp(cr.op2)).append(" val=\"").append(filterVal(cr.op2, cr.v2)).append("\"/>");
+        sb.append("</customFilters>");
+    }
+
+    private void filterXml(StringBuilder sb, Sheet sheet) {
+        DataFilter f = sheet.filter;
+        if (f == null) return;
+        sb.append("<autoFilter ref=\"").append(rangeRef(f.range)).append("\"");
+        java.util.List<String> cols = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<Integer, DataFilter.Criteria> e : f.cols.entrySet()) {
+            int col = e.getKey();
+            if (col < f.range[1] || col > f.range[3]) continue;
+            DataFilter.Criteria cr = e.getValue();
+            StringBuilder cb = new StringBuilder("<filterColumn colId=\"").append(col - f.range[1]).append("\">");
+            switch (cr.kind) {
+                case DataFilter.K_VALUES: {
+                    java.util.Map<String, String> real = new java.util.HashMap<>();
+                    for (int r = f.range[0] + 1; r <= f.range[2]; r++) {
+                        Cell c = sheet.get(r, col);
+                        String t = c.displayText();
+                        if (!t.isEmpty()) real.put(t.toLowerCase(java.util.Locale.ROOT),
+                                c.isNumeric && !c.isBool && c.error == null ? FormulaEngine.general(c.computedNumber) : t);
+                    }
+                    cb.append("<filters").append(cr.blanks ? " blank=\"1\"" : "").append(">");
+                    for (String v : cr.values) cb.append("<filter val=\"").append(xml(real.containsKey(v) ? real.get(v) : v)).append("\"/>");
+                    cb.append("</filters>");
+                    break;
+                }
+                case DataFilter.K_CUSTOM:
+                    customXml(cb, cr);
+                    break;
+                case DataFilter.K_TOP:
+                    cb.append("<top10").append(cr.top ? "" : " top=\"0\"").append(cr.percent ? " percent=\"1\"" : "")
+                            .append(" val=\"").append(cr.n).append("\"/>");
+                    break;
+                case DataFilter.K_DYNAMIC:
+                    cb.append("<dynamicFilter type=\"").append(xml(cr.dynamic)).append("\"/>");
+                    break;
+                case DataFilter.K_COLOR: {
+                    if (cr.color == 0) continue; // "no fill" has no dxf form; the rows stay hidden
+                    Cell t = new Cell();
+                    if (cr.fill) t.bgColor = cr.color;
+                    else t.textColor = cr.color;
+                    cb.append("<colorFilter dxfId=\"").append(dxfId(t)).append("\"").append(cr.fill ? "" : " cellColor=\"0\"").append("/>");
+                    break;
+                }
+                default:
+                    continue;
+            }
+            cb.append("</filterColumn>");
+            cols.add(cb.toString());
+        }
+        if (cols.isEmpty()) {
+            sb.append("/>");
+            return;
+        }
+        sb.append(">");
+        for (String c : cols) sb.append(c);
+        sb.append("</autoFilter>");
+    }
+
+    // ---- data validation ----
+
+    private static String valOperand(DataValidation v, String f) {
+        if (f == null || f.isEmpty()) return "";
+        if (f.startsWith("=")) return xml(f.substring(1));
+        if (v.type == DataValidation.T_LIST) return "&quot;" + xml(f) + "&quot;";
+        if (v.type == DataValidation.T_DATE || v.type == DataValidation.T_TIME) {
+            Double d = DataFilter.parseNumber(f);
+            if (d != null) return ClipboardManager.plain(d);
+        }
+        return xml(f);
+    }
+
+    private void validationXml(StringBuilder sb, Sheet sheet) {
+        java.util.List<DataValidation> list = new java.util.ArrayList<>();
+        for (DataValidation v : sheet.validations) {
+            if (!v.ranges.isEmpty() && (v.type != DataValidation.T_ANY || !v.inMsg.isEmpty() || !v.inTitle.isEmpty())) list.add(v);
+        }
+        if (list.isEmpty()) return;
+        sb.append("<dataValidations count=\"").append(list.size()).append("\">");
+        String[] types = {"none", "whole", "decimal", "list", "date", "time", "textLength", "custom"};
+        String[] ops = {"between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual"};
+        String[] styles = {"stop", "warning", "information"};
+        for (DataValidation v : list) {
+            sb.append("<dataValidation");
+            if (v.type != DataValidation.T_ANY) sb.append(" type=\"").append(types[v.type]).append("\"");
+            if (v.errorStyle != DataValidation.E_STOP) sb.append(" errorStyle=\"").append(styles[v.errorStyle]).append("\"");
+            if (v.op != DataValidation.OP_BETWEEN) sb.append(" operator=\"").append(ops[v.op]).append("\"");
+            if (v.allowBlank) sb.append(" allowBlank=\"1\"");
+            if (v.type == DataValidation.T_LIST && !v.dropdown) sb.append(" showDropDown=\"1\"");
+            if (v.showInput) sb.append(" showInputMessage=\"1\"");
+            if (v.showError) sb.append(" showErrorMessage=\"1\"");
+            if (!v.errTitle.isEmpty()) sb.append(" errorTitle=\"").append(xml(v.errTitle)).append("\"");
+            if (!v.errMsg.isEmpty()) sb.append(" error=\"").append(xml(v.errMsg)).append("\"");
+            if (!v.inTitle.isEmpty()) sb.append(" promptTitle=\"").append(xml(v.inTitle)).append("\"");
+            if (!v.inMsg.isEmpty()) sb.append(" prompt=\"").append(xml(v.inMsg)).append("\"");
+            sb.append(" sqref=\"");
+            for (int i = 0; i < v.ranges.size(); i++) {
+                int[] r = v.ranges.get(i);
+                if (i > 0) sb.append(' ');
+                sb.append(r[0] == r[2] && r[1] == r[3] ? Sheet.cellRef(r[0], r[1]) : rangeRef(r));
+            }
+            sb.append("\">");
+            String a = valOperand(v, v.f1), b = valOperand(v, v.f2);
+            if (!a.isEmpty()) sb.append("<formula1>").append(a).append("</formula1>");
+            if (!b.isEmpty() && (v.op == DataValidation.OP_BETWEEN || v.op == DataValidation.OP_NOT_BETWEEN)
+                    && v.type != DataValidation.T_LIST && v.type != DataValidation.T_CUSTOM) {
+                sb.append("<formula2>").append(b).append("</formula2>");
+            }
+            sb.append("</dataValidation>");
+        }
+        sb.append("</dataValidations>");
     }
 
     private void appendCell(StringBuilder sb, Cell cell, String ref, boolean valuesOnly) {
