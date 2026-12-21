@@ -1079,6 +1079,17 @@ public class SpreadsheetView extends View {
         else extra.clear();
     }
 
+    /** True when (x, y) is on the drop-down arrow of the active cell (list validation). The arrow sits on the fill handle, so it wins there. */
+    private boolean hitValidationArrow(float x, float y) {
+        if (sheet == null || selMinRow() != selMaxRow() || selMinCol() != selMaxCol()) return false;
+        DataValidation v = sheet.validationAt(anchorRow, anchorCol);
+        if (v == null || v.type != DataValidation.T_LIST || !v.dropdown) return false;
+        float right = X(anchorCol + 1), bottom = Y(anchorRow + 1);
+        float size = Math.min(arrowBox(), (right - X(anchorCol)) * 0.6f);
+        float slop = 10 * density;
+        return x > headerW && y > headerH && x > right - size - slop && x < right + slop && y > bottom - size - slop && y < bottom + slop;
+    }
+
     private float arrowBox() {
         return 18 * density;
     }
@@ -1104,6 +1115,10 @@ public class SpreadsheetView extends View {
             }
         }
         if (x <= headerW || y <= headerH) return false;
+        if (hitValidationArrow(x, y)) {
+            if (listener != null) listener.onValidationArrow(anchorRow, anchorCol);
+            return true;
+        }
         int r = rowAt(y), c = colAt(x);
         DataFilter f = sheet.filter;
         if (f != null && r == f.range[0] && c >= f.range[1] && c <= f.range[3]) {
@@ -1112,16 +1127,6 @@ public class SpreadsheetView extends View {
             if (x > right - box && y > bottom - box - 4 * density) {
                 if (listener != null) listener.onFilterButton(c);
                 return true;
-            }
-        }
-        if (r == anchorRow && c == anchorCol && selMinRow() == selMaxRow() && selMinCol() == selMaxCol()) {
-            DataValidation v = sheet.validationAt(r, c);
-            if (v != null && v.type == DataValidation.T_LIST && v.dropdown) {
-                float right = X(c + 1);
-                if (x > right - arrowBox() - 6 * density) {
-                    if (listener != null) listener.onValidationArrow(r, c);
-                    return true;
-                }
             }
         }
         return false;
@@ -1383,7 +1388,7 @@ public class SpreadsheetView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         int a = ev.getActionMasked();
-        if (sheet != null && a == MotionEvent.ACTION_DOWN && hitFillHandle(ev.getX(), ev.getY())) {
+        if (sheet != null && a == MotionEvent.ACTION_DOWN && !hitValidationArrow(ev.getX(), ev.getY()) && hitFillHandle(ev.getX(), ev.getY())) {
             fillDragging = true;
             fillMoved = false;
             fillDir = -1;
