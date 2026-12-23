@@ -31,6 +31,7 @@ import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.FloatObj;
 import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.Pivot;
+import com.officelite.app.core.Sparkline;
 import com.officelite.app.core.Sheet;
 import com.officelite.app.core.Workbook;
 
@@ -181,6 +182,16 @@ public class SpreadsheetView extends View {
                 @Override
                 public void menu(FloatObj o) {
                     if (listener != null) listener.onFloatMenu(o);
+                }
+
+                @Override
+                public void refreshChart(FloatObj o) {
+                    if (workbook == null || sheet == null) return;
+                    Sheet src = o.srcSheet.isEmpty() ? sheet : workbook.find(o.srcSheet);
+                    int v = src == null ? -2 : src.version();
+                    if (o.seenVersion == v) return;
+                    o.seenVersion = v;
+                    o.refreshRange(workbook, sheet);
                 }
 
                 @Override
@@ -1162,7 +1173,31 @@ public class SpreadsheetView extends View {
     }
 
     /** Filter buttons, the list arrow of the active cell and the "circle invalid data" ovals. */
+    private final Paint sparkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF sparkRect = new RectF();
+
+    /** Sparklines drawn inside their cells. */
+    private void drawSparklines(Canvas canvas, int firstCol, int lastCol, int firstRow, int lastRow) {
+        for (Sparkline sp : sheet.sparklines) {
+            int r0 = Math.max(firstRow, sp.loc[0]), r1 = Math.min(lastRow, sp.loc[2]);
+            int c0 = Math.max(firstCol, sp.loc[1]), c1 = Math.min(lastCol, sp.loc[3]);
+            if (r0 > r1 || c0 > c1) continue;
+            double[] gr = sp.sameScale ? sp.groupRange(workbook, sheet) : null;
+            for (int r = r0; r <= r1; r++) {
+                if (rowsL.isHidden(r)) continue;
+                for (int c = c0; c <= c1; c++) {
+                    double[] v = sp.values(workbook, sheet, r, c);
+                    if (v == null) continue;
+                    sparkRect.set(X(c), Y(r), X(c + 1), Y(r + 1));
+                    if (sparkRect.width() < 8 * density || sparkRect.height() < 8 * density) continue;
+                    ChartPainter.drawSparkline(canvas, sparkRect, v, sp, gr == null ? Double.NaN : gr[0], gr == null ? Double.NaN : gr[1], density * zoom, sparkPaint);
+                }
+            }
+        }
+    }
+
     private void drawDataOverlays(Canvas canvas, int firstCol, int lastCol, int firstRow, int lastRow) {
+        if (!sheet.sparklines.isEmpty()) drawSparklines(canvas, firstCol, lastCol, firstRow, lastRow);
         DataFilter f = sheet.filter;
         if (f != null && f.range[0] >= firstRow && f.range[0] <= lastRow && !rowsL.isHidden(f.range[0])) {
             float bottom = Y(f.range[0] + 1);

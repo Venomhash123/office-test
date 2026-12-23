@@ -43,6 +43,9 @@ final class FloatLayer {
         void menu(FloatObj o);
 
         Pivot pivotOf(FloatObj o);
+
+        /** Range charts re-read their cells when the sheet changed. */
+        void refreshChart(FloatObj o);
     }
 
     private final Geo geo;
@@ -122,9 +125,9 @@ final class FloatLayer {
             c.translate(r.left, r.top);
             int pw = Math.round(r.width()), ph = Math.round(r.height());
             if (o.kind == FloatObj.CHART) {
+                if (o.isRangeChart()) cb.refreshChart(o);
                 painter.setScale(u());
-                painter.setData(o.title, o.cats, o.series, o.data);
-                painter.setType(o.ctype);
+                painter.setSpec(o);
                 painter.draw(c, pw, ph);
             } else if (o.kind == FloatObj.SLICER) {
                 drawSlicer(c, o, pw, ph);

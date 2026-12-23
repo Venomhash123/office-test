@@ -167,7 +167,8 @@ public class SheetActivity extends AppCompatActivity {
 
             @Override
             public void onFloatMenu(FloatObj o) {
-                PivotDialogs.floatMenu(pivotHost, o);
+                if (o.kind == FloatObj.CHART && o.isRangeChart()) ChartDialogs.menu(pivotHost, o);
+                else PivotDialogs.floatMenu(pivotHost, o);
             }
 
             @Override
@@ -630,6 +631,30 @@ public class SheetActivity extends AppCompatActivity {
         data.separator();
         data.button("Clear", this::clearSelection);
         data.button("Functions", this::showFunctions);
+
+        Ribbon.Page charts = ribbon.page("Charts");
+        charts.button("Insert chart\u2026", () -> ChartDialogs.insertMenu(pivotHost));
+        charts.button("Column", () -> ChartDialogs.insert(pivotHost, FloatObj.COLUMN));
+        charts.button("Bar", () -> ChartDialogs.insert(pivotHost, FloatObj.BAR));
+        charts.button("Line", () -> ChartDialogs.insert(pivotHost, FloatObj.LINE));
+        charts.button("Pie", () -> ChartDialogs.insert(pivotHost, FloatObj.PIE));
+        charts.button("Doughnut", () -> ChartDialogs.insert(pivotHost, FloatObj.DOUGHNUT));
+        charts.button("Area", () -> ChartDialogs.insert(pivotHost, FloatObj.AREA));
+        charts.button("Scatter", () -> ChartDialogs.insert(pivotHost, FloatObj.SCATTER));
+        charts.button("Combo", () -> ChartDialogs.insert(pivotHost, FloatObj.COMBO));
+        charts.separator();
+        charts.button("Chart settings\u2026", () -> ChartDialogs.settingsOfSelected(pivotHost, grid.selectedFloat()));
+        charts.button("Series options\u2026", () -> {
+            FloatObj f = grid.selectedFloat();
+            if (f != null && f.isRangeChart()) ChartDialogs.seriesList(pivotHost, f);
+            else pivotHost.toast("Tap a chart on the sheet first");
+        });
+        charts.separator();
+        charts.button("Sparkline: Line", () -> ChartDialogs.quickSparkline(pivotHost, com.officelite.app.core.Sparkline.LINE));
+        charts.button("Sparkline: Column", () -> ChartDialogs.quickSparkline(pivotHost, com.officelite.app.core.Sparkline.COLUMN));
+        charts.button("Sparkline: Win/Loss", () -> ChartDialogs.quickSparkline(pivotHost, com.officelite.app.core.Sparkline.WINLOSS));
+        charts.button("Sparklines\u2026", () -> ChartDialogs.sparklines(pivotHost));
+        charts.button("Clear sparklines", () -> ChartDialogs.clearSparklines(pivotHost));
 
         Ribbon.Page pivot = ribbon.page("Pivot");
         pivot.button("New pivot table\u2026", () -> PivotDialogs.create(pivotHost));

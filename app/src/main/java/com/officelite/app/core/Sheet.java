@@ -43,6 +43,8 @@ public class Sheet {
     public final List<Pivot> pivots = new ArrayList<>();
     /** Embedded charts, slicer and timeline panels floating over the grid. */
     public final List<FloatObj> floats = new ArrayList<>();
+    /** Sparkline groups (tiny charts inside cells). */
+    public final List<Sparkline> sparklines = new ArrayList<>();
     /** The row/column edit that last restructured this sheet: {1 = rows else 0, at, n, 1 = insert else 0}. */
     public int[] lastStruct;
 
@@ -72,6 +74,8 @@ public class Sheet {
         for (Pivot p : o.pivots) pivots.add(p.copy());
         floats.clear();
         for (FloatObj f : o.floats) floats.add(f.copy());
+        sparklines.clear();
+        for (Sparkline sp : o.sparklines) sparklines.add(sp.copy());
     }
 
     /** Style template for a cell that has no stored data (column style wins over row style), or null. */
@@ -346,6 +350,8 @@ public class Sheet {
         for (int i = 0; i < pivots.size(); i++) if (!pivots.get(i).sig().equals(d.pivots.get(i).sig())) return false;
         if (floats.size() != d.floats.size()) return false;
         for (int i = 0; i < floats.size(); i++) if (!floats.get(i).sig().equals(d.floats.get(i).sig())) return false;
+        if (sparklines.size() != d.sparklines.size()) return false;
+        for (int i = 0; i < sparklines.size(); i++) if (!sparklines.get(i).sig().equals(d.sparklines.get(i).sig())) return false;
         return rowLevel.equals(d.rowLevel) && colLevel.equals(d.colLevel) && collapsedRows.equals(d.collapsedRows)
                 && collapsedCols.equals(d.collapsedCols) && summaryBelow == d.summaryBelow && summaryRight == d.summaryRight;
     }
@@ -722,6 +728,7 @@ public class Sheet {
             }
         }
         for (FloatObj fo : floats) fo.adjust(rows, at, n, insert);
+        for (java.util.Iterator<Sparkline> it = sparklines.iterator(); it.hasNext(); ) if (!it.next().adjust(rows, at, n, insert)) it.remove();
         // validations
         for (Iterator<DataValidation> it = validations.iterator(); it.hasNext(); ) {
             DataValidation v = it.next();

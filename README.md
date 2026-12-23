@@ -154,3 +154,12 @@ with `{}` braces but the same values.
 Notes:
 - Excel / WPS see charts and pivot tables as native objects; slicers become page filters there.
 - The pivot output is not recalculated while you edit the source; use Refresh (or Refresh all).
+
+## Charts (Charts tab)
+- Insert from the selection (or the data region around the active cell): Column, Stacked column, Bar, Line, Pie, Doughnut, Area, Scatter, Combo. Labels and series direction are detected automatically and can be changed in Chart settings.
+- Charts sit on the sheet: tap to select, drag to move, drag the corner to resize, long-press for settings. They re-read their cells whenever the sheet changes.
+- Options: title, legend (none / bottom / right / top / left), data labels, gridlines, axis titles, axis min / max.
+- Per series: colour, secondary axis, combo type (column / line / area), trendline (linear, exponential, polynomial 2-6, moving average, logarithmic, power) with optional equation and R squared, error bars (fixed, percentage, standard deviation, standard error).
+- Sparklines (line, column, win/loss) are drawn inside cells: markers, high / low / first / last / negative points, colours, same scale for a group.
+- xlsx: charts are written as native chart parts (cell references with cached values) and sparklines as the native sparkline extension, so Excel / LibreOffice show them. OfficeLite's own part keeps every option for exact reload.
+- Verified here with LibreOffice and openpyxl only, not with real Excel. The Android UI code is parse-checked, not compiled, in this environment.
