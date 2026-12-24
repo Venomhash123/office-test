@@ -40,6 +40,8 @@ public class Cell {
     public String numFmt = "";
     /** Name of the named cell style this cell is linked to ("" = none). */
     public String styleName = "";
+    /** Protection: the cell can be edited on a protected sheet; its formula is not shown there. */
+    public boolean unlocked, formulaHidden;
 
     // Derived state
     public double computedNumber = 0;
@@ -114,7 +116,7 @@ public class Cell {
         return format != CellFormat.GENERAL || bold || italic || bgColor != 0 || underline || textColor != 0
                 || fontSize != 0 || hAlign != 0 || border || !fontName.isEmpty() || strike || vAlign != 0
                 || wrap || indent != 0 || rotation != 0 || bTop != 0 || bLeft != 0 || bBottom != 0 || bRight != 0
-                || !styleName.isEmpty();
+                || !styleName.isEmpty() || unlocked || formulaHidden;
     }
 
     public void copyStyleFrom(Cell o) {
@@ -143,6 +145,8 @@ public class Cell {
         cRight = o.cRight;
         numFmt = o.numFmt;
         styleName = o.styleName;
+        unlocked = o.unlocked;
+        formulaHidden = o.formulaHidden;
     }
 
     /** Effective border style of a side (0 top, 1 left, 2 bottom, 3 right) including the legacy flag. */

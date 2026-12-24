@@ -58,7 +58,7 @@ public class XlsxWriter {
         fills.add(0);
         fills.add(-1); // gray125 placeholder required by the spec
         xfKeys.add("0|0|0|0");
-        xfs.add(new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        xfs.add(new int[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
 
         List<String> names = uniqueNames(wb);
         parts = new XlsxParts(wb.sheets.size());
@@ -124,9 +124,14 @@ public class XlsxWriter {
     private String sheetXml(Sheet sheet, boolean valuesOnly) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<worksheet xmlns=\"").append(NS).append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
-        if (!sheet.summaryBelow || !sheet.summaryRight) {
-            sb.append("<sheetPr><outlinePr summaryBelow=\"").append(sheet.summaryBelow ? 1 : 0)
-                    .append("\" summaryRight=\"").append(sheet.summaryRight ? 1 : 0).append("\"/></sheetPr>");
+        if (!sheet.summaryBelow || !sheet.summaryRight || sheet.tabColor != 0) {
+            sb.append("<sheetPr>");
+            if (sheet.tabColor != 0) sb.append("<tabColor rgb=\"").append(String.format("%08X", sheet.tabColor | 0xFF000000)).append("\"/>");
+            if (!sheet.summaryBelow || !sheet.summaryRight) {
+                sb.append("<outlinePr summaryBelow=\"").append(sheet.summaryBelow ? 1 : 0)
+                        .append("\" summaryRight=\"").append(sheet.summaryRight ? 1 : 0).append("\"/>");
+            }
+            sb.append("</sheetPr>");
         }
         int maxRowLevel = Outline.maxLevel(sheet, true), maxColLevel = Outline.maxLevel(sheet, false);
         if (maxRowLevel > 0 || maxColLevel > 0) {
@@ -195,6 +200,7 @@ public class XlsxWriter {
             sb.append("</row>");
         }
         sb.append("</sheetData>");
+        if (sheet.protection != null) sb.append(sheet.protection.toXml());
         filterXml(sb, sheet);
         if (!sheet.merges.isEmpty()) {
             sb.append("<mergeCells count=\"").append(sheet.merges.size()).append("\">");
@@ -671,6 +677,7 @@ public class XlsxWriter {
         int nf = numFmtIdFor(cell);
         String key = nf + "|" + fontId + "|" + fillId + "|" + cell.hAlign + "|" + borderId + "|" + cell.vAlign + "|"
                 + (cell.wrap ? 1 : 0) + "|" + cell.indent + "|" + cell.rotation + "|" + cell.styleName;
+        key += "|" + (cell.unlocked ? 1 : 0) + (cell.formulaHidden ? 1 : 0);
         int idx = xfKeys.indexOf(key);
         if (idx >= 0) return idx;
         int xfId = 0;
@@ -685,7 +692,7 @@ public class XlsxWriter {
         }
         xfKeys.add(key);
         xfs.add(new int[]{nf, fontId, fillId, cell.hAlign, borderId, cell.vAlign, cell.wrap ? 1 : 0, cell.indent,
-                cell.rotation, xfId});
+                cell.rotation, xfId, cell.unlocked ? 1 : 0, cell.formulaHidden ? 1 : 0});
         return xfKeys.size() - 1;
     }
 
@@ -798,7 +805,11 @@ public class XlsxWriter {
                     .append("\" fillId=\"").append(x[2]).append("\" borderId=\"").append(x[4]).append("\" xfId=\"").append(x[9]).append("\"")
                     .append(" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"");
             boolean al = x[3] != 0 || x[5] != 0 || x[6] != 0 || x[7] != 0 || x[8] != 0;
-            if (al) {
+            boolean prot = x.length > 11 && (x[10] != 0 || x[11] != 0);
+            if (prot && !al) {
+                sb.append(" applyProtection=\"1\"><protection locked=\"").append(x[10] != 0 ? 0 : 1).append("\" hidden=\"").append(x[11]).append("\"/></xf>");
+            } else if (al) {
+                if (prot) sb.append(" applyProtection=\"1\"");
                 sb.append(" applyAlignment=\"1\"><alignment");
                 if (x[3] != 0) {
                     String h = x[3] == 1 ? "left" : x[3] == 2 ? "center" : x[3] == 3 ? "right" : "justify";
@@ -810,7 +821,9 @@ public class XlsxWriter {
                 if (x[6] != 0) sb.append(" wrapText=\"1\"");
                 if (x[7] != 0) sb.append(" indent=\"").append(x[7]).append("\"");
                 if (x[8] != 0) sb.append(" textRotation=\"").append(x[8]).append("\"");
-                sb.append("/></xf>");
+                sb.append("/>");
+                if (prot) sb.append("<protection locked=\"").append(x[10] != 0 ? 0 : 1).append("\" hidden=\"").append(x[11]).append("\"/>");
+                sb.append("</xf>");
             } else {
                 sb.append("/>");
             }
@@ -836,7 +849,13 @@ public class XlsxWriter {
     private String workbookXml(List<String> names, Workbook wb) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<workbook xmlns=\"").append(NS)
-                .append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
+                .append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
+        if (wb.lockStructure) {
+            sb.append("<workbookProtection lockStructure=\"1\"");
+            if (!wb.structureHash.isEmpty()) sb.append(" workbookPassword=\"").append(wb.structureHash).append("\"");
+            sb.append("/>");
+        }
+        sb.append("<sheets>");
         boolean anyVisible = false;
         for (Sheet sh : wb.sheets) anyVisible |= !sh.hidden;
         for (int i = 0; i < names.size(); i++) {

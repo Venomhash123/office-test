@@ -26,11 +26,41 @@ public class Sheet {
     public final List<int[]> merges = new ArrayList<>();
     /** A hidden sheet is not shown as a tab (formulas can still use it). */
     public boolean hidden;
+    /** Tab colour (ARGB), 0 = none. */
+    public int tabColor;
+    /** Sheet protection, null = not protected. */
+    public SheetProtection protection;
     /** Style applied to every cell of a whole column / row (Excel column & row formats). */
     public final Map<Integer, Cell> colStyles = new HashMap<>();
     public final Map<Integer, Cell> rowStyles = new HashMap<>();
     /** The edit that last restructured this sheet, so the workbook can fix references in other sheets. */
     public RefAdjust.Op lastOp;
+
+    public boolean isProtected() {
+        return protection != null;
+    }
+
+    /** Whether the cell may be edited: always on an unprotected sheet, otherwise only when it is unlocked. */
+    public boolean canEdit(int row, int col) {
+        if (protection == null) return true;
+        Cell c = getIfPresent(row, col);
+        if (c != null && c.unlocked) return true;
+        Cell cs = colStyles.get(col), rs = rowStyles.get(row);
+        if (c == null) return (rs != null && rs.unlocked) || (cs != null && cs.unlocked);
+        return false;
+    }
+
+    /** True when every cell of the range may be edited. Blocks above 20000 cells count as locked. */
+    public boolean canEditRange(int r0, int c0, int r1, int c1) {
+        if (protection == null) return true;
+        long area = (long) (r1 - r0 + 1) * (c1 - c0 + 1);
+        if (area <= 20000) {
+            for (int r = r0; r <= r1; r++) for (int c = c0; c <= c1; c++) if (!canEdit(r, c)) return false;
+            return true;
+        }
+        return false; // a huge block on a protected sheet is never fully unlocked in practice
+    }
+
     /** AutoFilter / advanced filter of this sheet, or null. */
     public DataFilter filter;
     /** Data-validation rules. */

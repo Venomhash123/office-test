@@ -35,7 +35,7 @@ public class XlsxReader {
 
     private static final class Xf {
         int numFmtId, fontId, fillId, borderId, hAlign, vAlign, indent, rotation, xfId;
-        boolean wrap;
+        boolean wrap, unlocked, hiddenFormula;
     }
 
     private static final class FontInfo {
@@ -91,6 +91,13 @@ public class XlsxReader {
             String state = se.getAttribute("state");
             parsed.hidden = "hidden".equals(state) || "veryHidden".equals(state);
             wb.sheets.add(parsed);
+        }
+        NodeList wbp = byTag(wbDoc, "workbookProtection");
+        if (wbp.getLength() > 0) {
+            Element pe = (Element) wbp.item(0);
+            wb.lockStructure = isTrue(pe.getAttribute("lockStructure"));
+            wb.structureHash = pe.getAttribute("workbookPassword").trim();
+            if (!wb.lockStructure) wb.structureHash = "";
         }
         NodeList dn = byTag(wbDoc, "definedName");
         for (int i = 0; i < dn.getLength(); i++) {
@@ -321,6 +328,12 @@ public class XlsxReader {
                     xf.indent = Math.max(0, Math.min(15, intAttr(al, "indent")));
                     xf.rotation = intAttr(al, "textRotation");
                 }
+                Element pr = firstChild(x, "protection");
+                if (pr != null) {
+                    String lk = pr.getAttribute("locked");
+                    xf.unlocked = lk.equals("0") || lk.equalsIgnoreCase("false");
+                    xf.hiddenFormula = flagAttr(pr, "hidden");
+                }
                 xfs.add(xf);
             }
         }
@@ -482,6 +495,8 @@ public class XlsxReader {
         cell.wrap = xf.wrap;
         cell.indent = xf.indent;
         cell.rotation = xf.rotation;
+        cell.unlocked = xf.unlocked;
+        cell.formulaHidden = xf.hiddenFormula;
         if (xf.borderId > 0 && xf.borderId < borders.size()) {
             int[] b = borders.get(xf.borderId);
             cell.setSide(0, b[0], b[1]);
@@ -680,6 +695,10 @@ public class XlsxReader {
             if (op.hasAttribute("summaryBelow")) sheet.summaryBelow = isTrue(op.getAttribute("summaryBelow"));
             if (op.hasAttribute("summaryRight")) sheet.summaryRight = isTrue(op.getAttribute("summaryRight"));
         }
+        NodeList tabNodes = byTag(doc, "tabColor");
+        if (tabNodes.getLength() > 0) sheet.tabColor = colorOf((Element) tabNodes.item(0), true);
+        NodeList protNodes = byTag(doc, "sheetProtection");
+        if (protNodes.getLength() > 0) sheet.protection = SheetProtection.fromXml((Element) protNodes.item(0));
         NodeList colNodes = byTag(doc, "col");
         for (int i = 0; i < colNodes.getLength(); i++) {
             Element ce = (Element) colNodes.item(i);

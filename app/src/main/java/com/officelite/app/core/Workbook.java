@@ -18,6 +18,45 @@ public class Workbook {
 
     public final List<Sheet> sheets = new ArrayList<>();
 
+    /** Workbook protection: no adding, deleting, renaming, moving, hiding or unhiding of sheets while set. */
+    public boolean lockStructure;
+    /** Excel hash of the workbook password ("" = none). */
+    public String structureHash = "";
+
+    public boolean structureLocked() {
+        return lockStructure;
+    }
+
+    public boolean checkStructurePassword(String pw) {
+        return structureHash.isEmpty() || structureHash.equalsIgnoreCase(SheetProtection.hashOf(pw));
+    }
+
+    /** Moves a sheet to a new position in the tab order (index counts all sheets, hidden ones included). */
+    public boolean moveSheet(Sheet sheet, int newIndex) {
+        int old = sheets.indexOf(sheet);
+        if (old < 0 || sheets.size() < 2) return false;
+        newIndex = Math.max(0, Math.min(sheets.size() - 1, newIndex));
+        if (newIndex == old) return false;
+        sheets.remove(old);
+        sheets.add(newIndex, sheet);
+        return true;
+    }
+
+    /** A copy of the sheet named "<name> (2)" (or the next free number), placed right after the original. */
+    public Sheet copySheet(Sheet s) {
+        Sheet copy = new Sheet(s.name, s.rowCount, s.colCount);
+        copy.restore(s.snapshot());
+        copy.copySizesFrom(s);
+        copy.hidden = false;
+        copy.tabColor = s.tabColor;
+        copy.protection = s.protection == null ? null : s.protection.copy();
+        String n = null;
+        for (int i = 2; n == null || find(n) != null; i++) n = sanitizeName(s.name + " (" + i + ")");
+        copy.name = n;
+        sheets.add(sheets.indexOf(s) + 1, copy);
+        return copy;
+    }
+
     /** Named ranges / constants / lambdas: name -> definition (formula text without '='). Workbook scope. */
     public final java.util.Map<String, String> names = new java.util.LinkedHashMap<>();
 

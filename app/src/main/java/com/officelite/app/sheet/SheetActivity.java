@@ -45,6 +45,7 @@ import com.officelite.app.core.FunctionCatalog;
 import com.officelite.app.core.RangeOps;
 import com.officelite.app.core.FloatObj;
 import com.officelite.app.core.Sheet;
+import com.officelite.app.core.SheetProtection;
 import com.officelite.app.core.UndoManager;
 import com.officelite.app.core.Workbook;
 import com.officelite.app.core.XlsxReader;
@@ -167,6 +168,7 @@ public class SheetActivity extends AppCompatActivity {
 
             @Override
             public void onFloatMenu(FloatObj o) {
+                if (!allowedOnProtected(SheetProtection.OBJECTS, "Objects (charts, slicers) are protected on this sheet.")) return;
                 if (o.kind == FloatObj.CHART && o.isRangeChart()) ChartDialogs.menu(pivotHost, o);
                 else PivotDialogs.floatMenu(pivotHost, o);
             }
@@ -313,6 +315,12 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void applyValue(String text, boolean advance) {
+        Sheet cur = grid.getSheet();
+        if (cur.protection != null && !cur.canEdit(grid.getActiveRow(), grid.getActiveCol())) {
+            toast("This cell is locked. Unprotect the sheet (Review tab) to change it.");
+            formulaBar.setText(grid.activeCellRawContent());
+            return;
+        }
         pushUndo();
         grid.commitActiveCellContent(text);
         grid.setInvalidCircles(null);
@@ -479,6 +487,7 @@ public class SheetActivity extends AppCompatActivity {
         Ribbon ribbon = new Ribbon(this, (LinearLayout) findViewById(R.id.ribbonTabs),
                 (FrameLayout) findViewById(R.id.ribbonHost), 0xFF1E6B3C);
 
+        ribbon.setGuard(this::ribbonAllowed);
         Ribbon.Page home = ribbon.page("Home");
         home.button("Undo", this::undo);
         home.button("Redo", this::redo);
@@ -670,6 +679,33 @@ public class SheetActivity extends AppCompatActivity {
         pivot.button("Refresh all", () -> PivotDialogs.refreshAll(pivotHost));
         pivot.button("Change data source\u2026", () -> PivotDialogs.changeSource(pivotHost));
         pivot.button("Options / delete\u2026", () -> PivotDialogs.options(pivotHost));
+
+        Ribbon.Page review = ribbon.page("Review");
+        review.button("Protect sheet\u2026", () -> protectSheetDialog(grid.getSheet()));
+        review.button("Unprotect sheet", () -> unprotectSheetDialog(grid.getSheet()));
+        review.separator();
+        review.button("Lock cells", () -> setCellProtection(true, true));
+        review.button("Unlock cells", () -> setCellProtection(true, false));
+        review.button("Hide formulas", () -> setCellProtection(false, true));
+        review.button("Show formulas", () -> setCellProtection(false, false));
+        review.separator();
+        review.button("Protect workbook\u2026", this::protectWorkbookDialog);
+        review.button("Unprotect workbook", this::unprotectWorkbookDialog);
+        review.separator();
+        review.button("Add sheet", () -> {
+            if (!structureOk()) return;
+            Sheet ns = workbook.addSheet();
+            markDirty();
+            grid.setData(workbook, ns);
+            rebuildTabs();
+        });
+        review.button("Copy sheet", () -> duplicateSheet(grid.getSheet()));
+        review.button("Move sheet\u2026", () -> moveSheetDialog(grid.getSheet()));
+        review.button("Rename sheet", () -> renameSheet(grid.getSheet()));
+        review.button("Delete sheet", () -> deleteSheet(grid.getSheet()));
+        review.button("Hide sheet", () -> hideSheet(grid.getSheet()));
+        review.button("Unhide sheet\u2026", this::unhideSheetDialog);
+        review.button("Tab colour\u2026", () -> tabColorDialog(grid.getSheet()));
 
         Ribbon.Page view = ribbon.page("View");
         view.button("Zoom \u2212", () -> grid.zoomBy(1f / 1.2f));
@@ -911,8 +947,38 @@ public class SheetActivity extends AppCompatActivity {
 
     // ---------------- clipboard ----------------
 
+    /** True (with a message) when a protected sheet has locked cells in any of the ranges. */
+    private boolean blockedRanges(List<int[]> ranges) {
+        Sheet s = grid.getSheet();
+        if (s.protection == null) return false;
+        for (int[] r : ranges) {
+            if (!s.canEditRange(r[0], r[1], r[2], r[3])) {
+                toast("The sheet is protected: locked cells cannot be changed.");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Same check for the block a paste would fill, starting at the selection's top-left cell. */
+    private boolean blockedPaste(boolean transpose) {
+        Sheet s = grid.getSheet();
+        if (s.protection == null) return false;
+        int r0 = grid.selMinRow(), c0 = grid.selMinCol();
+        int rows = Math.max(1, clipboard.copiedRows()), cols = Math.max(1, clipboard.copiedCols());
+        if (transpose) {
+            int tmp = rows;
+            rows = cols;
+            cols = tmp;
+        }
+        List<int[]> l = new ArrayList<>();
+        l.add(new int[]{r0, c0, Math.min(s.rowCount - 1, r0 + rows - 1), Math.min(s.colCount - 1, c0 + cols - 1)});
+        return blockedRanges(l);
+    }
+
     private void copyOrCut(boolean cut) {
         Sheet s = grid.getSheet();
+        if (cut && blockedRanges(effectiveRanges(false))) return;
         if (grid.isMultiRange()) {
             toast("Copy and cut work on one range at a time");
             return;
@@ -933,6 +999,7 @@ public class SheetActivity extends AppCompatActivity {
             toast("Nothing copied yet");
             return;
         }
+        if (blockedPaste(false)) return;
         pushUndoForPaste();
         clipboard.paste(grid.getSheet(), grid.selMinRow(), grid.selMinCol(), ClipboardManager.PasteMode.ALL, false);
         grid.recalculate();
@@ -971,6 +1038,7 @@ public class SheetActivity extends AppCompatActivity {
                     else if (o == R.id.opMultiply) op = ClipboardManager.Operation.MULTIPLY;
                     else if (o == R.id.opDivide) op = ClipboardManager.Operation.DIVIDE;
 
+                    if (blockedPaste(transpose.isChecked())) return;
                     pushUndo();
                     clipboard.paste(grid.getSheet(), grid.selMinRow(), grid.selMinCol(), mode,
                             transpose.isChecked(), op, skip.isChecked());
@@ -984,6 +1052,7 @@ public class SheetActivity extends AppCompatActivity {
     // ---------------- range / structure operations ----------------
 
     private void clearSelection() {
+        if (blockedRanges(effectiveRanges(false))) return;
         pushUndo();
         for (int[] rg : effectiveRanges(false)) {
             grid.getSheet().clearContents(rg[0], rg[1], rg[2], rg[3]);
@@ -998,6 +1067,7 @@ public class SheetActivity extends AppCompatActivity {
             toast("Range too large");
             return;
         }
+        if (blockedRanges(java.util.Collections.singletonList(rg))) return;
         pushUndo();
         Sheet s = grid.getSheet();
         if (down) RangeOps.fillDown(s, rg[0], rg[1], rg[2], rg[3]);
@@ -1009,6 +1079,14 @@ public class SheetActivity extends AppCompatActivity {
     /** Drag of the fill handle: auto-fill series (numbers, Item 1.., months, weekdays, formulas). */
     private void doFill(int r0, int c0, int r1, int c1, int dir, int count) {
         if (count > 200000) count = 200000;
+        if (grid.getSheet().protection != null) {
+            int fr0 = r0, fc0 = c0, fr1 = r1, fc1 = c1;
+            if (dir == FillSeries.DOWN) fr1 = Math.min(grid.getSheet().rowCount - 1, r1 + count);
+            else if (dir == FillSeries.UP) fr0 = Math.max(0, r0 - count);
+            else if (dir == FillSeries.RIGHT) fc1 = Math.min(grid.getSheet().colCount - 1, c1 + count);
+            else fc0 = Math.max(0, c0 - count);
+            if (blockedRanges(java.util.Collections.singletonList(new int[]{fr0, fc0, fr1, fc1}))) return;
+        }
         pushUndo();
         Sheet s = grid.getSheet();
         int[] t = FillSeries.fill(s, r0, c0, r1, c1, dir, count);
@@ -1037,6 +1115,7 @@ public class SheetActivity extends AppCompatActivity {
             header = false;
         }
         if (key < b[1] || key > b[3]) key = b[1];
+        if (blockedRanges(java.util.Collections.singletonList(b))) return;
         pushUndo();
         grid.recalculate();
         List<DataOps.SortKey> keys = new ArrayList<>();
@@ -1187,6 +1266,7 @@ public class SheetActivity extends AppCompatActivity {
     private final PivotDialogs.Host pivotHost = new PivotDialogs.Host() {
         @Override
         public Sheet newSheet() {
+            if (workbook.lockStructure) return grid.getSheet();
             Sheet s = workbook.addSheet();
             markDirty();
             grid.setData(workbook, s);
@@ -1650,14 +1730,24 @@ public class SheetActivity extends AppCompatActivity {
             Sheet s = workbook.sheets.get(i);
             if (s.hidden) continue;
             Button b = new Button(this, null, android.R.attr.buttonBarButtonStyle);
-            b.setText(s.name);
+            b.setText(s.protection != null ? "\uD83D\uDD12 " + s.name : s.name);
             b.setAllCaps(false);
             b.setMinWidth(0);
             b.setMinimumWidth(0);
             boolean active = s == grid.getSheet();
             b.setTextColor(active ? 0xFF1E6B3C : 0xFF3C4043);
             b.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
-            b.setBackgroundColor(active ? Color.WHITE : Color.TRANSPARENT);
+            int base = active ? Color.WHITE : Color.TRANSPARENT;
+            if (s.tabColor != 0) {
+                // coloured stripe along the bottom of the tab (a full coloured tab when it is not the active one)
+                android.graphics.drawable.ColorDrawable bg = new android.graphics.drawable.ColorDrawable(base);
+                android.graphics.drawable.ColorDrawable stripe = new android.graphics.drawable.ColorDrawable(s.tabColor | 0xFF000000);
+                android.graphics.drawable.LayerDrawable ld = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{bg, stripe});
+                ld.setLayerInset(1, 0, dp(active ? 38 : 34), 0, 0);
+                b.setBackground(ld);
+            } else {
+                b.setBackgroundColor(base);
+            }
             b.setOnClickListener(v -> switchTo(index));
             b.setOnLongClickListener(v -> {
                 sheetMenu(index);
@@ -1670,6 +1760,7 @@ public class SheetActivity extends AppCompatActivity {
         add.setMinWidth(0);
         add.setMinimumWidth(0);
         add.setOnClickListener(v -> {
+            if (!structureOk()) return;
             Sheet s = workbook.addSheet();
             markDirty();
             grid.setData(workbook, s);
@@ -1685,14 +1776,34 @@ public class SheetActivity extends AppCompatActivity {
 
     private void sheetMenu(final int index) {
         final Sheet s = workbook.sheets.get(index);
-        String[] items = {"Rename", "Duplicate", "Delete", "Extract this sheet (values only)…", "Hide sheet",
-                "Unhide sheet…"};
-        new AlertDialog.Builder(this).setTitle(s.name).setItems(items, (d, which) -> {
-            if (which == 0) renameSheet(s);
-            else if (which == 1) duplicateSheet(s);
-            else if (which == 2) deleteSheet(s);
-            else if (which == 4) hideSheet(s);
-            else if (which == 5) unhideSheetDialog();
+        final List<String> items = new ArrayList<>();
+        items.add("Rename");
+        items.add("Duplicate");
+        items.add("Delete");
+        items.add("Move left");
+        items.add("Move right");
+        items.add("Move to\u2026");
+        items.add("Tab colour\u2026");
+        items.add("Hide sheet");
+        items.add("Unhide sheet\u2026");
+        items.add(s.protection == null ? "Protect sheet\u2026" : "Unprotect sheet\u2026");
+        items.add(workbook.lockStructure ? "Unprotect workbook\u2026" : "Protect workbook\u2026");
+        items.add("Extract this sheet (values only)\u2026");
+        new AlertDialog.Builder(this).setTitle(s.name).setItems(items.toArray(new String[0]), (d, which) -> {
+            String it = items.get(which);
+            if (it.equals("Rename")) renameSheet(s);
+            else if (it.equals("Duplicate")) duplicateSheet(s);
+            else if (it.equals("Delete")) deleteSheet(s);
+            else if (it.equals("Move left")) shiftSheet(s, -1);
+            else if (it.equals("Move right")) shiftSheet(s, 1);
+            else if (it.startsWith("Move to")) moveSheetDialog(s);
+            else if (it.startsWith("Tab colour")) tabColorDialog(s);
+            else if (it.equals("Hide sheet")) hideSheet(s);
+            else if (it.startsWith("Unhide")) unhideSheetDialog();
+            else if (it.equals("Protect sheet\u2026")) protectSheetDialog(s);
+            else if (it.equals("Unprotect sheet\u2026")) unprotectSheetDialog(s);
+            else if (it.equals("Protect workbook\u2026")) protectWorkbookDialog();
+            else if (it.equals("Unprotect workbook\u2026")) unprotectWorkbookDialog();
             else {
                 switchTo(index);
                 startSave(Pending.EXPORT_SHEET_VALUES);
@@ -1700,7 +1811,158 @@ public class SheetActivity extends AppCompatActivity {
         }).show();
     }
 
+    // ---------------- sheet management: protection, colour, order ----------------
+
+    private boolean structureOk() {
+        if (!workbook.lockStructure) return true;
+        toast("The workbook structure is protected. Use Review > Unprotect workbook first.");
+        return false;
+    }
+
+    /** True when the active sheet is unprotected or the action is permitted on it; otherwise shows msg. */
+    private boolean allowedOnProtected(int action, String msg) {
+        Sheet s = grid.getSheet();
+        if (s == null || s.protection == null || s.protection.allows(action)) return true;
+        toast(msg);
+        return false;
+    }
+
+    private void protectionChanged() {
+        markDirty();
+        rebuildTabs();
+        grid.invalidate();
+        onSelectionChanged();
+    }
+
+    private void protectSheetDialog(Sheet s) {
+        if (s.protection != null) {
+            toast("The sheet is already protected");
+            return;
+        }
+        SheetAdminDialogs.protectSheet(this, s, this::protectionChanged);
+    }
+
+    private void unprotectSheetDialog(Sheet s) {
+        if (s.protection == null) {
+            toast("The sheet is not protected");
+            return;
+        }
+        SheetAdminDialogs.unprotectSheet(this, s, this::protectionChanged);
+    }
+
+    private void protectWorkbookDialog() {
+        if (workbook.lockStructure) {
+            toast("The workbook is already protected");
+            return;
+        }
+        SheetAdminDialogs.protectWorkbook(this, workbook, this::protectionChanged);
+    }
+
+    private void unprotectWorkbookDialog() {
+        if (!workbook.lockStructure) {
+            toast("The workbook structure is not protected");
+            return;
+        }
+        SheetAdminDialogs.unprotectWorkbook(this, workbook, this::protectionChanged);
+    }
+
+    private void tabColorDialog(Sheet s) {
+        SheetAdminDialogs.tabColor(this, s, this::protectionChanged);
+    }
+
+    private void shiftSheet(Sheet s, int delta) {
+        if (!structureOk()) return;
+        if (!workbook.moveSheet(s, workbook.sheets.indexOf(s) + delta)) {
+            toast(delta < 0 ? "Already the first sheet" : "Already the last sheet");
+            return;
+        }
+        markDirty();
+        rebuildTabs();
+    }
+
+    private void moveSheetDialog(Sheet s) {
+        if (!structureOk()) return;
+        SheetAdminDialogs.moveSheet(this, workbook, s, () -> {
+            markDirty();
+            rebuildTabs();
+        });
+    }
+
+    /** Lock / unlock cells and hide / show formulas of the selection (the sheet must not be protected). */
+    private void setCellProtection(final boolean lockFlag, final boolean value) {
+        if (grid.getSheet().protection != null) {
+            toast("Unprotect the sheet first (Review > Unprotect sheet)");
+            return;
+        }
+        if (lockFlag) withSelection(c -> c.unlocked = !value);
+        else withSelection(c -> c.formulaHidden = value);
+        toast(lockFlag ? (value ? "Cells locked (applies once the sheet is protected)" : "Cells unlocked: they stay editable on a protected sheet")
+                : (value ? "Formulas hidden once the sheet is protected" : "Formulas visible again"));
+    }
+
+    /** Ribbon guard: decides whether a button may run on a protected sheet. */
+    private boolean ribbonAllowed(String page, String label) {
+        Sheet s = grid.getSheet();
+        String l = label.replace("\u2026", "");
+        if (page.equals("Pivot") && l.equals("New pivot table") && workbook.lockStructure) {
+            toast("The workbook structure is protected, so a new sheet cannot be added.");
+            return false;
+        }
+        if (s == null || s.protection == null) return true;
+        String msg = "The sheet is protected. Use Review > Unprotect sheet to change this.";
+        int need = -2; // -2 = always allowed, -1 = never allowed, else an action
+        switch (page) {
+            case "Home":
+                need = l.equals("Undo") || l.equals("Redo") || l.equals("Cut") || l.equals("Copy") || l.equals("Paste")
+                        || l.equals("Paste special") || l.equals("Multi-select") ? -2 : SheetProtection.FORMAT_CELLS;
+                break;
+            case "Format":
+            case "Conditional":
+                need = SheetProtection.FORMAT_CELLS;
+                break;
+            case "Cells":
+                if (l.equals("Insert row")) need = SheetProtection.INS_ROWS;
+                else if (l.equals("Insert column")) need = SheetProtection.INS_COLS;
+                else if (l.equals("Delete row")) need = SheetProtection.DEL_ROWS;
+                else if (l.equals("Delete column")) need = SheetProtection.DEL_COLS;
+                else if (l.equals("Insert cells") || l.equals("Delete cells")) need = -1;
+                else if (l.equals("Merge & Center") || l.equals("Unmerge")) need = SheetProtection.FORMAT_CELLS;
+                else if (l.equals("Hide rows") || l.equals("Unhide rows") || l.equals("Row height") || l.equals("Auto-fit row")) need = SheetProtection.FORMAT_ROWS;
+                else if (l.equals("Hide columns") || l.equals("Unhide columns") || l.equals("Column width") || l.equals("Auto-fit column")) need = SheetProtection.FORMAT_COLS;
+                else if (l.equals("Unhide all") || l.equals("Auto-fit all")) {
+                    if (!s.protection.allows(SheetProtection.FORMAT_ROWS) || !s.protection.allows(SheetProtection.FORMAT_COLS)) {
+                        toast(msg);
+                        return false;
+                    }
+                    need = -2;
+                }
+                break;
+            case "Data":
+                if (l.startsWith("Sort")) need = SheetProtection.SORT;
+                else if (l.equals("Filter") || l.equals("Clear filter") || l.equals("Reapply") || l.equals("Advanced filter")) need = SheetProtection.FILTER;
+                else if (l.equals("Fill down") || l.equals("Fill right") || l.equals("Clear") || l.startsWith("Circle") || l.equals("Clear circles") || l.equals("Functions")) need = -2;
+                else need = -1;
+                break;
+            case "Charts":
+                need = SheetProtection.OBJECTS;
+                break;
+            case "Pivot":
+                need = l.equals("New pivot table") ? -1 : SheetProtection.PIVOT;
+                break;
+            case "Review":
+                need = l.equals("Lock cells") || l.equals("Unlock cells") || l.equals("Hide formulas") || l.equals("Show formulas") ? -1 : -2;
+                break;
+            default:
+                break;
+        }
+        if (need == -2) return true;
+        if (need >= 0 && s.protection.allows(need)) return true;
+        toast(msg);
+        return false;
+    }
+
     private void hideSheet(Sheet s) {
+        if (!structureOk()) return;
         if (!workbook.hideSheet(s)) {
             toast("A workbook needs at least one visible sheet");
             return;
@@ -1711,6 +1973,7 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void unhideSheetDialog() {
+        if (!structureOk()) return;
         final List<Sheet> hiddenList = new ArrayList<>();
         for (Sheet sh : workbook.sheets) {
             if (sh.hidden) hiddenList.add(sh);
@@ -1731,6 +1994,7 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void renameSheet(final Sheet s) {
+        if (!structureOk()) return;
         prompt("Rename sheet", s.name, text -> {
             String old = s.name;
             if (!workbook.rename(s, text)) {
@@ -1757,22 +2021,15 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void duplicateSheet(Sheet s) {
-        Sheet copy = new Sheet(s.name, s.rowCount, s.colCount);
-        copy.restore(s.snapshot());
-        copy.copySizesFrom(s);
-        copy.hidden = false;
-        String base = s.name + " (2)";
-        String n = base;
-        int i = 3;
-        while (workbook.find(n) != null) n = s.name + " (" + i++ + ")";
-        workbook.rename(copy, n);
-        workbook.sheets.add(workbook.sheets.indexOf(s) + 1, copy);
+        if (!structureOk()) return;
+        Sheet copy = workbook.copySheet(s);
         markDirty();
         grid.setData(workbook, copy);
         rebuildTabs();
     }
 
     private void deleteSheet(final Sheet s) {
+        if (!structureOk()) return;
         if (workbook.sheets.size() <= 1) {
             toast("A workbook needs at least one sheet");
             return;

@@ -24,9 +24,11 @@ public final class Ribbon {
 
     public final class Page {
         private final LinearLayout row;
+        private final String title;
 
-        private Page(LinearLayout row) {
+        private Page(LinearLayout row, String title) {
             this.row = row;
+            this.title = title;
         }
 
         public Button button(String label, Runnable action) {
@@ -38,7 +40,9 @@ public final class Ribbon {
             b.setMinWidth(0);
             b.setMinimumWidth(0);
             b.setPadding(dp(10), 0, dp(10), 0);
-            b.setOnClickListener(v -> action.run());
+            b.setOnClickListener(v -> {
+                if (guard == null || guard.test(title, label)) action.run();
+            });
             row.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
             return b;
         }
@@ -68,6 +72,13 @@ public final class Ribbon {
             lp.setMargins(dp(4), 0, dp(4), 0);
             row.addView(v, lp);
         }
+    }
+
+    private java.util.function.BiPredicate<String, String> guard;
+
+    /** Called with (page title, button label) before every button action; returning false cancels the action. */
+    public void setGuard(java.util.function.BiPredicate<String, String> g) {
+        guard = g;
     }
 
     private final Context ctx;
@@ -112,7 +123,7 @@ public final class Ribbon {
 
         if (selected < 0) show(0);
         else restyle();
-        return new Page(row);
+        return new Page(row, title);
     }
 
     public void show(int index) {

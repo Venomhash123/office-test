@@ -163,3 +163,12 @@ Notes:
 - Sparklines (line, column, win/loss) are drawn inside cells: markers, high / low / first / last / negative points, colours, same scale for a group.
 - xlsx: charts are written as native chart parts (cell references with cached values) and sparklines as the native sparkline extension, so Excel / LibreOffice show them. OfficeLite's own part keeps every option for exact reload.
 - Verified here with LibreOffice and openpyxl only, not with real Excel. The Android UI code is parse-checked, not compiled, in this environment.
+
+## Sheet management and protection (Review tab, sheet tabs)
+- Tabs: tap to switch, long-press for the menu: rename, duplicate (copy), delete, move left / right / to a chosen position, tab colour, hide / unhide, protect / unprotect sheet, protect / unprotect workbook.
+- Tab colour shows as a stripe on the tab; a protected sheet shows a lock on its tab.
+- Cells are locked by default. Review > Unlock cells marks the cells people may still edit; Hide formulas keeps formulas out of the formula bar on a protected sheet. Both only take effect once the sheet is protected.
+- Protect sheet: optional password, and a list of what stays allowed (select locked / unlocked cells, format cells / columns / rows, insert and delete rows / columns, sort, filter, pivot tables, objects). Locked cells cannot be edited, cleared, cut, pasted over, filled or sorted; ribbon buttons for forbidden actions are refused with a message.
+- Protect workbook: sheets cannot be added, deleted, renamed, moved, hidden or unhidden.
+- Passwords use the same 16-bit hash Excel uses inside xlsx files, so a password set in either app works in the other. That hash is weak by design: it stops accidental edits, it is not encryption and not a defence against someone who wants in.
+- Saved in the xlsx as native tab colours, sheetProtection, workbookProtection and cell protection flags.

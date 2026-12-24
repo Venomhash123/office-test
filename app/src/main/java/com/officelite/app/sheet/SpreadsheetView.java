@@ -33,6 +33,7 @@ import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.Pivot;
 import com.officelite.app.core.Sparkline;
 import com.officelite.app.core.Sheet;
+import com.officelite.app.core.SheetProtection;
 import com.officelite.app.core.Workbook;
 
 import java.util.ArrayList;
@@ -299,6 +300,8 @@ public class SpreadsheetView extends View {
                 resizingCol = headerColBorderAt(e.getX(), e.getY());
                 resizingRow = resizingCol >= 0 ? -1 : headerRowBorderAt(e.getX(), e.getY());
                 resizePushed = false;
+                if (resizingCol >= 0 && !permits(SheetProtection.FORMAT_COLS)) resizingCol = -1;
+                if (resizingRow >= 0 && !permits(SheetProtection.FORMAT_ROWS)) resizingRow = -1;
                 return true;
             }
 
@@ -365,7 +368,7 @@ public class SpreadsheetView extends View {
 
             @Override
             public void onLongPress(MotionEvent e) {
-                if (floatLayer != null && floatLayer.any() && e.getX() > headerW && e.getY() > headerH && floatLayer.longPress(e.getX(), e.getY())) {
+                if (floatLayer != null && floatLayer.any() && permits(SheetProtection.OBJECTS) && e.getX() > headerW && e.getY() > headerH && floatLayer.longPress(e.getX(), e.getY())) {
                     invalidate();
                     return;
                 }
@@ -915,7 +918,22 @@ public class SpreadsheetView extends View {
     }
 
     public String activeCellRawContent() {
-        return sheet == null ? "" : sheet.get(anchorRow, anchorCol).rawContent;
+        if (sheet == null) return "";
+        Cell c = sheet.get(anchorRow, anchorCol);
+        if (sheet.protection != null && c.formulaHidden && c.isFormula()) return "";
+        return c.rawContent;
+    }
+
+    /** False when the sheet is protected and the action is not among the permitted ones. */
+    private boolean permits(int action) {
+        return sheet == null || sheet.protection == null || sheet.protection.allows(action);
+    }
+
+    /** Whether a tap may select the cell (protected sheets can forbid selecting locked or unlocked cells). */
+    private boolean selectable(int row, int col) {
+        if (sheet == null || sheet.protection == null) return true;
+        boolean unlocked = sheet.canEdit(row, col);
+        return sheet.protection.allows(unlocked ? SheetProtection.SEL_UNLOCKED : SheetProtection.SEL_LOCKED);
     }
 
     public void commitActiveCellContent(String raw) {
@@ -935,6 +953,7 @@ public class SpreadsheetView extends View {
     }
 
     public void selectCell(int row, int col) {
+        if (sheet != null && sheet.protection != null && !selectable(clamp(row, 0, sheet.rowCount - 1), clamp(col, 0, sheet.colCount - 1))) return;
         extra.clear();
         anchorRow = curRow = clamp(row, 0, sheet.rowCount - 1);
         anchorCol = curCol = clamp(col, 0, sheet.colCount - 1);
@@ -1454,7 +1473,7 @@ public class SpreadsheetView extends View {
             }
             return true;
         }
-        if (floatLayer != null && floatLayer.any() && ev.getPointerCount() == 1 && floatLayer.touch(ev)) {
+        if (floatLayer != null && floatLayer.any() && permits(SheetProtection.OBJECTS) && ev.getPointerCount() == 1 && floatLayer.touch(ev)) {
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             return true;
         }
