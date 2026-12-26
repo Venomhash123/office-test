@@ -2181,8 +2181,33 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void switchTo(int index) {
-        grid.setData(workbook, workbook.sheets.get(index));
-        rebuildTabs();
+        final Sheet target = workbook.sheets.get(index);
+        if (target.isLoaded()) {
+            grid.setData(workbook, target);
+            rebuildTabs();
+            return;
+        }
+        // the cells of this sheet are still in the file: read them on a worker thread, with a small wait dialog
+        final AlertDialog wait = new AlertDialog.Builder(this).setTitle("Loading " + target.name + "\u2026").setCancelable(false).create();
+        wait.show();
+        new Thread(() -> {
+            Throwable err = null;
+            try {
+                target.ensureLoaded();
+            } catch (RuntimeException | OutOfMemoryError e) {
+                err = e;
+            }
+            final Throwable fe = err;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                if (fe != null) {
+                    toast("Could not load the sheet: " + fe.getMessage());
+                    return;
+                }
+                grid.setData(workbook, target);
+                rebuildTabs();
+            });
+        }).start();
     }
 
     private void sheetMenu(final int index) {

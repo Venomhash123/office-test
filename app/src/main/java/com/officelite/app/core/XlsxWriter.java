@@ -43,6 +43,7 @@ public class XlsxWriter {
     }
 
     public void write(Workbook wb, OutputStream out, boolean valuesOnly) throws IOException {
+        for (Sheet s : wb.sheets) s.ensureLoaded(); // lazily read sheets are read now (row sizes etc. come with the cells)
         xfKeys.clear();
         xfs.clear();
         fontKeys.clear();
@@ -66,12 +67,6 @@ public class XlsxWriter {
             PivotXlsx.add(wb, names, parts);
             FloatXlsx.add(wb, names, parts);
         }
-        List<String> sheetXml = new ArrayList<>();
-        for (int i = 0; i < wb.sheets.size(); i++) {
-            sheetIdx = i;
-            sheetXml.add(sheetXml(wb.sheets.get(i), valuesOnly));
-        }
-
         ZipOutputStream zip = new ZipOutputStream(out);
         put(zip, "[Content_Types].xml", contentTypes(wb.sheets.size()));
         put(zip, "_rels/.rels", ROOT_RELS);
@@ -81,10 +76,15 @@ public class XlsxWriter {
         for (java.util.Map.Entry<Integer, List<String[]>> en : parts.sheetRels().entrySet()) {
             put(zip, "xl/worksheets/_rels/sheet" + (en.getKey() + 1) + ".xml.rels", XlsxParts.relsXml(en.getValue()));
         }
-        put(zip, "xl/styles.xml", stylesXml());
-        for (int i = 0; i < sheetXml.size(); i++) {
-            put(zip, "xl/worksheets/sheet" + (i + 1) + ".xml", sheetXml.get(i));
+        // sheets are streamed one after the other (a big sheet is never held as one string); styles.xml is
+        // written afterwards because the styles in use are only known once every cell has been written
+        for (int i = 0; i < wb.sheets.size(); i++) {
+            sheetIdx = i;
+            zip.putNextEntry(new ZipEntry("xl/worksheets/sheet" + (i + 1) + ".xml"));
+            sheetXml(wb.sheets.get(i), valuesOnly, zip);
+            zip.closeEntry();
         }
+        put(zip, "xl/styles.xml", stylesXml());
         String pivots = Pivot.writeAll(wb);
         if (pivots != null) put(zip, "xl/officelite-pivots.xml", pivots);
         String floats = valuesOnly ? null : FloatObj.writeAll(wb);
@@ -121,7 +121,7 @@ public class XlsxWriter {
 
     // ---- sheet ----
 
-    private String sheetXml(Sheet sheet, boolean valuesOnly) {
+    private void sheetXml(Sheet sheet, boolean valuesOnly, java.io.OutputStream os) throws IOException {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<worksheet xmlns=\"").append(NS).append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
         if (!sheet.summaryBelow || !sheet.summaryRight || sheet.tabColor != 0 || sheet.page.fitWidth) {
@@ -168,7 +168,13 @@ public class XlsxWriter {
             sb.append("</cols>");
         }
         sb.append("<sheetData>");
-        TreeMap<Long, Cell> sorted = new TreeMap<>(sheet.rawMap());
+        os.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        sb.setLength(0);
+        java.util.Set<Long> keySet = sheet.rawMap().keySet();
+        long[] sortedKeys = new long[keySet.size()];
+        int nk = 0;
+        for (Long k : keySet) sortedKeys[nk++] = k;
+        java.util.Arrays.sort(sortedKeys, 0, nk);
         // rows that carry no cells but have a custom height or are hidden still need a <row>
         java.util.TreeSet<Integer> extraRows = new java.util.TreeSet<>(sheet.rowHeights.keySet());
         extraRows.addAll(sheet.hiddenRows);
@@ -177,9 +183,15 @@ public class XlsxWriter {
         collapsedRowSet = Outline.collapsedSummaries(sheet, true);
         for (int cr : collapsedRowSet) if (cr >= 0 && cr < sheet.rowCount) extraRows.add(cr);
         int currentRow = -1;
-        for (Map.Entry<Long, Cell> e : sorted.entrySet()) {
-            Cell cell = e.getValue();
-            int r = Sheet.rowOf(e.getKey()), c = Sheet.colOf(e.getKey());
+        for (int ki = 0; ki < nk; ki++) {
+            long key = sortedKeys[ki];
+            int r = Sheet.rowOf(key), c = Sheet.colOf(key);
+            Cell cell = sheet.getIfPresent(r, c);
+            if (cell == null) continue;
+            if (sb.length() > (1 << 16)) {
+                os.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                sb.setLength(0);
+            }
             if (cell.isEmpty() && !cell.hasStyle() && sheet.styleTemplate(r, c) == null) continue;
             if (r != currentRow) {
                 if (currentRow >= 0) sb.append("</row>");
@@ -217,7 +229,7 @@ public class XlsxWriter {
         pageXml(sb, sheet);
         sb.append(parts.tailOf(sheetIdx));
         sb.append("</worksheet>");
-        return sb.toString();
+        os.write(sb.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private void openRow(StringBuilder sb, Sheet sheet, int r) {

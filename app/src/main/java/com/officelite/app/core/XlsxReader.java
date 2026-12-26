@@ -2,6 +2,8 @@ package com.officelite.app.core;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -13,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 import javax.xml.parsers.DocumentBuilder;
@@ -63,20 +66,90 @@ public class XlsxReader {
     private Map<Integer, String> styleNames = new HashMap<>();
     private List<Cell> dxfs = new ArrayList<>();
 
+    /** Sheets whose XML is bigger than this are read in streaming mode (and the inactive ones lazily). */
+    static final long BIG_SHEET_BYTES = Long.getLong("officelite.bigSheet", 512L * 1024);
+
+    /** Reads a workbook from a stream: it is spooled to a temporary file so the zip can be read in pieces. */
     public Workbook read(InputStream in) throws IOException {
-        Map<String, byte[]> files = unzip(in);
+        File dir = new File(System.getProperty("java.io.tmpdir", "."));
+        long now = System.currentTimeMillis();
+        File[] old = dir.listFiles();
+        if (old != null) {
+            for (File f : old) {
+                if (f.getName().startsWith("officelite-") && f.getName().endsWith(".xlsx") && now - f.lastModified() > 24L * 3600 * 1000) f.delete();
+            }
+        }
+        File tmp = File.createTempFile("officelite-", ".xlsx", dir);
+        boolean ok = false;
+        try {
+            try (FileOutputStream o = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) o.write(buf, 0, n);
+            }
+            ownedFile = tmp;
+            Workbook wb = read(tmp);
+            ok = true;
+            return wb;
+        } finally {
+            if (!ok || lazyPending == 0) tmp.delete();
+        }
+    }
+
+    private int lazyPending;
+
+    /** Reads a workbook from a file: only the sheet in view is parsed at once, large sheets are streamed. */
+    public Workbook read(File file) throws IOException {
+        ZipFile zf;
+        try {
+            zf = new ZipFile(file);
+        } catch (IOException e) {
+            throw new IOException("Not a valid .xlsx file", e);
+        }
+        try {
+            return readZip(zf, file);
+        } finally {
+            zf.close();
+        }
+    }
+
+    private byte[] entryBytes(ZipFile zf, String name) throws IOException {
+        ZipEntry e = zf.getEntry(name);
+        if (e == null) return null;
+        try (InputStream in = zf.getInputStream(e)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > MAX_ENTRY_BYTES) throw new IOException("File too large to open");
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        }
+    }
+
+    private Workbook readZip(ZipFile zf, File file) throws IOException {
+        Map<String, byte[]> files = new HashMap<>();
+        for (String n : new String[]{"xl/workbook.xml", "xl/styles.xml", "xl/_rels/workbook.xml.rels", "xl/officelite-pivots.xml", "xl/officelite-floats.xml"}) {
+            byte[] b = entryBytes(zf, n);
+            if (b != null) files.put(n, b);
+        }
         if (!files.containsKey("xl/workbook.xml")) {
             throw new IOException("Not a valid .xlsx file (xl/workbook.xml missing)");
         }
         parseStyles(files.get("xl/styles.xml"));
-        List<String> shared = parseSharedStrings(files.get("xl/sharedStrings.xml"));
+        List<String> shared = parseSharedStringsStream(zf);
 
         Map<String, String> rels = parseRels(files.get("xl/_rels/workbook.xml.rels"));
         Document wbDoc = parseXml(files.get("xl/workbook.xml"));
         NodeList sheetNodes = byTag(wbDoc, "sheet");
 
         needRecalc = false;
+        boolean firstShown = false;
         Workbook wb = new Workbook(true);
+        wb.needsRecalc = false;
         for (int i = 0; i < sheetNodes.getLength(); i++) {
             Element se = (Element) sheetNodes.item(i);
             String name = se.getAttribute("name");
@@ -85,9 +158,18 @@ public class XlsxReader {
             if (target == null) target = "worksheets/sheet" + (i + 1) + ".xml";
             String path = target.startsWith("/") ? target.substring(1) : "xl/" + target;
             path = path.replace("xl/../", "");
-            byte[] data = files.get(path);
-            if (data == null) continue; // chartsheets etc.
-            Sheet parsed = parseSheet(name, data, shared);
+            ZipEntry ze = zf.getEntry(path);
+            if (ze == null) continue; // chartsheets etc.
+            String state0 = se.getAttribute("state");
+            boolean hiddenSheet = "hidden".equals(state0) || "veryHidden".equals(state0);
+            Sheet parsed;
+            if (ze.getSize() >= BIG_SHEET_BYTES || ze.getSize() < 0 && ze.getCompressedSize() >= BIG_SHEET_BYTES / 4) {
+                parsed = parseBigSheet(zf, file, path, name, shared, wb, !hiddenSheet && !firstShown);
+                if (!hiddenSheet) firstShown = true;
+            } else {
+                parsed = parseSheet(name, entryBytes(zf, path), shared);
+                if (!hiddenSheet) firstShown = true;
+            }
             String state = se.getAttribute("state");
             parsed.hidden = "hidden".equals(state) || "veryHidden".equals(state);
             wb.sheets.add(parsed);
@@ -130,7 +212,7 @@ public class XlsxReader {
         wb.firstVisible(); // a workbook must show at least one sheet
         Pivot.readAll(files.get("xl/officelite-pivots.xml"), wb);
         FloatObj.readAll(files.get("xl/officelite-floats.xml"), wb);
-        wb.needsRecalc = needRecalc;
+        wb.needsRecalc = needRecalc || wb.needsRecalc;
         return wb;
     }
 
@@ -241,6 +323,519 @@ public class XlsxReader {
         NodeList si = byTag(parseXml(xml), "si");
         for (int i = 0; i < si.getLength(); i++) out.add(richText((Element) si.item(i)));
         return out;
+    }
+
+    // ---------------- streaming (large files) ----------------
+
+    private File ownedFile;
+    private final String[] strCache = new String[1 << 15];
+
+    /** Returns an equal String seen before (numbers like "0", "100" repeat thousands of times in big sheets). */
+    private String share(String s) {
+        if (s == null || s.length() > 14) return s;
+        int h = (s.hashCode() * 0x9E3779B1) >>> 17;
+        String c = strCache[h];
+        if (c != null && c.equals(s)) return c;
+        strCache[h] = s;
+        return s;
+    }
+
+    private static javax.xml.parsers.SAXParser newSax() throws IOException {
+        try {
+            javax.xml.parsers.SAXParserFactory f = javax.xml.parsers.SAXParserFactory.newInstance();
+            f.setNamespaceAware(false);
+            try {
+                f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            } catch (Exception ignored) {
+                // not supported by every parser
+            }
+            return f.newSAXParser();
+        } catch (Exception e) {
+            throw new IOException("XML parser unavailable: " + e.getMessage(), e);
+        }
+    }
+
+    private static String local(String qName) {
+        int i = qName.indexOf(':');
+        return i < 0 ? qName : qName.substring(i + 1);
+    }
+
+    /** Shared strings, read without building a DOM (files can hold hundreds of thousands). */
+    private List<String> parseSharedStringsStream(ZipFile zf) throws IOException {
+        final List<String> out = new ArrayList<>();
+        ZipEntry e = zf.getEntry("xl/sharedStrings.xml");
+        if (e == null) return out;
+        try (InputStream in = new java.io.BufferedInputStream(zf.getInputStream(e), 65536)) {
+            newSax().parse(in, new org.xml.sax.helpers.DefaultHandler() {
+                final StringBuilder sb = new StringBuilder();
+                boolean inSi, inT;
+                int phonetic;
+
+                @Override
+                public void startElement(String u, String l, String q, org.xml.sax.Attributes a) {
+                    String n = local(q);
+                    if (n.equals("si")) {
+                        inSi = true;
+                        sb.setLength(0);
+                        phonetic = 0;
+                    } else if (n.equals("rPh")) {
+                        phonetic++;
+                    } else if (n.equals("t") && inSi && phonetic == 0) {
+                        inT = true;
+                    }
+                }
+
+                @Override
+                public void characters(char[] ch, int s, int len) {
+                    if (inT) sb.append(ch, s, len);
+                }
+
+                @Override
+                public void endElement(String u, String l, String q) {
+                    String n = local(q);
+                    if (n.equals("t")) inT = false;
+                    else if (n.equals("rPh")) phonetic--;
+                    else if (n.equals("si")) {
+                        out.add(sb.toString());
+                        inSi = false;
+                    }
+                }
+            });
+        } catch (org.xml.sax.SAXException ex) {
+            throw new IOException("Malformed XML in .xlsx: " + ex.getMessage(), ex);
+        }
+        return out;
+    }
+
+    /** A worksheet cut into its small part (everything but the cells) and the highest row number seen. */
+    static final class Split {
+        byte[] meta;
+        int lastRow;
+        long dataBytes;
+        boolean found;
+    }
+
+    /**
+     * Streams a worksheet, copying everything outside &lt;sheetData&gt; and skipping the cells (which can be
+     * hundreds of megabytes), so the rest can be parsed as a small DOM.
+     */
+    static Split split(InputStream in) throws IOException {
+        final byte[] open = "<sheetData".getBytes("UTF-8"), close = "</sheetData>".getBytes("UTF-8"), row = "<row ".getBytes("UTF-8");
+        byte[] meta = new byte[8192];
+        int len = 0;
+        Split sp = new Split();
+        int state = 0; // 0 before sheetData, 1 searching the end of its start tag, 2 inside, 3 after
+        int mo = 0, mc = 0, mr = 0; // match positions
+        int rowNum = -1, rowDigits = 0; // reading r="N" of a <row
+        int rowPhase = 0; // 0 none, 1 after "<row ", seeking r=" ; 2 reading digits
+        int rowSeek = 0;
+        boolean trackRows = true;
+        byte prev = 0;
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            for (int i = 0; i < n; i++) {
+                byte b = buf[i];
+                if (state == 0 || state == 3) {
+                    if (len == meta.length) meta = java.util.Arrays.copyOf(meta, len * 2);
+                    meta[len++] = b;
+                    if (state == 0) {
+                        if (b == open[mo]) {
+                            mo++;
+                        } else {
+                            mo = b == open[0] ? 1 : 0;
+                        }
+                        if (mo == open.length) {
+                            len -= open.length;
+                            state = 1;
+                            mo = 0;
+                            sp.found = true;
+                            // a <dimension> before the data gives the size, so the row numbers need not be tracked
+                            trackRows = !containsDimension(meta, len);
+                        }
+                    }
+                } else if (state == 1) {
+                    if (b == '>') {
+                        if (prev == '/') {
+                            state = 3; // <sheetData/>
+                        } else {
+                            state = 2;
+                        }
+                        // keep the (now empty) element so the DOM still has one
+                        byte[] e = "<sheetData/>".getBytes("UTF-8");
+                        while (len + e.length > meta.length) meta = java.util.Arrays.copyOf(meta, meta.length * 2);
+                        System.arraycopy(e, 0, meta, len, e.length);
+                        len += e.length;
+                    }
+                } else { // inside sheetData
+                    if (b == close[mc]) {
+                        mc++;
+                    } else {
+                        mc = b == close[0] ? 1 : 0;
+                    }
+                    if (mc == close.length) {
+                        state = 3;
+                        mc = 0;
+                        rowPhase = 0;
+                        prev = b;
+                        continue;
+                    }
+                    sp.dataBytes++;
+                    // remember the last row number: <row ... r="N"
+                    if (!trackRows) {
+                        // nothing to do
+                    } else if (rowPhase == 0) {
+                        if (b == row[mr]) {
+                            mr++;
+                        } else {
+                            mr = b == row[0] ? 1 : 0;
+                        }
+                        if (mr == row.length) {
+                            mr = 0;
+                            rowPhase = 1;
+                            rowSeek = 0;
+                            rowNum = 0;
+                        }
+                    } else if (rowPhase == 1) {
+                        // looking for  r="  (after a space)
+                        if (b == '>') {
+                            rowPhase = 0;
+                        } else if (rowSeek == 0) {
+                            if (prev == ' ' && b == 'r') rowSeek = 1;
+                        } else if (rowSeek == 1) {
+                            rowSeek = b == '=' ? 2 : 0;
+                        } else if (rowSeek == 2) {
+                            if (b == '"') {
+                                rowPhase = 2;
+                                rowNum = 0;
+                            } else {
+                                rowSeek = 0;
+                            }
+                        }
+                    } else if (rowPhase == 2) {
+                        if (b >= '0' && b <= '9') {
+                            rowNum = rowNum * 10 + (b - '0');
+                        } else {
+                            if (rowNum > sp.lastRow) sp.lastRow = rowNum;
+                            rowPhase = 0;
+                        }
+                    }
+                }
+                prev = b;
+            }
+        }
+        sp.meta = java.util.Arrays.copyOf(meta, len);
+        return sp;
+    }
+
+    private static boolean containsDimension(byte[] b, int len) {
+        byte[] p = "<dimension".getBytes();
+        outer:
+        for (int i = 0; i + p.length <= len; i++) {
+            for (int j = 0; j < p.length; j++) if (b[i + j] != p[j]) continue outer;
+            return true;
+        }
+        return false;
+    }
+
+    private Sheet parseBigSheet(ZipFile zf, final File file, final String path, String name, List<String> shared,
+                                final Workbook wb, boolean loadNow) throws IOException {
+        Split sp;
+        try (InputStream in = zf.getInputStream(zf.getEntry(path))) {
+            sp = split(in);
+        }
+        if (!sp.found) return parseSheet(name, entryBytes(zf, path), shared); // unusual prefix: plain DOM path
+        Document doc = parseXml(sp.meta);
+        int dimRow = 0, dimCol = 0;
+        NodeList dim = byTag(doc, "dimension");
+        if (dim.getLength() > 0) {
+            String ref = ((Element) dim.item(0)).getAttribute("ref");
+            int colon = ref.indexOf(':');
+            int[] b = parseRef(colon < 0 ? ref : ref.substring(colon + 1));
+            if (b != null) {
+                dimRow = b[0];
+                dimCol = b[1];
+            }
+        }
+        final int rows = Math.max(Workbook.MAX_ROWS, Math.max(sp.lastRow, dimRow + 1));
+        final int cols = Math.max(Workbook.MAX_COLS, dimCol + 1);
+        final Sheet sheet = new Sheet(name == null || name.isEmpty() ? "Sheet" : name, rows, cols);
+        finishMeta(doc, sheet, rows, cols);
+        sheet.reserveCells((int) Math.min(8_000_000L, sp.dataBytes / 40));
+        final List<String> sst = shared;
+        final Runnable loader = () -> {
+            try (ZipFile z = new ZipFile(file)) {
+                streamCells(z, path, sheet, sst, wb);
+            } catch (IOException e) {
+                throw new IllegalStateException("Could not read sheet " + sheet.name + ": " + e.getMessage(), e);
+            }
+            if (--lazyPending == 0 && ownedFile != null) ownedFile.delete();
+        };
+        if (loadNow) {
+            streamCells(zf, path, sheet, sst, wb);
+        } else {
+            lazyPending++;
+            sheet.setLazyCells(loader);
+        }
+        return sheet;
+    }
+
+    /** Reads <row> attributes and <c> cells of one worksheet into the sheet, one element at a time. */
+    private void streamCells(ZipFile zf, String path, final Sheet sheet, final List<String> shared, final Workbook wb) throws IOException {
+        final boolean savedNeed = needRecalc;
+        needRecalc = false;
+        final Set<Integer> collapsedRows = new HashSet<>();
+        final List<int[][]> arrays = new ArrayList<>();
+        final Map<String, Shared> masters = new HashMap<>();
+        final int rows = sheet.rowCount, cols = sheet.colCount;
+        ZipEntry e = zf.getEntry(path);
+        if (e == null) throw new IOException("Sheet part missing: " + path);
+        final org.xml.sax.helpers.DefaultHandler handler = new org.xml.sax.helpers.DefaultHandler() {
+                boolean inData, inC, inF, inV, inIs, inT;
+                int phonetic;
+                String ref, type, fType, fSi, fRef;
+                int styleIdx;
+                StringBuilder fText = new StringBuilder(), vText = new StringBuilder(), isText = new StringBuilder();
+                boolean hasF, hasV;
+
+                @Override
+                public void startElement(String u, String l, String q, org.xml.sax.Attributes a) {
+                    String n = local(q);
+                    if (!inData) {
+                        if (n.equals("sheetData")) inData = true;
+                        return;
+                    }
+                    switch (n) {
+                        case "row":
+                            rowAttrs(a);
+                            break;
+                        case "c":
+                            inC = true;
+                            ref = a.getValue("r");
+                            type = a.getValue("t");
+                            if (type == null) type = "";
+                            String s = a.getValue("s");
+                            styleIdx = 0;
+                            if (s != null) {
+                                try {
+                                    styleIdx = Integer.parseInt(s.trim());
+                                } catch (NumberFormatException ignored) {
+                                    styleIdx = 0;
+                                }
+                            }
+                            fText.setLength(0);
+                            vText.setLength(0);
+                            isText.setLength(0);
+                            hasF = hasV = false;
+                            fType = fSi = fRef = "";
+                            phonetic = 0;
+                            break;
+                        case "f":
+                            if (inC) {
+                                inF = true;
+                                hasF = true;
+                                fType = nz(a.getValue("t"));
+                                fSi = nz(a.getValue("si"));
+                                fRef = nz(a.getValue("ref"));
+                            }
+                            break;
+                        case "v":
+                            if (inC) {
+                                inV = true;
+                                hasV = true;
+                            }
+                            break;
+                        case "is":
+                            inIs = true;
+                            break;
+                        case "rPh":
+                            phonetic++;
+                            break;
+                        case "t":
+                            if (inIs && phonetic == 0) inT = true;
+                            break;
+                        default:
+                            break;
+                    }
+                }
+
+                @Override
+                public void characters(char[] ch, int s, int len) {
+                    if (inV) vText.append(ch, s, len);
+                    else if (inF) fText.append(ch, s, len);
+                    else if (inT) isText.append(ch, s, len);
+                }
+
+                @Override
+                public void endElement(String u, String l, String q) {
+                    String n = local(q);
+                    switch (n) {
+                        case "f":
+                            inF = false;
+                            break;
+                        case "v":
+                            inV = false;
+                            break;
+                        case "t":
+                            inT = false;
+                            break;
+                        case "is":
+                            inIs = false;
+                            break;
+                        case "rPh":
+                            phonetic--;
+                            break;
+                        case "c":
+                            inC = false;
+                            cell();
+                            break;
+                        case "sheetData":
+                            inData = false;
+                            break;
+                        default:
+                            break;
+                    }
+                }
+
+                private String nz(String s) {
+                    return s == null ? "" : s;
+                }
+
+                private void rowAttrs(org.xml.sax.Attributes a) {
+                    String rs = a.getValue("r");
+                    if (rs == null) return;
+                    int r;
+                    try {
+                        r = Integer.parseInt(rs.trim()) - 1;
+                    } catch (NumberFormatException ex) {
+                        return;
+                    }
+                    if (r < 0 || r >= rows) return;
+                    if (isTrue(nz(a.getValue("customFormat"))) && a.getValue("s") != null) {
+                        Cell tpl = new Cell();
+                        try {
+                            applyStyle(tpl, Integer.parseInt(a.getValue("s").trim()));
+                        } catch (NumberFormatException ignored) {
+                            // no style
+                        }
+                        if (tpl.hasStyle()) sheet.rowStyles.put(r, tpl);
+                    }
+                    String ol = a.getValue("outlineLevel");
+                    boolean coll = isTrue(nz(a.getValue("collapsed")));
+                    if (ol != null || coll) {
+                        int lvl = 0;
+                        try {
+                            lvl = ol == null ? 0 : (int) Math.round(Double.parseDouble(ol));
+                        } catch (NumberFormatException ignored) {
+                            lvl = 0;
+                        }
+                        if (lvl > 0) sheet.rowLevel.put(r, Math.min(Outline.MAX_LEVEL, lvl));
+                        if (coll) collapsedRows.add(r);
+                    }
+                    if (isTrue(nz(a.getValue("hidden")))) sheet.hiddenRows.add(r);
+                    String ht = a.getValue("ht");
+                    if ("1".equals(a.getValue("customHeight")) && ht != null && !ht.isEmpty()) {
+                        try {
+                            sheet.rowHeights.put(r, (float) Math.max(12, Math.min(400, Double.parseDouble(ht) * 2.5)));
+                        } catch (NumberFormatException ignored) {
+                            // skip
+                        }
+                    }
+                }
+
+                private void cell() {
+                    int[] rc = parseRef(ref == null ? "" : ref);
+                    if (rc == null || rc[0] >= rows || rc[1] >= cols) return;
+                    Cell cell = new Cell();
+                    applyStyle(cell, styleIdx);
+                    String v = hasV ? vText.toString() : null;
+                    if (hasF) {
+                        String text = fText.toString();
+                        text = XlsxFormulas.fromFile(text);
+                        if ("shared".equals(fType) && !fSi.isEmpty()) {
+                            if (text != null && !text.isEmpty()) {
+                                Shared m = new Shared();
+                                m.formula = text;
+                                m.row = rc[0];
+                                m.col = rc[1];
+                                masters.put(fSi, m);
+                            } else if (masters.containsKey(fSi)) {
+                                Shared m = masters.get(fSi);
+                                text = FormulaShifter.shift(m.formula, rc[0] - m.row, rc[1] - m.col);
+                            }
+                        }
+                        if ("array".equals(fType) && !fRef.isEmpty() && text != null && !text.isEmpty()) {
+                            int[][] ar = parseRange(fRef);
+                            if (ar != null && (ar[0][0] != ar[1][0] || ar[0][1] != ar[1][1])) arrays.add(ar);
+                        }
+                        if (text != null && !text.isEmpty()) {
+                            cell.rawContent = "=" + text;
+                            if (cell.format == CellFormat.TEXT) cell.format = CellFormat.GENERAL;
+                            if (v != null) cell.importedCache = "b".equals(type) ? (v.trim().equals("1") ? "TRUE" : "FALSE") : share(v);
+                            if (!applyCache(cell, type, v) || volatileFormula(text)) needRecalc = true;
+                            if (cell.importedCache != null && cell.importedCache.equals(cell.computedText)) cell.computedText = cell.importedCache;
+                            sheet.set(rc[0], rc[1], cell);
+                            return;
+                        }
+                    }
+                    if (!arrays.isEmpty() && insideArray(rc[0], rc[1])) return;
+                    switch (type) {
+                        case "s": {
+                            int idx;
+                            try {
+                                idx = Integer.parseInt(v == null ? "-1" : v.trim());
+                            } catch (NumberFormatException ex) {
+                                idx = -1;
+                            }
+                            cell.rawContent = idx >= 0 && idx < shared.size() ? shared.get(idx) : "";
+                            textGuard(cell);
+                            break;
+                        }
+                        case "inlineStr":
+                            cell.rawContent = isText.toString();
+                            textGuard(cell);
+                            break;
+                        case "str":
+                            cell.rawContent = v == null ? "" : v;
+                            textGuard(cell);
+                            break;
+                        case "b":
+                            cell.rawContent = v != null && v.trim().equals("1") ? "TRUE" : "FALSE";
+                            break;
+                        case "e":
+                            cell.rawContent = v == null ? "" : v;
+                            if (!cell.rawContent.isEmpty()) cell.format = CellFormat.TEXT;
+                            break;
+                        default:
+                            cell.rawContent = v == null ? "" : share(v.trim());
+                    }
+                    if (!cell.isFormula()) FormulaEngine.setConstant(cell);
+                    sheet.set(rc[0], rc[1], cell);
+                }
+
+                private boolean insideArray(int r, int c) {
+                    for (int[][] ar : arrays) {
+                        if (r >= ar[0][0] && r <= ar[1][0] && c >= ar[0][1] && c <= ar[1][1] && !(r == ar[0][0] && c == ar[0][1])) return true;
+                    }
+                    return false;
+                }
+        };
+        try {
+            try (InputStream in = zf.getInputStream(e)) {
+                new FastXml(in).parse(handler);
+            }
+        } catch (FastXml.Unsupported u) {
+            try (InputStream in = new java.io.BufferedInputStream(zf.getInputStream(e), 65536)) {
+                newSax().parse(in, handler);
+            } catch (org.xml.sax.SAXException ex) {
+                throw new IOException("Malformed XML in .xlsx: " + ex.getMessage(), ex);
+            }
+        } catch (org.xml.sax.SAXException ex) {
+            throw new IOException("Malformed XML in .xlsx: " + ex.getMessage(), ex);
+        }
+        Outline.markCollapsed(sheet, true, collapsedRows);
+        if (needRecalc || !arrays.isEmpty()) wb.needsRecalc = true;
+        needRecalc = savedNeed || needRecalc;
     }
 
     // ---------------- styles ----------------
@@ -707,6 +1302,11 @@ public class XlsxReader {
             sheet.set((Integer) o[0], (Integer) o[1], cc);
         }
 
+        return finishMeta(doc, sheet, rows, cols);
+    }
+
+    /** Everything of a worksheet except its cells: sizes, merges, formats, protection, views. */
+    private Sheet finishMeta(Document doc, Sheet sheet, int rows, int cols) {
         Set<Integer> collapsedCols = new HashSet<>(), collapsedRows = new HashSet<>();
         NodeList outPr = byTag(doc, "outlinePr");
         if (outPr.getLength() > 0) {

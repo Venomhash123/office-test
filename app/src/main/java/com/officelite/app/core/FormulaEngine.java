@@ -362,6 +362,19 @@ public class FormulaEngine {
 
 
     /** Computed value of a cell that holds a constant (number, text, TRUE/FALSE, date text). */
+    /** Digits only (optional leading minus, at most 15 digits): the common case in big sheets, no regex needed. */
+    private static boolean plainInteger(String s) {
+        int n = s.length();
+        if (n == 0) return false;
+        int i = s.charAt(0) == '-' ? 1 : 0;
+        if (n == i || n - i > 15) return false;
+        for (; i < n; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
     static void setConstant(Cell cell) {
             String t = cell.rawContent.trim();
             if (cell.isEmpty()) {
@@ -372,10 +385,11 @@ public class FormulaEngine {
                 cell.isNumeric = false;
                 cell.computedText = cell.rawContent;
                 cell.computedNumber = 0;
-            } else if (NUMERIC_TEXT.matcher(t).matches()) {
+            } else if (plainInteger(t) || NUMERIC_TEXT.matcher(t).matches()) {
                 cell.computedNumber = Double.parseDouble(t);
                 cell.isNumeric = true;
-                cell.computedText = formatCell(cell.computedNumber, cell);
+                String shown = formatCell(cell.computedNumber, cell);
+                cell.computedText = shown.equals(cell.rawContent) ? cell.rawContent : shown; // one String for both
             } else if (t.equalsIgnoreCase("TRUE") || t.equalsIgnoreCase("FALSE")) {
                 cell.isBool = true;
                 cell.isNumeric = true;
