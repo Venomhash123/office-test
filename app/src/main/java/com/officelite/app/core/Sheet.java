@@ -26,6 +26,31 @@ public class Sheet {
     public final List<int[]> merges = new ArrayList<>();
     /** A hidden sheet is not shown as a tab (formulas can still use it). */
     public boolean hidden;
+    // ---- view settings (not part of undo) ----
+    /** Frozen panes: this many top rows / left columns stay in place while the rest scrolls. */
+    public int freezeRows, freezeCols;
+    /** Split window (not frozen): the top rows / left columns form panes that scroll on their own. */
+    public int splitRows, splitCols;
+    public boolean showGrid = true, showHeadings = true, showFormulas;
+    /** 0 normal, 1 page layout, 2 page break preview. */
+    public int viewMode;
+    /** Zoom of this sheet in percent, 10 - 400. */
+    public int zoomPct = 100;
+    /** Page setup; part of the undo state. */
+    public PageSetup page = new PageSetup();
+
+    public void copyViewFrom(Sheet o) {
+        freezeRows = o.freezeRows;
+        freezeCols = o.freezeCols;
+        splitRows = o.splitRows;
+        splitCols = o.splitCols;
+        showGrid = o.showGrid;
+        showHeadings = o.showHeadings;
+        showFormulas = o.showFormulas;
+        viewMode = o.viewMode;
+        zoomPct = o.zoomPct;
+    }
+
     /** Tab colour (ARGB), 0 = none. */
     public int tabColor;
     /** Sheet protection, null = not protected. */
@@ -106,6 +131,7 @@ public class Sheet {
         for (FloatObj f : o.floats) floats.add(f.copy());
         sparklines.clear();
         for (Sparkline sp : o.sparklines) sparklines.add(sp.copy());
+        page = o.page.copy();
     }
 
     /** Style template for a cell that has no stored data (column style wins over row style), or null. */
@@ -382,6 +408,7 @@ public class Sheet {
         for (int i = 0; i < floats.size(); i++) if (!floats.get(i).sig().equals(d.floats.get(i).sig())) return false;
         if (sparklines.size() != d.sparklines.size()) return false;
         for (int i = 0; i < sparklines.size(); i++) if (!sparklines.get(i).sig().equals(d.sparklines.get(i).sig())) return false;
+        if (!page.sig().equals(d.page.sig())) return false;
         return rowLevel.equals(d.rowLevel) && colLevel.equals(d.colLevel) && collapsedRows.equals(d.collapsedRows)
                 && collapsedCols.equals(d.collapsedCols) && summaryBelow == d.summaryBelow && summaryRight == d.summaryRight;
     }
@@ -757,6 +784,7 @@ public class Sheet {
                 }
             }
         }
+        page.adjust(rows, at, n, insert);
         for (FloatObj fo : floats) fo.adjust(rows, at, n, insert);
         for (java.util.Iterator<Sparkline> it = sparklines.iterator(); it.hasNext(); ) if (!it.next().adjust(rows, at, n, insert)) it.remove();
         // validations

@@ -132,6 +132,40 @@ public class SheetActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onContextMenu(float x, float y) {
+                showContextMenu();
+            }
+
+            @Override
+            public void onToolbarAction(int action) {
+                switch (action) {
+                    case SpreadsheetView.TB_CUT:
+                        copyOrCut(true);
+                        break;
+                    case SpreadsheetView.TB_COPY:
+                        copyOrCut(false);
+                        break;
+                    case SpreadsheetView.TB_PASTE:
+                        pasteNormal();
+                        break;
+                    case SpreadsheetView.TB_CLEAR:
+                        clearSelection();
+                        break;
+                    default:
+                        showContextMenu();
+                }
+            }
+
+            @Override
+            public void onSheetSwipe(int dir) {
+                int i = workbook.sheets.indexOf(grid.getSheet());
+                do {
+                    i += dir;
+                } while (i >= 0 && i < workbook.sheets.size() && workbook.sheets.get(i).hidden);
+                if (i >= 0 && i < workbook.sheets.size()) switchTo(i);
+            }
+
+            @Override
             public void onLayoutChanged() {
                 markDirty();
             }
@@ -185,6 +219,7 @@ public class SheetActivity extends AppCompatActivity {
 
         bind(R.id.btnCommit, v -> commitFormulaBar());
         buildRibbon();
+        applyTouchPrefs();
         FormulaDialogs.setupAutoComplete(formulaBar, (HorizontalScrollView) findViewById(R.id.suggestScroll),
                 (LinearLayout) findViewById(R.id.suggestStrip), (TextView) findViewById(R.id.argHint), formulaHost);
 
@@ -711,13 +746,389 @@ public class SheetActivity extends AppCompatActivity {
         view.button("Zoom \u2212", () -> grid.zoomBy(1f / 1.2f));
         zoomButton = view.button("100%", () -> grid.setZoom(1f));
         view.button("Zoom +", () -> grid.zoomBy(1.2f));
+        view.button("Zoom\u2026", () -> ViewDialogs.zoom(this, grid));
+        view.button("Zoom to selection", () -> grid.zoomToSelection());
         view.separator();
+        view.button("Freeze top row", () -> freeze(1, 0));
+        view.button("Freeze first column", () -> freeze(0, 1));
+        view.button("Freeze at selection", () -> freeze(grid.selMinRow(), grid.selMinCol()));
+        view.button("Split at selection", () -> splitAt(grid.selMinRow(), grid.selMinCol()));
+        view.button("Remove freeze/split", () -> {
+            grid.clearPanes();
+            markDirty();
+        });
+        view.separator();
+        view.button("Normal", () -> setViewMode(0));
+        view.button("Page Layout", () -> setViewMode(1));
+        view.button("Page Break Preview", () -> setViewMode(2));
+        view.button("Gridlines", () -> {
+            Sheet s = grid.getSheet();
+            s.showGrid = !s.showGrid;
+            viewChanged("Gridlines " + (s.showGrid ? "on" : "off"));
+        });
+        view.button("Headings", () -> {
+            Sheet s = grid.getSheet();
+            s.showHeadings = !s.showHeadings;
+            viewChanged("Headings " + (s.showHeadings ? "on" : "off"));
+        });
+        view.button("Show formulas", () -> {
+            Sheet s = grid.getSheet();
+            s.showFormulas = !s.showFormulas;
+            viewChanged("Formulas " + (s.showFormulas ? "shown" : "hidden"));
+        });
+        view.separator();
+        view.button("Page setup\u2026", () -> {
+            um.checkpoint(grid.getSheet());
+            ViewDialogs.pageSetup(this, grid.getSheet(), () -> viewChanged(null));
+        });
+        view.button("Set print area", () -> {
+            um.checkpoint(grid.getSheet());
+            grid.getSheet().page.printArea = new int[]{grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol()};
+            viewChanged("Print area set");
+        });
+        view.button("Clear print area", () -> {
+            um.checkpoint(grid.getSheet());
+            grid.getSheet().page.printArea = null;
+            viewChanged("Print area cleared");
+        });
+        view.button("Insert page break", () -> {
+            um.checkpoint(grid.getSheet());
+            Sheet s = grid.getSheet();
+            if (grid.selMinRow() > 0) s.page.rowBreaks.add(grid.selMinRow() - 1);
+            if (grid.selMinCol() > 0) s.page.colBreaks.add(grid.selMinCol() - 1);
+            viewChanged("Page break inserted");
+        });
+        view.button("Reset page breaks", () -> {
+            um.checkpoint(grid.getSheet());
+            grid.getSheet().page.rowBreaks.clear();
+            grid.getSheet().page.colBreaks.clear();
+            viewChanged("Page breaks reset");
+        });
+        view.separator();
+        view.button("Touch settings\u2026", this::touchSettings);
+        view.button("One-handed mode", () -> {
+            boolean now = !touchPrefs().getBoolean("onehand", false);
+            touchPrefs().edit().putBoolean("onehand", now).apply();
+            setOneHanded(now);
+        });
         view.button("Select all", () -> grid.selectAll());
         view.button("Go to\u2026", this::showGoTo);
         view.button("Unhide all", () -> {
             grid.unhideAll();
             onSelectionChanged();
         });
+    }
+
+    private void freeze(int rows, int cols) {
+        if (rows == 0 && cols == 0) {
+            toast("Select a cell below / right of the area to freeze.");
+            return;
+        }
+        if (!grid.panesFit(rows, cols)) {
+            toast("That area is too large to freeze on this screen. Zoom out or choose a smaller area.");
+            return;
+        }
+        grid.freezePanes(rows, cols);
+        markDirty();
+    }
+
+    private void splitAt(int rows, int cols) {
+        if (rows == 0 && cols == 0) {
+            toast("Select a cell below / right of where the window should split.");
+            return;
+        }
+        if (!grid.panesFit(rows, cols)) {
+            toast("That split is too large for this screen.");
+            return;
+        }
+        grid.splitWindow(rows, cols);
+        markDirty();
+    }
+
+    private void setViewMode(int mode) {
+        grid.getSheet().viewMode = mode;
+        viewChanged(null);
+    }
+
+    private void viewChanged(String msg) {
+        grid.applyViewSettings();
+        markDirty();
+        if (msg != null) toast(msg);
+    }
+
+    // ---------------- touch: context menu, one-handed mode, shortcuts ----------------
+
+    private void showContextMenu() {
+        final String[] items = {"Cut", "Copy", "Paste", "Paste special\u2026", "Clear contents", "Insert row", "Insert column",
+                "Delete row", "Delete column", "Sort A \u2192 Z", "Filter on / off", "Freeze at this cell", "Go to\u2026"};
+        new AlertDialog.Builder(this).setItems(items, (d, i) -> {
+            String pg = i <= 3 ? "Home" : i >= 5 && i <= 8 ? "Cells" : i == 9 || i == 10 ? "Data" : "View";
+            String lb = i == 9 ? "Sort\u2026" : i == 10 ? "Filter" : items[i];
+            if (i != 4 && !ribbonAllowed(pg, lb)) return;
+            switch (i) {
+                case 0:
+                    copyOrCut(true);
+                    break;
+                case 1:
+                    copyOrCut(false);
+                    break;
+                case 2:
+                    pasteNormal();
+                    break;
+                case 3:
+                    showPasteSpecial();
+                    break;
+                case 4:
+                    clearSelection();
+                    break;
+                case 5:
+                    structure(true, true);
+                    break;
+                case 6:
+                    structure(false, true);
+                    break;
+                case 7:
+                    structure(true, false);
+                    break;
+                case 8:
+                    structure(false, false);
+                    break;
+                case 9:
+                    DataDialogs.sortDialog(dataHost);
+                    break;
+                case 10:
+                    DataDialogs.toggleFilter(dataHost);
+                    break;
+                case 11:
+                    freeze(grid.selMinRow(), grid.selMinCol());
+                    break;
+                default:
+                    showGoTo();
+            }
+        }).show();
+    }
+
+    private android.content.SharedPreferences touchPrefs() {
+        return getSharedPreferences("officelite_touch", MODE_PRIVATE);
+    }
+
+    private void applyTouchPrefs() {
+        grid.hapticsOn = touchPrefs().getBoolean("haptics", true);
+        grid.snapScroll = touchPrefs().getBoolean("snap", false);
+        setOneHanded(touchPrefs().getBoolean("onehand", false));
+    }
+
+    private LinearLayout navPad;
+
+    private void setOneHanded(boolean on) {
+        ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) grid.getLayoutParams();
+        int top = on ? (int) (getResources().getDisplayMetrics().heightPixels * 0.22f) : 0;
+        if (lp.topMargin != top) {
+            lp.topMargin = top;
+            grid.setLayoutParams(lp);
+        }
+        ViewGroup root = findViewById(android.R.id.content);
+        if (navPad != null) {
+            root.removeView(navPad);
+            navPad = null;
+        }
+        if (!on) return;
+        final boolean right = touchPrefs().getBoolean("padRight", true);
+        navPad = new LinearLayout(this);
+        navPad.setOrientation(LinearLayout.VERTICAL);
+        navPad.setBackgroundColor(0xE6F1F3F4);
+        navPad.setPadding(dp(4), dp(4), dp(4), dp(4));
+        navPad.addView(padRow(null, "\u25B2", null, 0));
+        navPad.addView(padRow("\u25C0", "\u2715", "\u25B6", 2));
+        navPad.addView(padRow(null, "\u25BC", null, 1));
+        LinearLayout last = new LinearLayout(this);
+        last.setOrientation(LinearLayout.HORIZONTAL);
+        last.addView(padButton("Edit", v -> {
+            formulaBar.requestFocus();
+            formulaBar.setSelection(formulaBar.getText().length());
+        }), new LinearLayout.LayoutParams(dp(78), dp(44)));
+        last.addView(padButton("\u21C4", v -> {
+            touchPrefs().edit().putBoolean("padRight", !right).apply();
+            setOneHanded(true);
+        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        navPad.addView(last);
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                (right ? android.view.Gravity.END : android.view.Gravity.START) | android.view.Gravity.BOTTOM);
+        flp.bottomMargin = dp(60);
+        root.addView(navPad, flp);
+    }
+
+    private Button padButton(String label, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(0, 0, 0, 0);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private LinearLayout padRow(String l, String m, String r, final int mode) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        String[] labels = {l, m, r};
+        for (int i = 0; i < 3; i++) {
+            final int k = i;
+            if (labels[i] == null) {
+                row.addView(new View(this), new LinearLayout.LayoutParams(dp(44), dp(44)));
+                continue;
+            }
+            Button b = padButton(labels[i], v -> {
+                if (mode == 0) grid.keyMove(-1, 0, false, false);
+                else if (mode == 1) grid.keyMove(1, 0, false, false);
+                else if (k == 0) grid.keyMove(0, -1, false, false);
+                else if (k == 2) grid.keyMove(0, 1, false, false);
+                else {
+                    touchPrefs().edit().putBoolean("onehand", false).apply();
+                    setOneHanded(false);
+                }
+            });
+            row.addView(b, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        }
+        return row;
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && grid != null && grid.getSheet() != null
+                && !(getCurrentFocus() instanceof EditText) && handleShortcut(e)) return true;
+        return super.dispatchKeyEvent(e);
+    }
+
+    private boolean handleShortcut(android.view.KeyEvent e) {
+        boolean ctrl = e.isCtrlPressed(), shift = e.isShiftPressed(), alt = e.isAltPressed();
+        int k = e.getKeyCode();
+        Sheet s = grid.getSheet();
+        switch (k) {
+            case android.view.KeyEvent.KEYCODE_DPAD_UP:
+                grid.keyMove(-1, 0, shift, ctrl);
+                return true;
+            case android.view.KeyEvent.KEYCODE_DPAD_DOWN:
+                grid.keyMove(1, 0, shift, ctrl);
+                return true;
+            case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
+                grid.keyMove(0, -1, shift, ctrl);
+                return true;
+            case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
+                grid.keyMove(0, 1, shift, ctrl);
+                return true;
+            case android.view.KeyEvent.KEYCODE_ENTER:
+            case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
+                grid.keyMove(shift ? -1 : 1, 0, false, false);
+                return true;
+            case android.view.KeyEvent.KEYCODE_TAB:
+                grid.keyMove(0, shift ? -1 : 1, false, false);
+                return true;
+            case android.view.KeyEvent.KEYCODE_PAGE_UP:
+                grid.page(-1);
+                return true;
+            case android.view.KeyEvent.KEYCODE_PAGE_DOWN:
+                grid.page(1);
+                return true;
+            case android.view.KeyEvent.KEYCODE_MOVE_HOME:
+                grid.selectCell(ctrl ? 0 : grid.getActiveRow(), 0);
+                return true;
+            case android.view.KeyEvent.KEYCODE_MOVE_END:
+                if (ctrl) grid.selectEnd();
+                else grid.selectCell(grid.getActiveRow(), s.usedMaxCol());
+                return true;
+            case android.view.KeyEvent.KEYCODE_FORWARD_DEL:
+            case android.view.KeyEvent.KEYCODE_DEL:
+                clearSelection();
+                return true;
+            case android.view.KeyEvent.KEYCODE_F2:
+                formulaBar.requestFocus();
+                formulaBar.setSelection(formulaBar.getText().length());
+                return true;
+            case android.view.KeyEvent.KEYCODE_SPACE:
+                if (ctrl) {
+                    grid.selectLine(false);
+                    return true;
+                }
+                if (shift) {
+                    grid.selectLine(true);
+                    return true;
+                }
+                break;
+            case android.view.KeyEvent.KEYCODE_EQUALS:
+                if (alt) {
+                    formulaBar.setText("=SUM()");
+                    formulaBar.requestFocus();
+                    formulaBar.setSelection(5);
+                    return true;
+                }
+                break;
+            default:
+                break;
+        }
+        if (ctrl) {
+            switch (k) {
+                case android.view.KeyEvent.KEYCODE_C:
+                    copyOrCut(false);
+                    return true;
+                case android.view.KeyEvent.KEYCODE_X:
+                    copyOrCut(true);
+                    return true;
+                case android.view.KeyEvent.KEYCODE_V:
+                    if (shift) showPasteSpecial();
+                    else pasteNormal();
+                    return true;
+                case android.view.KeyEvent.KEYCODE_Z:
+                    undo();
+                    return true;
+                case android.view.KeyEvent.KEYCODE_Y:
+                    redo();
+                    return true;
+                case android.view.KeyEvent.KEYCODE_A:
+                    grid.selectAll();
+                    return true;
+                case android.view.KeyEvent.KEYCODE_B:
+                    if (ribbonAllowed("Home", "Bold")) toggleBold();
+                    return true;
+                case android.view.KeyEvent.KEYCODE_I:
+                    if (ribbonAllowed("Home", "Italic")) toggleItalic();
+                    return true;
+                case android.view.KeyEvent.KEYCODE_U:
+                    if (ribbonAllowed("Home", "Underline")) toggleUnderline();
+                    return true;
+                case android.view.KeyEvent.KEYCODE_S:
+                    save();
+                    return true;
+                case android.view.KeyEvent.KEYCODE_G:
+                case android.view.KeyEvent.KEYCODE_F:
+                    showGoTo();
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        // typing a printable character starts editing the active cell
+        int ch = e.getUnicodeChar();
+        if (!alt && ch >= 32 && ch != 127 && !Character.isISOControl(ch)) {
+            formulaBar.setText(String.valueOf((char) ch));
+            formulaBar.requestFocus();
+            formulaBar.setSelection(1);
+            return true;
+        }
+        return false;
+    }
+
+    private void touchSettings() {
+        final android.content.SharedPreferences sp = touchPrefs();
+        final String[] items = {"Haptic feedback", "Snap scrolling to cells", "One-handed mode"};
+        final boolean[] on = {sp.getBoolean("haptics", true), sp.getBoolean("snap", false), sp.getBoolean("onehand", false)};
+        new AlertDialog.Builder(this).setTitle("Touch settings").setMultiChoiceItems(items, on, (d, i, v) -> on[i] = v)
+                .setPositiveButton("OK", (d, w) -> {
+                    sp.edit().putBoolean("haptics", on[0]).putBoolean("snap", on[1]).putBoolean("onehand", on[2]).apply();
+                    applyTouchPrefs();
+                }).setNegativeButton("Cancel", null).show();
     }
 
     private void updateZoomLabel() {

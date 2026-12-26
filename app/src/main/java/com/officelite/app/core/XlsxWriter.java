@@ -124,15 +124,17 @@ public class XlsxWriter {
     private String sheetXml(Sheet sheet, boolean valuesOnly) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<worksheet xmlns=\"").append(NS).append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
-        if (!sheet.summaryBelow || !sheet.summaryRight || sheet.tabColor != 0) {
+        if (!sheet.summaryBelow || !sheet.summaryRight || sheet.tabColor != 0 || sheet.page.fitWidth) {
             sb.append("<sheetPr>");
             if (sheet.tabColor != 0) sb.append("<tabColor rgb=\"").append(String.format("%08X", sheet.tabColor | 0xFF000000)).append("\"/>");
             if (!sheet.summaryBelow || !sheet.summaryRight) {
                 sb.append("<outlinePr summaryBelow=\"").append(sheet.summaryBelow ? 1 : 0)
                         .append("\" summaryRight=\"").append(sheet.summaryRight ? 1 : 0).append("\"/>");
             }
+            if (sheet.page.fitWidth) sb.append("<pageSetUpPr fitToPage=\"1\"/>");
             sb.append("</sheetPr>");
         }
+        sheetViewXml(sb, sheet, sheetIdx);
         int maxRowLevel = Outline.maxLevel(sheet, true), maxColLevel = Outline.maxLevel(sheet, false);
         if (maxRowLevel > 0 || maxColLevel > 0) {
             sb.append("<sheetFormatPr defaultRowHeight=\"15\"");
@@ -212,6 +214,7 @@ public class XlsxWriter {
         }
         condXml(sb, sheet);
         validationXml(sb, sheet);
+        pageXml(sb, sheet);
         sb.append(parts.tailOf(sheetIdx));
         sb.append("</worksheet>");
         return sb.toString();
@@ -864,8 +867,18 @@ public class XlsxWriter {
                     .append(wb.sheets.get(i).hidden && anyVisible ? " state=\"hidden\"" : "").append("/>");
         }
         sb.append("</sheets>");
-        if (!wb.names.isEmpty()) {
+        boolean anyPrint = false;
+        for (Sheet ps : wb.sheets) if (ps.page.printArea != null) anyPrint = true;
+        if (!wb.names.isEmpty() || anyPrint) {
             sb.append("<definedNames>");
+            for (int si = 0; si < wb.sheets.size(); si++) {
+                int[] pa = wb.sheets.get(si).page.printArea;
+                if (pa == null) continue;
+                String sn = wb.sheets.get(si).name.replace("'", "''");
+                sb.append("<definedName name=\"_xlnm.Print_Area\" localSheetId=\"").append(si).append("\">'").append(xml(sn)).append("'!$")
+                        .append(Sheet.colToLetters(pa[1])).append("$").append(pa[0] + 1).append(":$").append(Sheet.colToLetters(pa[3])).append("$").append(pa[2] + 1)
+                        .append("</definedName>");
+            }
             for (java.util.Map.Entry<String, String> en : wb.names.entrySet()) {
                 sb.append("<definedName name=\"").append(xml(en.getKey())).append("\">")
                         .append(xml(XlsxFormulas.toFile(en.getValue()))).append("</definedName>");
@@ -874,6 +887,66 @@ public class XlsxWriter {
         }
         sb.append("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/>").append(parts.workbookTail).append("</workbook>");
         return sb.toString();
+    }
+
+    private static String num(double d) {
+        return String.format(java.util.Locale.US, "%s", d == Math.rint(d) ? String.valueOf((long) d) : String.valueOf(d));
+    }
+
+    /** View settings: zoom, grid lines, headings, formulas, page layout mode and frozen / split panes. */
+    private void sheetViewXml(StringBuilder sb, Sheet sh, int idx) {
+        sb.append("<sheetViews><sheetView");
+        if (!sh.showGrid) sb.append(" showGridLines=\"0\"");
+        if (!sh.showHeadings) sb.append(" showRowColHeaders=\"0\"");
+        if (sh.showFormulas) sb.append(" showFormulas=\"1\"");
+        if (idx == 0) sb.append(" tabSelected=\"1\"");
+        if (sh.viewMode == 1) sb.append(" view=\"pageLayout\"");
+        else if (sh.viewMode == 2) sb.append(" view=\"pageBreakPreview\"");
+        int z = Math.max(10, Math.min(400, sh.zoomPct));
+        sb.append(" zoomScale=\"").append(z).append("\" zoomScaleNormal=\"").append(z).append("\" workbookViewId=\"0\"");
+        boolean frozen = sh.freezeRows > 0 || sh.freezeCols > 0;
+        boolean split = !frozen && (sh.splitRows > 0 || sh.splitCols > 0);
+        if (!frozen && !split) {
+            sb.append("/></sheetViews>");
+            return;
+        }
+        int fr = frozen ? sh.freezeRows : sh.splitRows, fc = frozen ? sh.freezeCols : sh.splitCols;
+        sb.append("><pane");
+        if (fc > 0) sb.append(" xSplit=\"").append(frozen ? String.valueOf(fc) : num(twips(sh, fc, true))).append("\"");
+        if (fr > 0) sb.append(" ySplit=\"").append(frozen ? String.valueOf(fr) : num(twips(sh, fr, false))).append("\"");
+        sb.append(" topLeftCell=\"").append(Sheet.cellRef(fr, fc)).append("\" activePane=\"")
+                .append(fr > 0 && fc > 0 ? "bottomRight" : fr > 0 ? "bottomLeft" : "topRight").append("\" state=\"")
+                .append(frozen ? "frozen" : "split").append("\"/></sheetView></sheetViews>");
+    }
+
+    /** Distance from the top / left edge to the start of row / column n, in twentieths of a point. */
+    private static double twips(Sheet sh, int n, boolean cols) {
+        double dp = 0;
+        for (int i = 0; i < n; i++) {
+            Float w = cols ? sh.colWidths.get(i) : sh.rowHeights.get(i);
+            dp += w != null ? w : (cols ? 100 : 38);
+        }
+        return Math.round(dp * 72.0 / PageSetup.DP_PER_INCH * 20.0);
+    }
+
+    private void pageXml(StringBuilder sb, Sheet sh) {
+        PageSetup p = sh.page;
+        sb.append("<pageMargins left=\"").append(num(p.left)).append("\" right=\"").append(num(p.right)).append("\" top=\"").append(num(p.top))
+                .append("\" bottom=\"").append(num(p.bottom)).append("\" header=\"0.3\" footer=\"0.3\"/>");
+        sb.append("<pageSetup paperSize=\"").append(p.paper).append("\" orientation=\"").append(p.landscape ? "landscape" : "portrait").append("\"");
+        if (p.scale != 100) sb.append(" scale=\"").append(p.scale).append("\"");
+        if (p.fitWidth) sb.append(" fitToWidth=\"1\" fitToHeight=\"0\"");
+        sb.append("/>");
+        if (!p.rowBreaks.isEmpty()) {
+            sb.append("<rowBreaks count=\"").append(p.rowBreaks.size()).append("\" manualBreakCount=\"").append(p.rowBreaks.size()).append("\">");
+            for (int b : p.rowBreaks) sb.append("<brk id=\"").append(b + 1).append("\" max=\"16383\" man=\"1\"/>");
+            sb.append("</rowBreaks>");
+        }
+        if (!p.colBreaks.isEmpty()) {
+            sb.append("<colBreaks count=\"").append(p.colBreaks.size()).append("\" manualBreakCount=\"").append(p.colBreaks.size()).append("\">");
+            for (int b : p.colBreaks) sb.append("<brk id=\"").append(b + 1).append("\" max=\"1048575\" man=\"1\"/>");
+            sb.append("</colBreaks>");
+        }
     }
 
     private String workbookRels(int n) {

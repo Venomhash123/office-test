@@ -172,3 +172,17 @@ Notes:
 - Protect workbook: sheets cannot be added, deleted, renamed, moved, hidden or unhidden.
 - Passwords use the same 16-bit hash Excel uses inside xlsx files, so a password set in either app works in the other. That hash is weak by design: it stops accidental edits, it is not encryption and not a defence against someone who wants in.
 - Saved in the xlsx as native tab colours, sheetProtection, workbookProtection and cell protection flags.
+
+## Views and page setup (View tab)
+- Freeze top row / first column / at selection; Split at selection (split panes scroll independently, split is at row/column boundaries).
+- Zoom 10-400% (presets, custom, fit selection, pinch). Normal, Page Layout and Page Break Preview (Page Layout is simplified: page edges and "Page n" labels drawn on the grid, not separate paper sheets).
+- Gridlines, Headings and Show formulas toggles per sheet.
+- Page setup (paper, orientation, margins, scale, fit to one page wide), print area, manual page breaks. All of it is saved in and read from xlsx (sheetViews, pane, pageSetup, breaks, Print_Area).
+
+## Touch features
+- Snap scrolling to whole cells, two-finger fast scroll (4x), three-finger swipe to switch sheets, pinch shows cell reference + zoom %.
+- Long-press selects a cell; release without moving opens the context menu, after a drag it shows the floating toolbar (Cut / Copy / Paste / Clear / More). Blue drag handles resize the range.
+- One-handed mode (grid moved down + arrow pad, left/right side), haptic feedback on/off (View > Touch settings).
+- External keyboard: arrows (Shift extend, Ctrl jump to data edge), Enter/Tab, PgUp/PgDn, Home/End, Ctrl+C/X/V/Z/Y/A/B/I/U/S/F, Ctrl/Shift+Space, Alt+=, F2, Delete, typing starts editing.
+
+Note: the Android UI code is syntax-checked only (no Android SDK here); build on GitHub Actions and report any `error:` lines.

@@ -103,6 +103,25 @@ public class XlsxReader {
         for (int i = 0; i < dn.getLength(); i++) {
             Element d = (Element) dn.item(i);
             String nm = d.getAttribute("name");
+            if (nm.equals("_xlnm.Print_Area") && d.hasAttribute("localSheetId")) {
+                try {
+                    int li = Integer.parseInt(d.getAttribute("localSheetId"));
+                    String ref = d.getTextContent().trim();
+                    int bang = ref.lastIndexOf('!');
+                    String addr = (bang >= 0 ? ref.substring(bang + 1) : ref).replace("$", "");
+                    int colon = addr.indexOf(':');
+                    String first = colon < 0 ? addr : addr.substring(0, colon);
+                    if (li >= 0 && li < wb.sheets.size() && !addr.contains(",")) {
+                        int[] a = parseRef(first), b = parseRef(colon < 0 ? addr : addr.substring(colon + 1));
+                        if (a != null && b != null) {
+                            wb.sheets.get(li).page.printArea = new int[]{Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])};
+                        }
+                    }
+                } catch (NumberFormatException ignore) {
+                    // not a print area we can use
+                }
+                continue;
+            }
             if (nm.isEmpty() || nm.startsWith("_xlnm.") || d.hasAttribute("localSheetId")) continue;
             String def = XlsxFormulas.fromFile(d.getTextContent());
             if (def != null && !def.isEmpty() && Workbook.validName(nm)) wb.names.put(nm, def.startsWith("=") ? def.substring(1) : def);
@@ -791,7 +810,105 @@ public class XlsxReader {
         Outline.markCollapsed(sheet, false, collapsedCols);
         parseAutoFilter(doc, sheet, rows, cols);
         parseValidations(doc, sheet, rows, cols);
+        parseViews(doc, sheet);
         return sheet;
+    }
+
+    private static int intAttr(Element e, String name, int def) {
+        try {
+            String v = e.getAttribute(name);
+            return v.isEmpty() ? def : (int) Math.round(Double.parseDouble(v));
+        } catch (NumberFormatException ex) {
+            return def;
+        }
+    }
+
+    private static double dblAttr(Element e, String name, double def) {
+        try {
+            String v = e.getAttribute(name);
+            return v.isEmpty() ? def : Double.parseDouble(v);
+        } catch (NumberFormatException ex) {
+            return def;
+        }
+    }
+
+    /** Number of rows / columns that fit in the given distance (twentieths of a point). */
+    private static int linesFor(Sheet sh, double twips, boolean cols) {
+        double dp = twips / 20.0 / 72.0 * PageSetup.DP_PER_INCH, acc = 0;
+        int n = 0;
+        int limit = cols ? sh.colCount : sh.rowCount;
+        while (n < limit && acc + 0.5 < dp) {
+            Float w = cols ? sh.colWidths.get(n) : sh.rowHeights.get(n);
+            acc += w != null ? w : (cols ? 100 : 38);
+            n++;
+        }
+        return n;
+    }
+
+    /** Sheet view (zoom, grid lines, panes), page setup and page breaks. */
+    private void parseViews(Document doc, Sheet sheet) {
+        NodeList sv = byTag(doc, "sheetView");
+        if (sv.getLength() > 0) {
+            Element v = (Element) sv.item(0);
+            if (v.getAttribute("showGridLines").equals("0") || v.getAttribute("showGridLines").equalsIgnoreCase("false")) sheet.showGrid = false;
+            if (v.getAttribute("showRowColHeaders").equals("0") || v.getAttribute("showRowColHeaders").equalsIgnoreCase("false")) sheet.showHeadings = false;
+            sheet.showFormulas = isTrue(v.getAttribute("showFormulas"));
+            String mode = v.getAttribute("view");
+            sheet.viewMode = mode.equals("pageLayout") ? 1 : mode.equals("pageBreakPreview") ? 2 : 0;
+            int z = intAttr(v, "zoomScale", intAttr(v, "zoomScaleNormal", 100));
+            sheet.zoomPct = Math.max(10, Math.min(400, z));
+            NodeList pn = v.getElementsByTagName("pane");
+            if (pn.getLength() > 0) {
+                Element pe = (Element) pn.item(0);
+                double xs = dblAttr(pe, "xSplit", 0), ys = dblAttr(pe, "ySplit", 0);
+                boolean frozen = pe.getAttribute("state").startsWith("frozen");
+                int fc = frozen ? (int) xs : linesFor(sheet, xs, true), fr = frozen ? (int) ys : linesFor(sheet, ys, false);
+                if (xs <= 0) fc = 0;
+                if (ys <= 0) fr = 0;
+                fc = Math.min(fc, Math.max(0, sheet.colCount - 1));
+                fr = Math.min(fr, Math.max(0, sheet.rowCount - 1));
+                if (frozen) {
+                    sheet.freezeCols = fc;
+                    sheet.freezeRows = fr;
+                } else {
+                    sheet.splitCols = fc;
+                    sheet.splitRows = fr;
+                }
+            }
+        }
+        PageSetup p = sheet.page;
+        NodeList pm = byTag(doc, "pageMargins");
+        if (pm.getLength() > 0) {
+            Element e = (Element) pm.item(0);
+            p.left = dblAttr(e, "left", p.left);
+            p.right = dblAttr(e, "right", p.right);
+            p.top = dblAttr(e, "top", p.top);
+            p.bottom = dblAttr(e, "bottom", p.bottom);
+        }
+        NodeList ps = byTag(doc, "pageSetup");
+        if (ps.getLength() > 0) {
+            Element e = (Element) ps.item(0);
+            int code = intAttr(e, "paperSize", 9);
+            p.paper = 9;
+            for (int c : PageSetup.PAPER_CODES) if (c == code) p.paper = code;
+            p.landscape = e.getAttribute("orientation").equals("landscape");
+            p.scale = Math.max(10, Math.min(400, intAttr(e, "scale", 100)));
+            NodeList fp = byTag(doc, "pageSetUpPr");
+            boolean fit = fp.getLength() > 0 && isTrue(((Element) fp.item(0)).getAttribute("fitToPage"));
+            p.fitWidth = fit && intAttr(e, "fitToWidth", 1) == 1;
+        }
+        readBreaks(doc, "rowBreaks", p.rowBreaks);
+        readBreaks(doc, "colBreaks", p.colBreaks);
+    }
+
+    private void readBreaks(Document doc, String tag, java.util.TreeSet<Integer> out) {
+        NodeList bl = byTag(doc, tag);
+        if (bl.getLength() == 0) return;
+        NodeList br = ((Element) bl.item(0)).getElementsByTagName("brk");
+        for (int i = 0; i < br.getLength(); i++) {
+            int id = intAttr((Element) br.item(i), "id", 0);
+            if (id >= 1) out.add(id - 1);
+        }
     }
 
     private void parseAutoFilter(Document doc, Sheet sheet, int rows, int cols) {

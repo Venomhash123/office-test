@@ -48,6 +48,7 @@ public class Workbook {
         copy.restore(s.snapshot());
         copy.copySizesFrom(s);
         copy.hidden = false;
+        copy.copyViewFrom(s);
         copy.tabColor = s.tabColor;
         copy.protection = s.protection == null ? null : s.protection.copy();
         String n = null;
