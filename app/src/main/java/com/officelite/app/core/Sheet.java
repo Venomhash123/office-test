@@ -366,6 +366,7 @@ public class Sheet {
         public Map<Integer, Float> colWidths, rowHeights;
         public Map<Integer, Cell> colStyles, rowStyles;
         public List<CondRule> condRules = new ArrayList<>();
+        public int freezeRows, freezeCols, splitRows, splitCols;
         public Sheet data; // holds filter / validations / outline copies
         public int cellCount() {
             return cells.size();
@@ -387,6 +388,7 @@ public class Sheet {
         st.rowStyles = new HashMap<>();
         for (Map.Entry<Integer, Cell> e : rowStyles.entrySet()) st.rowStyles.put(e.getKey(), e.getValue().copy());
         for (CondRule cr : condRules) st.condRules.add(cr.copy());
+        st.freezeRows = freezeRows; st.freezeCols = freezeCols; st.splitRows = splitRows; st.splitCols = splitCols;
         st.data = new Sheet("", 1, 1);
         st.data.copyDataFrom(this);
         return st;
@@ -409,6 +411,7 @@ public class Sheet {
         for (Map.Entry<Integer, Cell> e : st.rowStyles.entrySet()) rowStyles.put(e.getKey(), e.getValue().copy());
         condRules.clear();
         for (CondRule cr : st.condRules) condRules.add(cr.copy());
+        freezeRows = st.freezeRows; freezeCols = st.freezeCols; splitRows = st.splitRows; splitCols = st.splitCols;
         if (st.data != null) copyDataFrom(st.data);
         modCount++;
     }
@@ -418,7 +421,8 @@ public class Sheet {
         for (int i = 0; i < merges.size(); i++) {
             if (!java.util.Arrays.equals(merges.get(i), o.merges.get(i))) return false;
         }
-        return hiddenRows.equals(o.hiddenRows) && hiddenCols.equals(o.hiddenCols)
+        return freezeRows == o.freezeRows && freezeCols == o.freezeCols && splitRows == o.splitRows && splitCols == o.splitCols
+                && hiddenRows.equals(o.hiddenRows) && hiddenCols.equals(o.hiddenCols)
                 && colWidths.equals(o.colWidths) && rowHeights.equals(o.rowHeights)
                 && sameStyles(colStyles, o.colStyles) && sameStyles(rowStyles, o.rowStyles)
                 && sameRules(o.condRules) && sameData(o.data);

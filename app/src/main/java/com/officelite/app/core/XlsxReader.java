@@ -71,6 +71,11 @@ public class XlsxReader {
 
     /** Reads a workbook from a stream: it is spooled to a temporary file so the zip can be read in pieces. */
     public Workbook read(InputStream in) throws IOException {
+        return read(in, -1);
+    }
+
+    /** Same, with the stream length (when known) so the copy step can report progress. */
+    public Workbook read(InputStream in, long totalBytes) throws IOException {
         File dir = new File(System.getProperty("java.io.tmpdir", "."));
         long now = System.currentTimeMillis();
         File[] old = dir.listFiles();
@@ -85,7 +90,12 @@ public class XlsxReader {
             try (FileOutputStream o = new FileOutputStream(tmp)) {
                 byte[] buf = new byte[65536];
                 int n;
-                while ((n = in.read(buf)) != -1) o.write(buf, 0, n);
+                long done = 0;
+                while ((n = in.read(buf)) != -1) {
+                    o.write(buf, 0, n);
+                    done += n;
+                    if (totalBytes > 0) report(20.0 * done / totalBytes, "Copying file");
+                }
             }
             ownedFile = tmp;
             Workbook wb = read(tmp);
@@ -98,6 +108,59 @@ public class XlsxReader {
 
     private int lazyPending;
 
+    /** Progress callback: percent 0..100 and a short stage text. Called from the reading thread. */
+    public interface Progress {
+        void update(int percent, String stage);
+    }
+
+    public volatile Progress progress;
+    private double progBase, progSpan = 100;
+    private String progStage = "";
+    private int lastPct = -1;
+
+    private void report(double pct, String stage) {
+        Progress p = progress;
+        if (p == null) return;
+        if (stage != null) progStage = stage;
+        int v = (int) Math.max(0, Math.min(100, pct));
+        if (v == lastPct && stage == null) return;
+        lastPct = v;
+        p.update(v, progStage);
+    }
+
+    private final class Counting extends java.io.FilterInputStream {
+        private final long total;
+        private long n, next;
+
+        Counting(InputStream in, long total) {
+            super(in);
+            this.total = total;
+        }
+
+        private void tick(int k) {
+            if (k <= 0 || total <= 0) return;
+            n += k;
+            if (n >= next) {
+                next = n + 200 * 1024;
+                report(progBase + progSpan * Math.min(1.0, (double) n / total), null);
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) tick(1);
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int k = super.read(b, off, len);
+            tick(k);
+            return k;
+        }
+    }
+
     /** Reads a workbook from a file: only the sheet in view is parsed at once, large sheets are streamed. */
     public Workbook read(File file) throws IOException {
         ZipFile zf;
@@ -107,6 +170,7 @@ public class XlsxReader {
             throw new IOException("Not a valid .xlsx file", e);
         }
         try {
+            report(20, "Reading styles");
             return readZip(zf, file);
         } finally {
             zf.close();
@@ -140,7 +204,9 @@ public class XlsxReader {
             throw new IOException("Not a valid .xlsx file (xl/workbook.xml missing)");
         }
         parseStyles(files.get("xl/styles.xml"));
+        report(24, "Reading text");
         List<String> shared = parseSharedStringsStream(zf);
+        report(30, "Reading sheets");
 
         Map<String, String> rels = parseRels(files.get("xl/_rels/workbook.xml.rels"));
         Document wbDoc = parseXml(files.get("xl/workbook.xml"));
@@ -160,6 +226,9 @@ public class XlsxReader {
             path = path.replace("xl/../", "");
             ZipEntry ze = zf.getEntry(path);
             if (ze == null) continue; // chartsheets etc.
+            progBase = 30 + 62.0 * i / Math.max(1, sheetNodes.getLength());
+            progSpan = 62.0 / Math.max(1, sheetNodes.getLength());
+            report(progBase, "Sheet " + (i + 1) + " of " + sheetNodes.getLength() + ": " + name);
             String state0 = se.getAttribute("state");
             boolean hiddenSheet = "hidden".equals(state0) || "veryHidden".equals(state0);
             Sheet parsed;
@@ -213,6 +282,7 @@ public class XlsxReader {
         Pivot.readAll(files.get("xl/officelite-pivots.xml"), wb);
         FloatObj.readAll(files.get("xl/officelite-floats.xml"), wb);
         wb.needsRecalc = needRecalc || wb.needsRecalc;
+        report(95, "Finishing");
         return wb;
     }
 
@@ -564,6 +634,9 @@ public class XlsxReader {
         sheet.reserveCells((int) Math.min(8_000_000L, sp.dataBytes / 40));
         final List<String> sst = shared;
         final Runnable loader = () -> {
+            progBase = 0;
+            progSpan = 100;
+            report(0, "Loading sheet " + sheet.name);
             try (ZipFile z = new ZipFile(file)) {
                 streamCells(z, path, sheet, sst, wb);
             } catch (IOException e) {
@@ -821,11 +894,11 @@ public class XlsxReader {
                 }
         };
         try {
-            try (InputStream in = zf.getInputStream(e)) {
+            try (InputStream in = new Counting(zf.getInputStream(e), e.getSize())) {
                 new FastXml(in).parse(handler);
             }
         } catch (FastXml.Unsupported u) {
-            try (InputStream in = new java.io.BufferedInputStream(zf.getInputStream(e), 65536)) {
+            try (InputStream in = new java.io.BufferedInputStream(new Counting(zf.getInputStream(e), e.getSize()), 65536)) {
                 newSax().parse(in, handler);
             } catch (org.xml.sax.SAXException ex) {
                 throw new IOException("Malformed XML in .xlsx: " + ex.getMessage(), ex);

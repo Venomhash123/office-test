@@ -4,8 +4,9 @@
 
     <item android:id="@+id/action_undo" android:title="Undo" android:icon="@drawable/ic_undo" app:showAsAction="always" />
     <item android:id="@+id/action_redo" android:title="Redo" android:icon="@drawable/ic_redo" app:showAsAction="always" />
-    <item android:id="@+id/action_ribbon" android:title="Hide toolbar" app:showAsAction="never" />
+    <item android:id="@+id/action_ribbon" android:title="Hide toolbar" android:icon="@drawable/ic_ribbon_hide" app:showAsAction="always" />
     <item android:id="@+id/action_viewmode" android:title="View mode (no editing)" app:showAsAction="never" />
+    <item android:id="@+id/action_log" android:title="App log / report a bug" app:showAsAction="never" />
     <item android:id="@+id/action_new" android:title="New workbook" app:showAsAction="never" />
     <item android:id="@+id/action_open" android:title="Open .xlsx…" app:showAsAction="never" />
     <item android:id="@+id/action_save" android:title="Save" app:showAsAction="never" />

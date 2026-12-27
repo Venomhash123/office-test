@@ -204,3 +204,9 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - Two-finger gestures never open the cell editor; after a pinch the remaining finger scrolls the sheet.
 - Frozen panes: selection, active cell and fill handle are drawn only inside the pane they belong to.
 - Dragging along row numbers / column letters selects several whole rows / columns immediately; a press-and-hold of about 0.23 s on a cell starts range selection that follows the finger.
+
+## Logs, progress and errors
+- Menu > "App log / report a bug" shows the on-device log (breadcrumbs, caught errors, crash traces) with Copy / Share / Clear. After a crash the app offers the report on the next start.
+- Opening a file or a lazy sheet shows a progress bar with percent and stage. Errors while opening / switching sheets are shown in a dialog (with "View log") instead of closing the app.
+- The toolbar hide/show arrow sits permanently in the top bar next to Undo/Redo.
+- Freeze at selection: with whole row(s) selected the rows through the last selected row are frozen; with whole column(s), the columns through the last one; otherwise the rows above / columns left of the selected cell. Freeze/split can be undone.

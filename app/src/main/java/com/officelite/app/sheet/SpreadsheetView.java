@@ -373,6 +373,20 @@ public class SpreadsheetView extends View {
                 resizePushed = false;
                 if (resizingCol >= 0 && !permits(SheetProtection.FORMAT_COLS)) resizingCol = -1;
                 if (resizingRow >= 0 && !permits(SheetProtection.FORMAT_ROWS)) resizingRow = -1;
+                // a touch on a row number / column letter selects that whole row / column at once (no tap detection needed)
+                if (sheet != null && resizingCol < 0 && resizingRow < 0 && !multiTouch) {
+                    if (e.getX() < headerW && e.getY() > headerH) {
+                        beginHeaderDrag();
+                        anchorRow = curRow = rowAt(e.getY());
+                        anchorCol = 0; curCol = sheet.colCount - 1;
+                        snapToMerges(); invalidate(); notifySelection();
+                    } else if (e.getY() < headerH && e.getX() > headerW) {
+                        beginHeaderDrag();
+                        anchorCol = curCol = colAt(e.getX());
+                        anchorRow = 0; curRow = sheet.rowCount - 1;
+                        snapToMerges(); invalidate(); notifySelection();
+                    }
+                }
                 return true;
             }
 
@@ -1645,7 +1659,7 @@ public class SpreadsheetView extends View {
             selectAll();
         } else if (inColHeader) {
             int c = colAt(x);
-            beginNewSelection();
+            if (!headerDragStarted) beginNewSelection();
             anchorRow = 0;
             curRow = sheet.rowCount - 1;
             anchorCol = curCol = c;
@@ -1654,7 +1668,7 @@ public class SpreadsheetView extends View {
             notifySelection();
         } else if (inRowHeader) {
             int r = rowAt(y);
-            beginNewSelection();
+            if (!headerDragStarted) beginNewSelection();
             anchorCol = 0;
             curCol = sheet.colCount - 1;
             anchorRow = curRow = r;

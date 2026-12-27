@@ -35,6 +35,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().getDecorView().post(() -> com.officelite.app.util.LogDialog.offerCrashReport(this));
 
         Intent in = getIntent();
         if (in != null && Intent.ACTION_VIEW.equals(in.getAction()) && in.getData() != null) {

@@ -50,7 +50,10 @@ import com.officelite.app.core.UndoManager;
 import com.officelite.app.core.Workbook;
 import com.officelite.app.core.XlsxReader;
 import com.officelite.app.core.XlsxWriter;
+import com.officelite.app.util.AppLog;
 import com.officelite.app.util.FileUtil;
+import com.officelite.app.util.LoadDialog;
+import com.officelite.app.util.LogDialog;
 import com.officelite.app.util.RecentFiles;
 import com.officelite.app.util.Draft;
 import com.officelite.app.util.Ribbon;
@@ -114,6 +117,7 @@ public class SheetActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().getDecorView().post(() -> com.officelite.app.util.LogDialog.offerCrashReport(this));
         setContentView(R.layout.activity_sheet);
 
         Toolbar toolbar = findViewById(R.id.toolbar);
@@ -752,9 +756,10 @@ public class SheetActivity extends AppCompatActivity {
         view.separator();
         view.button("Freeze top row", () -> freeze(1, 0));
         view.button("Freeze first column", () -> freeze(0, 1));
-        view.button("Freeze at selection", () -> freeze(grid.selMinRow(), grid.selMinCol()));
-        view.button("Split at selection", () -> splitAt(grid.selMinRow(), grid.selMinCol()));
+        view.button("Freeze at selection", () -> freezeAtSelection(false));
+        view.button("Split at selection", () -> freezeAtSelection(true));
         view.button("Remove freeze/split", () -> {
+            pushUndo();
             grid.clearPanes();
             markDirty();
         });
@@ -820,6 +825,21 @@ public class SheetActivity extends AppCompatActivity {
         });
     }
 
+    /**
+     * Whole row(s) selected: freeze through the last selected row. Whole column(s): through the last selected column.
+     * Otherwise freeze the rows above and the columns left of the selection's top-left cell.
+     */
+    private void freezeAtSelection(boolean split) {
+        Sheet s = grid.getSheet();
+        boolean wholeRows = grid.selMinCol() == 0 && grid.selMaxCol() >= s.colCount - 1;
+        boolean wholeCols = grid.selMinRow() == 0 && grid.selMaxRow() >= s.rowCount - 1;
+        int rows, cols;
+        if (wholeRows && !wholeCols) { rows = grid.selMaxRow() + 1; cols = 0; }
+        else if (wholeCols && !wholeRows) { cols = grid.selMaxCol() + 1; rows = 0; }
+        else { rows = grid.selMinRow(); cols = grid.selMinCol(); }
+        if (split) splitAt(rows, cols); else freeze(rows, cols);
+    }
+
     private void freeze(int rows, int cols) {
         if (rows == 0 && cols == 0) {
             toast("Select a cell below / right of the area to freeze.");
@@ -829,6 +849,7 @@ public class SheetActivity extends AppCompatActivity {
             toast("That area is too large to freeze on this screen. Zoom out or choose a smaller area.");
             return;
         }
+        pushUndo();
         grid.freezePanes(rows, cols);
         markDirty();
     }
@@ -842,6 +863,7 @@ public class SheetActivity extends AppCompatActivity {
             toast("That split is too large for this screen.");
             return;
         }
+        pushUndo();
         grid.splitWindow(rows, cols);
         markDirty();
     }
@@ -2195,27 +2217,50 @@ public class SheetActivity extends AppCompatActivity {
             rebuildTabs();
             return;
         }
-        // the cells of this sheet are still in the file: read them on a worker thread, with a small wait dialog
-        final AlertDialog wait = new AlertDialog.Builder(this).setTitle("Loading " + target.name + "\u2026").setCancelable(false).create();
+        // the cells of this sheet are still in the file: read them on a worker thread, with a progress dialog
+        final LoadDialog wait = new LoadDialog(this, "Loading sheet", target.name);
         wait.show();
+        if (reader != null) reader.progress = wait::update;
+        AppLog.i("sheet", "lazy load " + target.name + " " + AppLog.mem());
         new Thread(() -> {
             Throwable err = null;
+            final long t0 = System.currentTimeMillis();
             try {
                 target.ensureLoaded();
-            } catch (RuntimeException | OutOfMemoryError e) {
+            } catch (Throwable e) {
                 err = e;
             }
             final Throwable fe = err;
             runOnUiThread(() -> {
-                wait.dismiss();
+                if (reader != null) reader.progress = null;
                 if (fe != null) {
-                    toast("Could not load the sheet: " + fe.getMessage());
+                    wait.dismiss();
+                    showError("Could not load sheet " + target.name, fe);
                     return;
                 }
-                grid.setData(workbook, target);
-                rebuildTabs();
+                try {
+                    wait.setTitle("Preparing\u2026");
+                    wait.indeterminate("Drawing " + target.name);
+                    grid.setData(workbook, target);
+                    grid.runAfterNextDraw(wait::dismiss);
+                    rebuildTabs();
+                    AppLog.i("sheet", "loaded " + target.name + " in " + (System.currentTimeMillis() - t0) + " ms " + AppLog.mem());
+                } catch (Throwable e) {
+                    wait.dismiss();
+                    showError("Could not show sheet " + target.name, e);
+                }
             });
-        }).start();
+        }, "sheet-load").start();
+    }
+
+    /** Shows an error without closing the app; the details also go to the log. */
+    private void showError(String what, Throwable e) {
+        AppLog.e("error", what, e);
+        if (isFinishing()) return;
+        String msg = e instanceof OutOfMemoryError ? "Not enough memory for this file." : String.valueOf(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        new AlertDialog.Builder(this).setTitle(what).setMessage(msg + "\n\n(" + e.getClass().getSimpleName() + ")")
+                .setPositiveButton("OK", null)
+                .setNeutralButton("View log", (d, w) -> LogDialog.show(this)).show();
     }
 
     private void sheetMenu(final int index) {
@@ -2518,40 +2563,57 @@ public class SheetActivity extends AppCompatActivity {
 
     private void loadUri(final Uri uri) {
         final String shownName = FileUtil.displayName(this, uri);
-        final AlertDialog wait = new AlertDialog.Builder(this).setTitle("Opening\u2026")
-                .setMessage(shownName).setCancelable(false).create();
+        final LoadDialog wait = new LoadDialog(this, "Opening file", shownName);
         wait.show();
+        long len = -1;
+        try (android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd != null) len = afd.getLength();
+        } catch (Exception ignored) {
+        }
+        final long total = len;
+        AppLog.i("open", shownName + " size=" + total + " " + AppLog.mem());
+        final XlsxReader rd = new XlsxReader();
+        rd.progress = wait::update;
         new Thread(() -> {
             Workbook wb = null;
             Throwable err = null;
+            final long t0 = System.currentTimeMillis();
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("Cannot open file");
-                wb = new XlsxReader().read(in);
-            } catch (Exception | OutOfMemoryError e) {
+                wb = rd.read(in, total);
+            } catch (Throwable e) {
                 err = e;
             }
             final Workbook fw = wb;
             final Throwable fe = err;
             runOnUiThread(() -> {
-                if (isFinishing()) { if (wait.isShowing()) wait.dismiss(); return; }
+                rd.progress = null;
+                if (isFinishing()) { wait.dismiss(); return; }
                 if (fe != null || fw == null) {
-                    if (wait.isShowing()) wait.dismiss();
-                    Toast.makeText(this, "Could not open file: " + (fe == null ? "" : fe.getMessage()),
-                            Toast.LENGTH_LONG).show();
+                    wait.dismiss();
+                    showError("Could not open " + shownName, fe == null ? new IOException("Empty result") : fe);
                     return;
                 }
-                workbook = fw;
-                um.clear();
-                wait.setTitle("Preparing\u2026");
-                grid.setData(workbook, workbook.firstVisible());
-                grid.runAfterNextDraw(() -> { if (wait.isShowing()) wait.dismiss(); });
-                rebuildTabs();
-                currentUri = null;
-                uriWritable = false;
-                currentName = FileUtil.baseName(shownName);
-                RecentFiles.add(this, uri, shownName);
-                dirty = false;
-                updateTitle();
+                try {
+                    AppLog.i("open", "parsed in " + (System.currentTimeMillis() - t0) + " ms, sheets=" + fw.sheets.size() + " " + AppLog.mem());
+                    wait.setTitle("Preparing\u2026");
+                    wait.indeterminate("Drawing the sheet");
+                    reader = rd;
+                    workbook = fw;
+                    um.clear();
+                    grid.setData(workbook, workbook.firstVisible());
+                    grid.runAfterNextDraw(wait::dismiss);
+                    rebuildTabs();
+                    currentUri = null;
+                    uriWritable = false;
+                    currentName = FileUtil.baseName(shownName);
+                    RecentFiles.add(this, uri, shownName);
+                    dirty = false;
+                    updateTitle();
+                } catch (Throwable e) {
+                    wait.dismiss();
+                    showError("Could not show " + shownName, e);
+                }
             });
         }, "open-file").start();
     }
@@ -2608,6 +2670,7 @@ public class SheetActivity extends AppCompatActivity {
     // ---------------- menu ----------------
 
     private boolean viewOnly, ribbonHidden;
+    private XlsxReader reader;
 
     /** Shows or hides the ribbon and the formula bar and switches between view mode and editing mode. */
     private void applyChrome() {
@@ -2632,6 +2695,7 @@ public class SheetActivity extends AppCompatActivity {
         MenuItem r = menu.findItem(R.id.action_ribbon);
         if (r != null) {
             r.setTitle(ribbonHidden ? "Show toolbar" : "Hide toolbar");
+            r.setIcon(ribbonHidden ? R.drawable.ic_ribbon_show : R.drawable.ic_ribbon_hide);
             r.setEnabled(!viewOnly);
         }
         MenuItem v = menu.findItem(R.id.action_viewmode);
@@ -2649,6 +2713,8 @@ public class SheetActivity extends AppCompatActivity {
         } else if (id == R.id.action_ribbon) {
             ribbonHidden = !ribbonHidden;
             applyChrome();
+        } else if (id == R.id.action_log) {
+            LogDialog.show(this);
         } else if (id == R.id.action_viewmode) {
             viewOnly = !viewOnly;
             applyChrome();

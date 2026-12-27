@@ -1,0 +1,123 @@
+package com.officelite.app.util;
+
+import android.content.Context;
+import android.os.Build;
+import android.os.Debug;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+/** Small on-device log: breadcrumbs, caught errors and crash reports. Kept in a private file, shown from the menu. */
+public final class AppLog {
+    private static final long MAX = 160 * 1024;
+    private static File file, crashFlag;
+    private static String versionName = "?";
+    private static final SimpleDateFormat FMT = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US);
+
+    private AppLog() {
+    }
+
+    /** Call once from Application.onCreate: opens the log and installs the crash recorder. */
+    public static synchronized void init(Context ctx) {
+        if (file != null) return;
+        Context app = ctx.getApplicationContext();
+        file = new File(app.getFilesDir(), "officelite.log");
+        crashFlag = new File(app.getFilesDir(), "crashed.flag");
+        try {
+            versionName = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+        }
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                append("CRASH", "thread " + t.getName() + "\n" + trace(e));
+                new FileOutputStream(crashFlag).close();
+            } catch (Throwable ignored) {
+            }
+            if (prev != null) prev.uncaughtException(t, e);
+        });
+        i("app", "start v" + versionName + " android " + Build.VERSION.RELEASE + " (" + Build.VERSION.SDK_INT + ") "
+                + Build.MANUFACTURER + " " + Build.MODEL + " heapLimit=" + Runtime.getRuntime().maxMemory() / 1048576 + "MB");
+    }
+
+    public static void i(String tag, String msg) {
+        append("I", tag + ": " + msg);
+    }
+
+    public static void e(String tag, String msg, Throwable t) {
+        append("ERROR", tag + ": " + msg + (t == null ? "" : "\n" + trace(t)));
+    }
+
+    /** One-line memory snapshot, handy next to slow or failing steps. */
+    public static String mem() {
+        Runtime rt = Runtime.getRuntime();
+        return "heap " + (rt.totalMemory() - rt.freeMemory()) / 1048576 + "/" + rt.maxMemory() / 1048576 + "MB native "
+                + Debug.getNativeHeapAllocatedSize() / 1048576 + "MB";
+    }
+
+    public static String trace(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        return sw.toString();
+    }
+
+    private static synchronized void append(String level, String msg) {
+        if (file == null) return;
+        try {
+            if (file.length() > MAX) trim();
+            try (FileOutputStream out = new FileOutputStream(file, true)) {
+                String line;
+                synchronized (FMT) {
+                    line = FMT.format(new Date()) + " " + level + " " + msg + "\n";
+                }
+                out.write(line.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void trim() throws Exception {
+        String all = read();
+        String keep = all.substring(all.length() / 2);
+        int nl = keep.indexOf('\n');
+        if (nl >= 0) keep = keep.substring(nl + 1);
+        try (FileOutputStream out = new FileOutputStream(file, false)) {
+            out.write(keep.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    public static synchronized String read() {
+        if (file == null || !file.exists()) return "";
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] b = new byte[(int) file.length()];
+            int n = 0;
+            while (n < b.length) {
+                int k = in.read(b, n, b.length - n);
+                if (k < 0) break;
+                n += k;
+            }
+            return new String(b, 0, n, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return "(log unreadable: " + t + ")";
+        }
+    }
+
+    public static synchronized void clear() {
+        if (file != null) file.delete();
+        if (crashFlag != null) crashFlag.delete();
+    }
+
+    /** True once after a crash; the flag is reset by the call. */
+    public static synchronized boolean takeCrashFlag() {
+        if (crashFlag == null || !crashFlag.exists()) return false;
+        crashFlag.delete();
+        return true;
+    }
+}
