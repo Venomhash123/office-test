@@ -20,8 +20,52 @@ public final class UndoManager {
         Sheet.State layout;                      // null = layout unchanged
     }
 
+    /** Sheet list of the workbook: which sheets exist, in which order, with name / hidden / tab colour. */
+    private static final class Struct {
+        List<Sheet> list;
+        String[] names;
+        boolean[] hidden;
+        int[] tab;
+
+        static Struct of(Workbook wb) {
+            Struct s = new Struct();
+            int n = wb.sheets.size();
+            s.list = new ArrayList<>(wb.sheets);
+            s.names = new String[n];
+            s.hidden = new boolean[n];
+            s.tab = new int[n];
+            for (int i = 0; i < n; i++) {
+                Sheet sh = wb.sheets.get(i);
+                s.names[i] = sh.name;
+                s.hidden[i] = sh.hidden;
+                s.tab[i] = sh.tabColor;
+            }
+            return s;
+        }
+
+        boolean same(Struct o) {
+            if (list.size() != o.list.size()) return false;
+            for (int i = 0; i < list.size(); i++) {
+                if (list.get(i) != o.list.get(i) || !names[i].equals(o.names[i]) || hidden[i] != o.hidden[i] || tab[i] != o.tab[i]) return false;
+            }
+            return true;
+        }
+
+        void restoreInto(Workbook wb) {
+            wb.sheets.clear();
+            wb.sheets.addAll(list);
+            for (int i = 0; i < list.size(); i++) {
+                Sheet sh = list.get(i);
+                sh.name = names[i];
+                sh.hidden = hidden[i];
+                sh.tabColor = tab[i];
+            }
+        }
+    }
+
     private static final class Entry {
         final List<Part> parts = new ArrayList<>();
+        Struct struct; // sheet list before this step (null = unchanged)
         long size() {
             long n = 1;
             for (Part p : parts) n += p.cells.size() + (p.layout == null ? 0 : 50);
@@ -29,11 +73,29 @@ public final class UndoManager {
         }
     }
 
-    private final int maxSteps;
+    private int maxSteps;
     private final long budget;
     private final ArrayDeque<Entry> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
     private List<Sheet> pendSheets;
     private List<Sheet.State> pendBases;
+    private Struct pendStruct;
+    private Workbook wb;
+    /** The sheet the user is looking at: returned for steps that only changed the sheet list. */
+    public Sheet preferred;
+
+    public void bind(Workbook w) {
+        wb = w;
+    }
+
+    public int getMaxSteps() {
+        return maxSteps;
+    }
+
+    public void setMaxSteps(int n) {
+        maxSteps = Math.max(1, n);
+        trim(undo);
+        trim(redo);
+    }
 
     public UndoManager(int maxSteps, long cellBudget) {
         this.maxSteps = maxSteps;
@@ -45,39 +107,62 @@ public final class UndoManager {
         redo.clear();
         pendSheets = null;
         pendBases = null;
+        pendStruct = null;
     }
 
     /** Call before every edit. The first sheet is the one being edited; others are also tracked. */
-    public void checkpoint(List<Sheet> sheets) {
-        finalizePending();
+    /** Returns true when the previous step turned out to contain a change. */
+    public boolean checkpoint(List<Sheet> sheets) {
+        if (pendSheets != null && pendSheets.equals(sheets) && !changedSincePending()) return false; // nothing happened: keep the baseline
+        boolean had = finalizePending();
         pendSheets = new ArrayList<>(sheets);
         pendBases = new ArrayList<>();
         for (Sheet s : sheets) pendBases.add(s.saveState());
-        redo.clear();
+        pendStruct = wb == null ? null : Struct.of(wb);
+        return had;
     }
 
-    public void checkpoint(Sheet s) {
+    private boolean changedSincePending() {
+        if (pendStruct != null && wb != null && !pendStruct.same(Struct.of(wb))) return true;
+        for (int i = 0; i < pendSheets.size(); i++) {
+            if (diff(pendSheets.get(i), pendBases.get(i), true) != null) return true;
+        }
+        return false;
+    }
+
+    public boolean checkpoint(Sheet s) {
         List<Sheet> l = new ArrayList<>();
         l.add(s);
-        checkpoint(l);
+        return checkpoint(l);
     }
 
-    private void finalizePending() {
-        if (pendSheets == null) return;
+    /** Turns the changes since the baseline into an undo step. Returns true when there was a change. */
+    private boolean finalizePending() {
+        if (pendSheets == null) return false;
         Entry e = new Entry();
         for (int i = 0; i < pendSheets.size(); i++) {
             Part p = diff(pendSheets.get(i), pendBases.get(i));
             if (p != null) e.parts.add(p);
         }
+        if (pendStruct != null && wb != null && !pendStruct.same(Struct.of(wb))) e.struct = pendStruct;
         pendSheets = null;
         pendBases = null;
-        if (!e.parts.isEmpty()) {
+        pendStruct = null;
+        if (!e.parts.isEmpty() || e.struct != null) {
             undo.push(e);
+            redo.clear(); // a new change starts a new branch
             trim(undo);
+            return true;
         }
+        return false;
     }
 
     private static Part diff(Sheet sheet, Sheet.State base) {
+        return diff(sheet, base, false);
+    }
+
+    /** With peek = true the baseline is left untouched (only used to ask whether anything changed). */
+    private static Part diff(Sheet sheet, Sheet.State base, boolean peek) {
         Part p = new Part();
         p.sheet = sheet;
         Map<Long, Cell> cur = sheet.rawMap();
@@ -90,7 +175,7 @@ public final class UndoManager {
         }
         if (!sheet.sameLayout(base)) {
             p.layout = base;
-            p.layout.cells = new HashMap<>();
+            if (!peek) p.layout.cells = new HashMap<>();
         }
         return p.cells.isEmpty() && p.layout == null ? null : p;
     }
@@ -104,6 +189,10 @@ public final class UndoManager {
 
     private Entry apply(Entry e) {
         Entry inv = new Entry();
+        if (e.struct != null && wb != null) {
+            inv.struct = Struct.of(wb);
+            e.struct.restoreInto(wb);
+        }
         for (Part p : e.parts) {
             Part q = new Part();
             q.sheet = p.sheet;
@@ -124,7 +213,13 @@ public final class UndoManager {
         Entry e = undo.pop();
         redo.push(apply(e));
         trim(redo);
-        return e.parts.get(0).sheet;
+        return affected(e);
+    }
+
+    private Sheet affected(Entry e) {
+        if (!e.parts.isEmpty()) return e.parts.get(0).sheet;
+        if (wb != null && preferred != null && wb.sheets.contains(preferred)) return preferred;
+        return wb == null ? null : wb.firstVisible();
     }
 
     public Sheet redo() {
@@ -133,7 +228,7 @@ public final class UndoManager {
         Entry e = redo.pop();
         undo.push(apply(e));
         trim(undo);
-        return e.parts.get(0).sheet;
+        return affected(e);
     }
 
     public int undoSteps() {
@@ -141,6 +236,7 @@ public final class UndoManager {
     }
 
     public int redoSteps() {
+        if (pendSheets != null && changedSincePending()) return 0;
         return redo.size();
     }
 }

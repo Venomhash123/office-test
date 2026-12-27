@@ -41,7 +41,10 @@ public final class Ribbon {
             b.setMinimumWidth(0);
             b.setPadding(dp(10), 0, dp(10), 0);
             b.setOnClickListener(v -> {
-                if (guard == null || guard.test(title, label)) action.run();
+                if (guard == null || guard.test(title, label)) {
+                    if (before != null) before.run();
+                    action.run();
+                }
             });
             row.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
             return b;
@@ -75,6 +78,12 @@ public final class Ribbon {
     }
 
     private java.util.function.BiPredicate<String, String> guard;
+    private Runnable before;
+
+    /** Runs right before every allowed button action (used for automatic undo checkpoints). */
+    public void setBefore(Runnable r) {
+        before = r;
+    }
 
     /** Called with (page title, button label) before every button action; returning false cancels the action. */
     public void setGuard(java.util.function.BiPredicate<String, String> g) {
