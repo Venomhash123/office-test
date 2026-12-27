@@ -12,6 +12,8 @@ import android.text.TextPaint;
 
 import com.officelite.app.core.Cell;
 import com.officelite.app.core.CondFormat;
+import com.officelite.app.core.FloatObj;
+import com.officelite.app.core.Pivot;
 import com.officelite.app.core.PageSetup;
 import com.officelite.app.core.Sheet;
 import com.officelite.app.core.Workbook;
@@ -174,6 +176,93 @@ public final class PrintRender {
         }
     }
 
+    // ---------------- charts, slicers and timelines ----------------
+
+    private int[] fCols, fRows;
+    private float[] fXs, fYs;
+    private float fK = 1f;
+
+    private float axis(int idx, int[] list, float[] pos, boolean cols) {
+        for (int i = 0; i < list.length; i++) if (list[i] == idx) return pos[i];
+        if (list.length == 0) return pos[0];
+        if (idx < list[0]) {
+            float x = pos[0];
+            for (int i = idx; i < list[0]; i++) x -= (cols ? colDp(i) : rowDp(i)) * fK;
+            return x;
+        }
+        float x = pos[list.length];
+        for (int i = list[list.length - 1] + 1; i < idx; i++) x += (cols ? colDp(i) : rowDp(i)) * fK;
+        return x;
+    }
+
+    private final FloatLayer.Geo geo = new FloatLayer.Geo() {
+        @Override
+        public float x(int col) {
+            return axis(col, fCols, fXs, true);
+        }
+
+        @Override
+        public float y(int row) {
+            return axis(row, fRows, fYs, false);
+        }
+
+        @Override
+        public int colAt(float x) {
+            return 0;
+        }
+
+        @Override
+        public int rowAt(float y) {
+            return 0;
+        }
+
+        @Override
+        public float unit() {
+            return fK;
+        }
+    };
+
+    private final FloatLayer.Callback fcb = new FloatLayer.Callback() {
+        @Override
+        public void before() {
+        }
+
+        @Override
+        public void changed(boolean persistent) {
+        }
+
+        @Override
+        public void edit(FloatObj o, int action, int index, double a, double b) {
+        }
+
+        @Override
+        public void menu(FloatObj o) {
+        }
+
+        @Override
+        public Pivot pivotOf(FloatObj o) {
+            for (Pivot p : sheet.pivots) if (p.name.equals(o.pivot)) return p;
+            return null;
+        }
+
+        @Override
+        public void refreshChart(FloatObj o) {
+            o.refreshRange(workbook, sheet);
+        }
+    };
+
+    private void drawFloats(Canvas cv, int[] rows, int[] cols, float[] xs, float[] ys, float k) {
+        if (sheet.floats.isEmpty() || rows.length == 0 || cols.length == 0) return;
+        fCols = cols;
+        fRows = rows;
+        fXs = xs;
+        fYs = ys;
+        fK = k;
+        FloatLayer fl = new FloatLayer(geo, fcb, k);
+        fl.setSheet(sheet);
+        fl.draw(cv, Integer.MAX_VALUE / 2, Integer.MAX_VALUE / 2);
+    }
+
     // ---------------- cells ----------------
 
     private CondFormat.Result cf(int r, int c) {
@@ -295,6 +384,30 @@ public final class PrintRender {
                         limitL = xs[q + 1];
                     }
                     drawText(cv, overlay(cell, cf(r, c)), l, t, rt - l, b - t, limitL, limitR, k);
+                }
+            }
+        }
+        drawSparklines(cv, rows, cols, xs, ys, colPos, rowPos, k);
+        drawFloats(cv, rows, cols, xs, ys, k);
+    }
+
+    private final Paint sparkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.RectF sparkRect = new android.graphics.RectF();
+
+    private void drawSparklines(Canvas cv, int[] rows, int[] cols, float[] xs, float[] ys, Map<Integer, Integer> colPos, Map<Integer, Integer> rowPos, float k) {
+        if (sheet.sparklines.isEmpty()) return;
+        for (com.officelite.app.core.Sparkline sp : sheet.sparklines) {
+            double[] gr = sp.sameScale ? sp.groupRange(workbook, sheet) : null;
+            for (int r = sp.loc[0]; r <= sp.loc[2]; r++) {
+                Integer ri = rowPos.get(r);
+                if (ri == null) continue;
+                for (int c = sp.loc[1]; c <= sp.loc[3]; c++) {
+                    Integer ci = colPos.get(c);
+                    if (ci == null) continue;
+                    double[] v = sp.values(workbook, sheet, r, c);
+                    if (v == null) continue;
+                    sparkRect.set(xs[ci], ys[ri], xs[ci + 1], ys[ri + 1]);
+                    ChartPainter.drawSparkline(cv, sparkRect, v, sp, gr == null ? Double.NaN : gr[0], gr == null ? Double.NaN : gr[1], k, sparkPaint);
                 }
             }
         }

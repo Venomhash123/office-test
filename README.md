@@ -227,6 +227,6 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 ## Print and export
 - Print tab: Print preview, Print… (system print dialog, active sheet / selection / whole workbook), Export PDF, Export CSV, Export picture (PNG), Page setup, Header & footer, print area, repeat rows / columns, page breaks.
 - Page setup: paper, orientation, margins, scale, fit to one page wide, print area, rows/columns repeated on every page, header and footer (left / centre / right with &P &N &D &T &F &A), gridlines, row/column headings, centre on page.
-- Pages follow Excel's order (down, then across) and honour manual page breaks. Fills, borders, fonts, alignment, wrapped text, merged cells, text running over empty cells and conditional formatting (fills, bars, colour scales, font style) are drawn.
+- Pages follow Excel's order (down, then across) and honour manual page breaks. Fills, borders, fonts, alignment, wrapped text, merged cells, text running over empty cells, conditional formatting (fills, bars, colour scales, font style), sparklines and floating charts / slicers / timelines are drawn.
 - Print areas, titles, headers/footers and print options are saved in the .xlsx (and read back from Excel files).
 - CSV: comma / semicolon / tab, values as shown or formulas as typed, selection only, optional hidden rows/columns left out, optional UTF-8 BOM. Picture: selection or print area / all data, with or without gridlines and headings.
