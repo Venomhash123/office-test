@@ -62,6 +62,64 @@ final class ViewDialogs {
         return e;
     }
 
+    private static EditText text(Context c, LinearLayout box, String label, String v) {
+        TextView t = new TextView(c);
+        t.setText(label);
+        t.setTextColor(0xFF5F6368);
+        box.addView(t);
+        EditText e = new EditText(c);
+        e.setInputType(InputType.TYPE_CLASS_TEXT);
+        e.setText(v);
+        e.setTextColor(0xFF202124);
+        e.setSingleLine(true);
+        box.addView(e);
+        return e;
+    }
+
+    static String areaText(int[] a) {
+        return Sheet.colToLetters(a[1]) + (a[0] + 1) + ":" + Sheet.colToLetters(a[3]) + (a[2] + 1);
+    }
+
+    /** "A1:H40" -> {r0, c0, r1, c1}; empty -> null; unreadable text keeps the old value. */
+    static int[] parseArea(String s, int[] old) {
+        s = s.trim().replace("$", "").toUpperCase(java.util.Locale.ROOT);
+        if (s.isEmpty()) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("([A-Z]+)(\\d+)(?::([A-Z]+)(\\d+))?").matcher(s);
+        if (!m.matches()) return old;
+        int c0 = colIndex(m.group(1)), r0 = Integer.parseInt(m.group(2)) - 1;
+        int c1 = m.group(3) == null ? c0 : colIndex(m.group(3)), r1 = m.group(4) == null ? r0 : Integer.parseInt(m.group(4)) - 1;
+        return new int[]{Math.min(r0, r1), Math.min(c0, c1), Math.max(r0, r1), Math.max(c0, c1)};
+    }
+
+    static int colIndex(String letters) {
+        int n = 0;
+        for (int i = 0; i < letters.length(); i++) n = n * 26 + (letters.charAt(i) - 'A' + 1);
+        return n - 1;
+    }
+
+    /** "1:3" (rows) or "A:B" (columns) -> {first, last}; empty -> null. */
+    static int[] parseLines(String s, boolean rows, int[] old) {
+        s = s.trim().replace("$", "").toUpperCase(java.util.Locale.ROOT);
+        if (s.isEmpty()) return null;
+        String[] p = s.split(":");
+        if (p.length > 2) return old;
+        try {
+            int a, b;
+            if (rows) {
+                a = Integer.parseInt(p[0]) - 1;
+                b = Integer.parseInt(p.length > 1 ? p[1] : p[0]) - 1;
+            } else {
+                if (!p[0].matches("[A-Z]+") || (p.length > 1 && !p[1].matches("[A-Z]+"))) return old;
+                a = colIndex(p[0]);
+                b = colIndex(p.length > 1 ? p[1] : p[0]);
+            }
+            if (a < 0 || b < 0) return old;
+            return new int[]{Math.min(a, b), Math.max(a, b)};
+        } catch (NumberFormatException e) {
+            return old;
+        }
+    }
+
     private static double dbl(EditText e, double def) {
         try {
             return Double.parseDouble(e.getText().toString().trim());
@@ -93,6 +151,30 @@ final class ViewDialogs {
         fit.setText("Fit all columns to one page wide");
         fit.setChecked(p.fitWidth);
         box.addView(fit);
+        final CheckBox grid = new CheckBox(c), heads = new CheckBox(c), ch = new CheckBox(c), cv = new CheckBox(c);
+        grid.setText("Print gridlines");
+        grid.setChecked(p.printGridlines);
+        heads.setText("Print row and column headings");
+        heads.setChecked(p.printHeadings);
+        ch.setText("Centre on page horizontally");
+        ch.setChecked(p.centerH);
+        cv.setText("Centre on page vertically");
+        cv.setChecked(p.centerV);
+        box.addView(grid);
+        box.addView(heads);
+        box.addView(ch);
+        box.addView(cv);
+        final EditText area = text(c, box, "Print area (e.g. A1:H40, empty = all data)", p.printArea == null ? "" : areaText(p.printArea));
+        final EditText tRows = text(c, box, "Rows to repeat at top (e.g. 1:3)", p.titleRows == null ? "" : (p.titleRows[0] + 1) + ":" + (p.titleRows[1] + 1));
+        final EditText tCols = text(c, box, "Columns to repeat at left (e.g. A:B)", p.titleCols == null ? "" : Sheet.colToLetters(p.titleCols[0]) + ":" + Sheet.colToLetters(p.titleCols[1]));
+        TextView hint = new TextView(c);
+        hint.setText("Header and footer codes: &P page, &N pages, &D date, &T time, &F file name, &A sheet name");
+        hint.setTextColor(0xFF5F6368);
+        hint.setTextSize(12);
+        box.addView(hint);
+        String[] hs = PageSetup.splitHF(p.header), fs = PageSetup.splitHF(p.footer);
+        final EditText hl = text(c, box, "Header - left", hs[0]), hc = text(c, box, "Header - centre", hs[1]), hr = text(c, box, "Header - right", hs[2]);
+        final EditText fl = text(c, box, "Footer - left", fs[0]), fc = text(c, box, "Footer - centre", fs[1]), fr = text(c, box, "Footer - right", fs[2]);
         android.widget.ScrollView sv = new android.widget.ScrollView(c);
         sv.addView(box, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         new AlertDialog.Builder(c).setTitle("Page setup").setView(sv).setPositiveButton("OK", (d, w) -> {
@@ -104,6 +186,15 @@ final class ViewDialogs {
             p.right = Math.max(0, dbl(right, p.right));
             p.scale = (int) Math.max(10, Math.min(400, dbl(scale, p.scale)));
             p.fitWidth = fit.isChecked();
+            p.printGridlines = grid.isChecked();
+            p.printHeadings = heads.isChecked();
+            p.centerH = ch.isChecked();
+            p.centerV = cv.isChecked();
+            p.header = PageSetup.joinHF(hl.getText().toString(), hc.getText().toString(), hr.getText().toString());
+            p.footer = PageSetup.joinHF(fl.getText().toString(), fc.getText().toString(), fr.getText().toString());
+            p.printArea = parseArea(area.getText().toString(), p.printArea);
+            p.titleRows = parseLines(tRows.getText().toString(), true, p.titleRows);
+            p.titleCols = parseLines(tCols.getText().toString(), false, p.titleCols);
             done.run();
         }).setNegativeButton("Cancel", null).show();
     }

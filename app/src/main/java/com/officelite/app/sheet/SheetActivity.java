@@ -37,6 +37,7 @@ import com.officelite.app.core.ClipboardManager;
 import com.officelite.app.core.DataFilter;
 import com.officelite.app.core.DataOps;
 import com.officelite.app.core.DataValidation;
+import com.officelite.app.core.CsvIO;
 import com.officelite.app.core.FillSeries;
 import com.officelite.app.core.Outline;
 import com.officelite.app.core.FormulaEngine;
@@ -58,7 +59,9 @@ import com.officelite.app.util.RecentFiles;
 import com.officelite.app.util.Draft;
 import com.officelite.app.util.Ribbon;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -107,6 +110,14 @@ public class SheetActivity extends AppCompatActivity {
 
     private final ActivityResultLauncher<String[]> openLauncher =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onOpenPicked);
+
+    private final ActivityResultLauncher<String> csvLauncher =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("text/csv"), this::writeCsv);
+    private final ActivityResultLauncher<String> pngLauncher =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("image/png"), this::writePng);
+    private PrintDialogs.Job pendingJob;
+    private PrintDialogs.CsvOptions pendingCsv;
+    private PrintDialogs.ImageOptions pendingImage;
 
     private final ActivityResultLauncher<String> createLauncher =
             registerForActivityResult(new ActivityResultContracts.CreateDocument(FileUtil.XLSX_MIME), this::onCreatePicked);
@@ -424,13 +435,17 @@ public class SheetActivity extends AppCompatActivity {
 
     /** Edit that may also rewrite formulas on other sheets (row/column/cell insert and delete). */
     private void pushUndoAllSheets() {
+        pushUndoAllSheets(null);
+    }
+
+    private void pushUndoAllSheets(String label) {
         List<Sheet> all = new ArrayList<>();
         all.add(grid.getSheet());
         for (Sheet sh : workbook.sheets) {
             if (sh != grid.getSheet()) all.add(sh);
         }
         um.bind(workbook);
-        um.checkpoint(all);
+        um.checkpoint(all, label);
         markDirty();
     }
 
@@ -650,6 +665,9 @@ public class SheetActivity extends AppCompatActivity {
         home.button("Copy", () -> copyOrCut(false));
         home.button("Paste", this::pasteNormal);
         home.button("Paste special", this::showPasteSpecial);
+        home.separator();
+        home.button("Find", () -> showFind(false));
+        home.button("Replace", () -> showFind(true));
         multiButton = home.button("Multi-select", this::toggleMulti);
         home.separator();
         home.styledButton("B", Typeface.BOLD, this::toggleBold);
@@ -898,33 +916,6 @@ public class SheetActivity extends AppCompatActivity {
             viewChanged("Formulas " + (s.showFormulas ? "shown" : "hidden"));
         });
         view.separator();
-        view.button("Page setup\u2026", () -> {
-            um.checkpoint(grid.getSheet());
-            ViewDialogs.pageSetup(this, grid.getSheet(), () -> viewChanged(null));
-        });
-        view.button("Set print area", () -> {
-            um.checkpoint(grid.getSheet());
-            grid.getSheet().page.printArea = new int[]{grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol()};
-            viewChanged("Print area set");
-        });
-        view.button("Clear print area", () -> {
-            um.checkpoint(grid.getSheet());
-            grid.getSheet().page.printArea = null;
-            viewChanged("Print area cleared");
-        });
-        view.button("Insert page break", () -> {
-            um.checkpoint(grid.getSheet());
-            Sheet s = grid.getSheet();
-            if (grid.selMinRow() > 0) s.page.rowBreaks.add(grid.selMinRow() - 1);
-            if (grid.selMinCol() > 0) s.page.colBreaks.add(grid.selMinCol() - 1);
-            viewChanged("Page break inserted");
-        });
-        view.button("Reset page breaks", () -> {
-            um.checkpoint(grid.getSheet());
-            grid.getSheet().page.rowBreaks.clear();
-            grid.getSheet().page.colBreaks.clear();
-            viewChanged("Page breaks reset");
-        });
         view.separator();
         view.button("Touch settings\u2026", this::touchSettings);
         view.button("One-handed mode", () -> {
@@ -937,6 +928,48 @@ public class SheetActivity extends AppCompatActivity {
         view.button("Unhide all", () -> {
             grid.unhideAll();
             onSelectionChanged();
+        });
+
+        Ribbon.Page print = ribbon.page("Print");
+        print.button("Print preview", () -> PrintDialogs.preview(printHost));
+        print.button("Print\u2026", () -> PrintDialogs.choose(printHost, true, job -> PrintDialogs.print(printHost, job)));
+        print.button("Export PDF\u2026", this::startPdfExport);
+        print.button("Export CSV\u2026", this::startCsvExport);
+        print.button("Export picture\u2026", this::startPngExport);
+        print.separator();
+        print.button("Page setup\u2026", () -> printHost.editPageSetup(null));
+        print.button("Header & footer\u2026", () -> printHost.editPageSetup(null));
+        print.button("Set print area", () -> {
+            grid.getSheet().page.printArea = selectionRect();
+            viewChanged("Print area set");
+        });
+        print.button("Clear print area", () -> {
+            grid.getSheet().page.printArea = null;
+            viewChanged("Print area cleared");
+        });
+        print.button("Repeat rows at top", () -> {
+            grid.getSheet().page.titleRows = new int[]{grid.selMinRow(), grid.selMaxRow()};
+            viewChanged("Rows " + (grid.selMinRow() + 1) + ":" + (grid.selMaxRow() + 1) + " repeat on every page");
+        });
+        print.button("Repeat columns at left", () -> {
+            grid.getSheet().page.titleCols = new int[]{grid.selMinCol(), grid.selMaxCol()};
+            viewChanged("Columns " + Sheet.colToLetters(grid.selMinCol()) + ":" + Sheet.colToLetters(grid.selMaxCol()) + " repeat on every page");
+        });
+        print.button("Clear print titles", () -> {
+            grid.getSheet().page.titleRows = null;
+            grid.getSheet().page.titleCols = null;
+            viewChanged("Print titles cleared");
+        });
+        print.button("Insert page break", () -> {
+            Sheet s = grid.getSheet();
+            if (grid.selMinRow() > 0) s.page.rowBreaks.add(grid.selMinRow() - 1);
+            if (grid.selMinCol() > 0) s.page.colBreaks.add(grid.selMinCol() - 1);
+            viewChanged("Page break inserted");
+        });
+        print.button("Reset page breaks", () -> {
+            grid.getSheet().page.rowBreaks.clear();
+            grid.getSheet().page.colBreaks.clear();
+            viewChanged("Page breaks reset");
         });
     }
 
@@ -1142,6 +1175,17 @@ public class SheetActivity extends AppCompatActivity {
 
     private boolean handleShortcut(android.view.KeyEvent e) {
         boolean ctrl = e.isCtrlPressed(), shift = e.isShiftPressed(), alt = e.isAltPressed();
+        if (ctrl && e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            int kc = e.getKeyCode();
+            if (kc == android.view.KeyEvent.KEYCODE_F || kc == android.view.KeyEvent.KEYCODE_H) {
+                showFind(kc == android.view.KeyEvent.KEYCODE_H);
+                return true;
+            }
+            if (kc == android.view.KeyEvent.KEYCODE_P) {
+                PrintDialogs.preview(printHost);
+                return true;
+            }
+        }
         if (e.getKeyCode() != android.view.KeyEvent.KEYCODE_Z && e.getKeyCode() != android.view.KeyEvent.KEYCODE_Y) autoUndo("Shortcut " + android.view.KeyEvent.keyCodeToString(e.getKeyCode()).replace("KEYCODE_", ""));
         int k = e.getKeyCode();
         Sheet s = grid.getSheet();
@@ -2512,7 +2556,7 @@ public class SheetActivity extends AppCompatActivity {
     private boolean ribbonAllowed(String page, String label) {
         Sheet s = grid.getSheet();
         String l = label.replace("\u2026", "");
-        if (viewOnly && !page.equals("View")) {
+        if (viewOnly && !page.equals("View") && !page.equals("Print") && !label.equals("Find")) {
             toast("View mode is on. Menu > View mode to edit again.");
             return false;
         }
@@ -2526,7 +2570,7 @@ public class SheetActivity extends AppCompatActivity {
         switch (page) {
             case "Home":
                 need = l.equals("Undo") || l.equals("Redo") || l.equals("Cut") || l.equals("Copy") || l.equals("Paste")
-                        || l.equals("Paste special") || l.equals("Multi-select") ? -2 : SheetProtection.FORMAT_CELLS;
+                        || l.equals("Paste special") || l.equals("Multi-select") || l.equals("Find") || l.equals("Replace") ? -2 : SheetProtection.FORMAT_CELLS;
                 break;
             case "Format":
             case "Conditional":
@@ -2831,7 +2875,9 @@ public class SheetActivity extends AppCompatActivity {
     public boolean onOptionsItemSelected(MenuItem item) {
         int id = item.getItemId();
         if (id != R.id.action_undo && id != R.id.action_redo && id != R.id.action_ribbon && id != R.id.action_viewmode
-                && id != R.id.action_log && id != R.id.action_undo_limit && id != R.id.action_history) autoUndo(String.valueOf(item.getTitle()));
+                && id != R.id.action_log && id != R.id.action_undo_limit && id != R.id.action_history
+                && id != R.id.action_find && id != R.id.action_preview && id != R.id.action_print && id != R.id.action_export_pdf
+                && id != R.id.action_export_csv && id != R.id.action_export_png) autoUndo(String.valueOf(item.getTitle()));
         if (id == R.id.action_undo) {
             if (viewOnly) toast("View mode is on."); else undo();
         } else if (id == R.id.action_redo) {
@@ -2892,7 +2938,17 @@ public class SheetActivity extends AppCompatActivity {
         } else if (id == R.id.action_delete_col) {
             structure(false, false);
         } else if (id == R.id.action_export_pdf) {
-            pdfLauncher.launch(FileUtil.baseName(currentName) + "_" + grid.getSheet().name + ".pdf");
+            startPdfExport();
+        } else if (id == R.id.action_find) {
+            showFind(false);
+        } else if (id == R.id.action_preview) {
+            PrintDialogs.preview(printHost);
+        } else if (id == R.id.action_print) {
+            PrintDialogs.choose(printHost, true, job -> PrintDialogs.print(printHost, job));
+        } else if (id == R.id.action_export_csv) {
+            startCsvExport();
+        } else if (id == R.id.action_export_png) {
+            startPngExport();
         } else if (id == R.id.action_col_width) {
             chooseColumnWidth();
         } else if (id == R.id.action_functions) {
@@ -2969,88 +3025,219 @@ public class SheetActivity extends AppCompatActivity {
 
     // ---------------- PDF export ----------------
 
-    private void exportPdf(@Nullable Uri uri) {
-        if (uri == null) return;
-        grid.recalculate();
-        com.officelite.app.core.Sheet sh = grid.getSheet();
-        int maxR = sh.usedMaxRow(), maxC = sh.usedMaxCol();
-        if (maxR < 0 || maxC < 0) {
-            toast("Sheet is empty");
-            return;
+    // ---------------- find & replace / print / export glue ----------------
+
+    private int[] selectionRect() {
+        return new int[]{grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol()};
+    }
+
+    private final FindDialog.Host findHost = new FindDialog.Host() {
+        @Override
+        public android.app.Activity activity() {
+            return SheetActivity.this;
         }
-        final int pageW = 842, pageH = 595, margin = 28;
-        final float rowH = 20f, defColW = 80f;
-        float[] colW = new float[maxC + 1];
-        for (int c = 0; c <= maxC; c++) {
-            Float w = sh.colWidths.get(c);
-            colW[c] = sh.hiddenCols.contains(c) ? 0f : (w == null ? defColW : Math.max(30f, w * 0.8f));
+
+        @Override
+        public Workbook workbook() {
+            return workbook;
         }
-        android.graphics.pdf.PdfDocument pdf = new android.graphics.pdf.PdfDocument();
-        android.graphics.Paint text = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        android.graphics.Paint fill = new android.graphics.Paint();
-        android.graphics.Paint line = new android.graphics.Paint();
-        line.setColor(0xFFBDBDBD);
-        line.setStrokeWidth(0.5f);
-        line.setStyle(android.graphics.Paint.Style.STROKE);
-        int pageNo = 1;
-        int rowsPerPage = (int) ((pageH - 2 * margin) / rowH);
-        try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-            if (out == null) throw new IOException("Cannot write file");
-            int c0 = 0;
-            while (c0 <= maxC) {
-                int c1 = c0;
-                float w = colW[c0];
-                while (c1 + 1 <= maxC && w + colW[c1 + 1] <= pageW - 2 * margin) {
-                    c1++;
-                    w += colW[c1];
-                }
-                for (int r0 = 0; r0 <= maxR; r0 += rowsPerPage) {
-                    int r1 = Math.min(maxR, r0 + rowsPerPage - 1);
-                    android.graphics.pdf.PdfDocument.Page page = pdf.startPage(
-                            new android.graphics.pdf.PdfDocument.PageInfo.Builder(pageW, pageH, pageNo++).create());
-                    android.graphics.Canvas cv = page.getCanvas();
-                    float y = margin;
-                    for (int r = r0; r <= r1; r++) {
-                        if (sh.hiddenRows.contains(r)) continue;
-                        float x = margin;
-                        for (int c = c0; c <= c1; c++) {
-                            com.officelite.app.core.Cell cell = sh.getIfPresent(r, c);
-                            if (cell != null && cell.bgColor() != 0) {
-                                fill.setColor(cell.bgColor());
-                                cv.drawRect(x, y, x + colW[c], y + rowH, fill);
-                            }
-                            cv.drawRect(x, y, x + colW[c], y + rowH, line);
-                            if (cell != null) {
-                                String t = cell.displayText();
-                                if (t != null && !t.isEmpty()) {
-                                    text.setColor(cell.textColor() != 0 ? cell.textColor() : 0xFF000000);
-                                    text.setTextSize(cell.fontSize() > 0 ? Math.min(cell.fontSize(), 14) : 10f);
-                                    text.setFakeBoldText(cell.bold());
-                                    text.setTextSkewX(cell.italic() ? -0.25f : 0f);
-                                    float tw = text.measureText(t);
-                                    float tx = x + 3;
-                                    if (cell.hAlign() == 2) tx = x + (colW[c] - tw) / 2;
-                                    else if (cell.hAlign() == 3) tx = x + colW[c] - tw - 3;
-                                    cv.save();
-                                    cv.clipRect(x, y, x + colW[c], y + rowH);
-                                    cv.drawText(t, tx, y + rowH - 6, text);
-                                    cv.restore();
-                                }
-                            }
-                            x += colW[c];
-                        }
-                        y += rowH;
-                    }
-                    pdf.finishPage(page);
-                }
-                c0 = c1 + 1;
+
+        @Override
+        public Sheet sheet() {
+            return grid.getSheet();
+        }
+
+        @Override
+        public int row() {
+            return grid.getActiveRow();
+        }
+
+        @Override
+        public int col() {
+            return grid.getActiveCol();
+        }
+
+        @Override
+        public int[] selection() {
+            return selectionRect();
+        }
+
+        @Override
+        public void goTo(Sheet s, int r, int c) {
+            if (s != grid.getSheet()) {
+                int i = workbook.sheets.indexOf(s);
+                if (i >= 0) switchTo(i);
             }
-            pdf.writeTo(out);
-            toast("PDF saved");
-        } catch (Exception e) {
-            Toast.makeText(this, "Could not export PDF: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        } finally {
-            pdf.close();
+            grid.selectCell(r, c);
+            onSelectionChanged();
         }
+
+        @Override
+        public void beforeEdit(String label) {
+            pushUndoAllSheets(label);
+        }
+
+        @Override
+        public void afterEdit() {
+            grid.recalculate();
+            onSelectionChanged();
+            updateStatus();
+            grid.invalidate();
+        }
+
+        @Override
+        public boolean editable() {
+            return !viewOnly;
+        }
+    };
+
+    private final PrintDialogs.Host printHost = new PrintDialogs.Host() {
+        @Override
+        public android.app.Activity activity() {
+            return SheetActivity.this;
+        }
+
+        @Override
+        public Workbook workbook() {
+            return workbook;
+        }
+
+        @Override
+        public Sheet sheet() {
+            return grid.getSheet();
+        }
+
+        @Override
+        public String fileName() {
+            return FileUtil.baseName(currentName);
+        }
+
+        @Override
+        public int[] selectionRange() {
+            boolean multi = grid.selMinRow() != grid.selMaxRow() || grid.selMinCol() != grid.selMaxCol();
+            return multi ? selectionRect() : null;
+        }
+
+        @Override
+        public void editPageSetup(Runnable then) {
+            autoUndo("Page setup");
+            ViewDialogs.pageSetup(SheetActivity.this, grid.getSheet(), () -> {
+                markDirty();
+                viewChanged(null);
+                if (then != null) then.run();
+            });
+        }
+    };
+
+    private void showFind(boolean replace) {
+        FindDialog.show(findHost, replace);
+    }
+
+    private void startPdfExport() {
+        PrintDialogs.choose(printHost, true, job -> {
+            pendingJob = job;
+            pdfLauncher.launch(FileUtil.baseName(currentName) + (job.parts.size() == 1 ? "_" + job.parts.get(0).sheet.name : "") + ".pdf");
+        });
+    }
+
+    private void startCsvExport() {
+        PrintDialogs.csvOptions(printHost, o -> {
+            pendingCsv = o;
+            csvLauncher.launch(FileUtil.baseName(currentName) + "_" + grid.getSheet().name + ".csv");
+        });
+    }
+
+    private void startPngExport() {
+        PrintDialogs.imageOptions(printHost, o -> {
+            pendingImage = o;
+            pngLauncher.launch(FileUtil.baseName(currentName) + "_" + grid.getSheet().name + ".png");
+        });
+    }
+
+    private void writeCsv(@Nullable Uri uri) {
+        final PrintDialogs.CsvOptions o = pendingCsv;
+        pendingCsv = null;
+        if (uri == null || o == null) return;
+        grid.recalculate();
+        final Sheet sh = grid.getSheet();
+        final int[] range = o.selectionOnly ? printHost.selectionRange() : null;
+        final LoadDialog wait = new LoadDialog(this, "Exporting CSV", sh.name);
+        wait.show();
+        wait.indeterminate("Writing\u2026");
+        new Thread(() -> {
+            Throwable err = null;
+            int rows = 0;
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("Cannot write file");
+                try (java.io.Writer w = new BufferedWriter(new OutputStreamWriter(out, java.nio.charset.StandardCharsets.UTF_8), 1 << 16)) {
+                    if (o.bom) w.write('\uFEFF');
+                    rows = CsvIO.write(sh, range, o.delim, o.displayed, o.skipHidden, w);
+                }
+            } catch (Throwable e) {
+                err = e;
+            }
+            final Throwable fe = err;
+            final int fr = rows;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                if (fe != null) showError("Could not export CSV", fe);
+                else toast("CSV saved (" + fr + " rows)");
+            });
+        }, "csv-export").start();
+    }
+
+    private void writePng(@Nullable Uri uri) {
+        final PrintDialogs.ImageOptions o = pendingImage;
+        pendingImage = null;
+        if (uri == null || o == null) return;
+        grid.recalculate();
+        final LoadDialog wait = new LoadDialog(this, "Exporting picture", grid.getSheet().name);
+        wait.show();
+        wait.indeterminate("Drawing\u2026");
+        new Thread(() -> {
+            Throwable err = null;
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("Cannot write file");
+                android.graphics.Bitmap bmp = PrintDialogs.image(printHost, o);
+                try {
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
+                } finally {
+                    bmp.recycle();
+                }
+            } catch (Throwable e) {
+                err = e;
+            }
+            final Throwable fe = err;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                if (fe != null) showError("Could not export the picture", fe);
+                else toast("Picture saved");
+            });
+        }, "png-export").start();
+    }
+
+    private void exportPdf(@Nullable Uri uri) {
+        final PrintDialogs.Job job = pendingJob;
+        pendingJob = null;
+        if (uri == null || job == null) return;
+        grid.recalculate();
+        final LoadDialog wait = new LoadDialog(this, "Exporting PDF", job.pages() + " pages");
+        wait.show();
+        wait.indeterminate("Drawing pages\u2026");
+        new Thread(() -> {
+            Throwable err = null;
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("Cannot write file");
+                PrintDialogs.writePdf(job, out);
+            } catch (Throwable e) {
+                err = e;
+            }
+            final Throwable fe = err;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                if (fe != null) showError("Could not export the PDF", fe);
+                else toast("PDF saved (" + job.pages() + " pages)");
+            });
+        }, "pdf-export").start();
     }
 }

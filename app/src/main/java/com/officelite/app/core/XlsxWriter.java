@@ -880,11 +880,22 @@ public class XlsxWriter {
         }
         sb.append("</sheets>");
         boolean anyPrint = false;
-        for (Sheet ps : wb.sheets) if (ps.page.printArea != null) anyPrint = true;
+        for (Sheet ps : wb.sheets) if (ps.page.printArea != null || ps.page.titleRows != null || ps.page.titleCols != null) anyPrint = true;
         if (!wb.names.isEmpty() || anyPrint) {
             sb.append("<definedNames>");
             for (int si = 0; si < wb.sheets.size(); si++) {
-                int[] pa = wb.sheets.get(si).page.printArea;
+                PageSetup pg = wb.sheets.get(si).page;
+                if (pg.titleRows != null || pg.titleCols != null) {
+                    String q = "'" + wb.sheets.get(si).name.replace("'", "''") + "'!";
+                    StringBuilder v = new StringBuilder();
+                    if (pg.titleCols != null) v.append(q).append("$").append(Sheet.colToLetters(pg.titleCols[0])).append(":$").append(Sheet.colToLetters(pg.titleCols[1]));
+                    if (pg.titleRows != null) {
+                        if (v.length() > 0) v.append(",");
+                        v.append(q).append("$").append(pg.titleRows[0] + 1).append(":$").append(pg.titleRows[1] + 1);
+                    }
+                    sb.append("<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"").append(si).append("\">").append(xml(v.toString())).append("</definedName>");
+                }
+                int[] pa = pg.printArea;
                 if (pa == null) continue;
                 String sn = wb.sheets.get(si).name.replace("'", "''");
                 sb.append("<definedName name=\"_xlnm.Print_Area\" localSheetId=\"").append(si).append("\">'").append(xml(sn)).append("'!$")
@@ -943,12 +954,26 @@ public class XlsxWriter {
 
     private void pageXml(StringBuilder sb, Sheet sh) {
         PageSetup p = sh.page;
+        if (p.centerH || p.centerV || p.printHeadings || p.printGridlines) {
+            sb.append("<printOptions");
+            if (p.centerH) sb.append(" horizontalCentered=\"1\"");
+            if (p.centerV) sb.append(" verticalCentered=\"1\"");
+            if (p.printHeadings) sb.append(" headings=\"1\"");
+            if (p.printGridlines) sb.append(" gridLines=\"1\"");
+            sb.append("/>");
+        }
         sb.append("<pageMargins left=\"").append(num(p.left)).append("\" right=\"").append(num(p.right)).append("\" top=\"").append(num(p.top))
                 .append("\" bottom=\"").append(num(p.bottom)).append("\" header=\"0.3\" footer=\"0.3\"/>");
         sb.append("<pageSetup paperSize=\"").append(p.paper).append("\" orientation=\"").append(p.landscape ? "landscape" : "portrait").append("\"");
         if (p.scale != 100) sb.append(" scale=\"").append(p.scale).append("\"");
         if (p.fitWidth) sb.append(" fitToWidth=\"1\" fitToHeight=\"0\"");
         sb.append("/>");
+        if (!p.header.isEmpty() || !p.footer.isEmpty()) {
+            sb.append("<headerFooter>");
+            if (!p.header.isEmpty()) sb.append("<oddHeader>").append(xml(p.header)).append("</oddHeader>");
+            if (!p.footer.isEmpty()) sb.append("<oddFooter>").append(xml(p.footer)).append("</oddFooter>");
+            sb.append("</headerFooter>");
+        }
         if (!p.rowBreaks.isEmpty()) {
             sb.append("<rowBreaks count=\"").append(p.rowBreaks.size()).append("\" manualBreakCount=\"").append(p.rowBreaks.size()).append("\">");
             for (int b : p.rowBreaks) sb.append("<brk id=\"").append(b + 1).append("\" max=\"16383\" man=\"1\"/>");

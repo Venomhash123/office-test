@@ -254,6 +254,15 @@ public class XlsxReader {
         for (int i = 0; i < dn.getLength(); i++) {
             Element d = (Element) dn.item(i);
             String nm = d.getAttribute("name");
+            if (nm.equals("_xlnm.Print_Titles") && d.hasAttribute("localSheetId")) {
+                try {
+                    int li = Integer.parseInt(d.getAttribute("localSheetId"));
+                    if (li >= 0 && li < wb.sheets.size()) readTitles(wb.sheets.get(li).page, d.getTextContent());
+                } catch (NumberFormatException ignore) {
+                    // not usable
+                }
+                continue;
+            }
             if (nm.equals("_xlnm.Print_Area") && d.hasAttribute("localSheetId")) {
                 try {
                     int li = Integer.parseInt(d.getAttribute("localSheetId"));
@@ -1570,8 +1579,55 @@ public class XlsxReader {
             boolean fit = fp.getLength() > 0 && isTrue(((Element) fp.item(0)).getAttribute("fitToPage"));
             p.fitWidth = fit && intAttr(e, "fitToWidth", 1) == 1;
         }
+        NodeList po = byTag(doc, "printOptions");
+        if (po.getLength() > 0) {
+            Element e = (Element) po.item(0);
+            p.centerH = isTrue(e.getAttribute("horizontalCentered"));
+            p.centerV = isTrue(e.getAttribute("verticalCentered"));
+            p.printHeadings = isTrue(e.getAttribute("headings"));
+            p.printGridlines = isTrue(e.getAttribute("gridLines"));
+        }
+        NodeList oh = byTag(doc, "oddHeader");
+        if (oh.getLength() > 0) p.header = oh.item(0).getTextContent();
+        NodeList of = byTag(doc, "oddFooter");
+        if (of.getLength() > 0) p.footer = of.item(0).getTextContent();
         readBreaks(doc, "rowBreaks", p.rowBreaks);
         readBreaks(doc, "colBreaks", p.colBreaks);
+    }
+
+    /** Reads 'Sheet'!$A:$B,'Sheet'!$1:$3 into print title columns / rows. */
+    void readTitles(PageSetup p, String ref) {
+        boolean quoted = false;
+        StringBuilder cur = new StringBuilder();
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        for (int i = 0; i < ref.length(); i++) {
+            char ch = ref.charAt(i);
+            if (ch == '\'') quoted = !quoted;
+            if (ch == ',' && !quoted) {
+                parts.add(cur.toString());
+                cur.setLength(0);
+            } else {
+                cur.append(ch);
+            }
+        }
+        parts.add(cur.toString());
+        for (String part : parts) {
+            int bang = part.lastIndexOf('!');
+            String a = (bang >= 0 ? part.substring(bang + 1) : part).replace("$", "").trim();
+            int colon = a.indexOf(':');
+            if (colon < 0) continue;
+            String x = a.substring(0, colon), y = a.substring(colon + 1);
+            try {
+                if (x.matches("\\d+") && y.matches("\\d+")) {
+                    p.titleRows = new int[]{Integer.parseInt(x) - 1, Integer.parseInt(y) - 1};
+                } else if (x.matches("[A-Za-z]+") && y.matches("[A-Za-z]+")) {
+                    int[] c0 = parseRef(x + "1"), c1 = parseRef(y + "1");
+                    if (c0 != null && c1 != null) p.titleCols = new int[]{c0[1], c1[1]};
+                }
+            } catch (NumberFormatException ignore) {
+                // skip
+            }
+        }
     }
 
     private void readBreaks(Document doc, String tag, java.util.TreeSet<Integer> out) {

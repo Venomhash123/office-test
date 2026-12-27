@@ -216,3 +216,17 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - Only changed cells are stored per step, so history is cheap. Menu > "Undo history size…" sets how many steps to keep (10 … 1000 or any number up to 5000, default 200; remembered).
 - Sheets above 400,000 cells use explicit checkpoints only (comparing them on every tap would be slow).
 - Menu > "History…" lists every step by name (newest first, then undone steps). Tapping a step undoes / redoes everything up to it. History lasts for the current session only.
+
+## Find & Replace
+- Home > Find / Replace, menu > "Find & replace…", Ctrl+F / Ctrl+H. A panel stays at the bottom, so the sheet above remains visible and scrollable.
+- Find text, numbers and formulas; Next / Previous; Replace; Replace all; Find all (list of matches, tap to jump).
+- Within: sheet, workbook (hidden sheets are skipped) or selection. Look in: formulas (content as typed) or values (as displayed). Order: by rows or by columns.
+- Options: match case, match entire cell, wildcards (`*` any text, `?` one character, `~` escapes `*` `?` `~`).
+- Replace works on the stored content; calculated values cannot be edited, locked cells on protected sheets are skipped (counted). Every replace is one undo step.
+
+## Print and export
+- Print tab: Print preview, Print… (system print dialog, active sheet / selection / whole workbook), Export PDF, Export CSV, Export picture (PNG), Page setup, Header & footer, print area, repeat rows / columns, page breaks.
+- Page setup: paper, orientation, margins, scale, fit to one page wide, print area, rows/columns repeated on every page, header and footer (left / centre / right with &P &N &D &T &F &A), gridlines, row/column headings, centre on page.
+- Pages follow Excel's order (down, then across) and honour manual page breaks. Fills, borders, fonts, alignment, wrapped text, merged cells, text running over empty cells and conditional formatting (fills, bars, colour scales, font style) are drawn.
+- Print areas, titles, headers/footers and print options are saved in the .xlsx (and read back from Excel files).
+- CSV: comma / semicolon / tab, values as shown or formulas as typed, selection only, optional hidden rows/columns left out, optional UTF-8 BOM. Picture: selection or print area / all data, with or without gridlines and headings.
