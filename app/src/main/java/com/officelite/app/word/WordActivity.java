@@ -950,7 +950,7 @@ public class WordActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (isFinishing() || !dirty) {
+        if (isFinishing() || !dirty || !Draft.enabled(this)) {
             Draft.delete(this, "word");
             return;
         }
@@ -962,6 +962,9 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void offerDraftRestore() {
+        if (!Draft.enabled(this)) {
+            return;
+        }
         if (!Draft.exists(this, "word")) return;
         new AlertDialog.Builder(this).setTitle("Recover unsaved work?")
                 .setMessage("OfficeLite found an auto-saved document from last time.")

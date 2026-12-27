@@ -10,6 +10,20 @@ public final class Draft {
     private Draft() {
     }
 
+    /** Crash-recovery drafts are off unless the person turns them on (no automatic saving by default). */
+    public static boolean enabled(Context ctx) {
+        return ctx.getSharedPreferences("officelite", Context.MODE_PRIVATE).getBoolean("draft_recovery", false);
+    }
+
+    public static void setEnabled(Context ctx, boolean on) {
+        ctx.getSharedPreferences("officelite", Context.MODE_PRIVATE).edit().putBoolean("draft_recovery", on).apply();
+        if (!on) {
+            delete(ctx, "sheet");
+            delete(ctx, "word");
+            delete(ctx, "slides");
+        }
+    }
+
     public static File file(Context ctx, String kind) {
         File dir = new File(ctx.getFilesDir(), "drafts");
         if (!dir.exists()) dir.mkdirs();

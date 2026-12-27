@@ -3011,7 +3011,7 @@ public class SheetActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (isFinishing() || !dirty) {
+        if (isFinishing() || !dirty || !Draft.enabled(this)) {
             Draft.delete(this, "sheet");
             return;
         }
@@ -3024,6 +3024,9 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void offerDraftRestore() {
+        if (!Draft.enabled(this)) {
+            return;
+        }
         if (!Draft.exists(this, "sheet")) return;
         new AlertDialog.Builder(this).setTitle("Recover unsaved work?")
                 .setMessage("OfficeLite found an auto-saved spreadsheet from last time.")

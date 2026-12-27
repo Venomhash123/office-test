@@ -240,3 +240,5 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - Core: `ErrorCheck`, `FormulaCheck` (tested by T41); UI: `ErrorDialogs`, green marks in `SpreadsheetView`.
 
 - Ignored errors are saved in the .xlsx (`<ignoredErrors>`, same as Excel) and read back; circular-reference paths also follow loops through large ranges.
+
+- Crash-recovery drafts (saved when the app goes to the background with unsaved changes) are OFF by default; nothing is saved automatically. `Draft.setEnabled` switches them on.
