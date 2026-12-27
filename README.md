@@ -194,3 +194,12 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - Save streams each sheet into the zip (no whole-sheet string) and sorts keys as primitives.
 - Already there from before: only visible cells are drawn, open from saved values (no recalculation), dependency graph built in the background and incremental recalculation after an edit.
 - Measured on a desktop JVM, 4.8 million cells (3 sheets, 31 MB file): open 5 s, 486 MB heap for all loaded cells; switching to the 1.2 M cell sheet 1.1 s; save 6 s. Phone speed is not measured.
+
+## Toolbar, view mode and dropdown arrows
+- Undo / Redo are permanent icons in the top bar (next to the file name and the three-dots menu).
+- Menu > "Hide toolbar" hides the ribbon; Menu > "View mode" blocks all editing (scroll, zoom, select and copy still work).
+- Ribbon tabs are one scrollable line; the formula bar is compact.
+- Drop-down arrows of list validations are always visible and scale with the sheet zoom.
+- Opening a file keeps the "Preparing" dialog until the first frame is drawn, so no empty sheet flash.
+- Two-finger gestures never open the cell editor; after a pinch the remaining finger scrolls the sheet.
+- Frozen panes: selection, active cell and fill handle are drawn only inside the pane they belong to.

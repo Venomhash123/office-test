@@ -350,6 +350,7 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void applyValue(String text, boolean advance) {
+        if (viewOnly) return;
         Sheet cur = grid.getSheet();
         if (cur.protection != null && !cur.canEdit(grid.getActiveRow(), grid.getActiveCol())) {
             toast("This cell is locked. Unprotect the sheet (Review tab) to change it.");
@@ -1006,6 +1007,13 @@ public class SheetActivity extends AppCompatActivity {
         boolean ctrl = e.isCtrlPressed(), shift = e.isShiftPressed(), alt = e.isAltPressed();
         int k = e.getKeyCode();
         Sheet s = grid.getSheet();
+        if (viewOnly) {
+            boolean nav = k >= android.view.KeyEvent.KEYCODE_DPAD_UP && k <= android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    || k == android.view.KeyEvent.KEYCODE_PAGE_UP || k == android.view.KeyEvent.KEYCODE_PAGE_DOWN
+                    || k == android.view.KeyEvent.KEYCODE_MOVE_HOME || k == android.view.KeyEvent.KEYCODE_MOVE_END
+                    || ctrl && (k == android.view.KeyEvent.KEYCODE_C || k == android.view.KeyEvent.KEYCODE_A || k == android.view.KeyEvent.KEYCODE_G);
+            if (!nav) return false;
+        }
         switch (k) {
             case android.view.KeyEvent.KEYCODE_DPAD_UP:
                 grid.keyMove(-1, 0, shift, ctrl);
@@ -2340,6 +2348,10 @@ public class SheetActivity extends AppCompatActivity {
     private boolean ribbonAllowed(String page, String label) {
         Sheet s = grid.getSheet();
         String l = label.replace("\u2026", "");
+        if (viewOnly && !page.equals("View")) {
+            toast("View mode is on. Menu > View mode to edit again.");
+            return false;
+        }
         if (page.equals("Pivot") && l.equals("New pivot table") && workbook.lockStructure) {
             toast("The workbook structure is protected, so a new sheet cannot be added.");
             return false;
@@ -2521,16 +2533,18 @@ public class SheetActivity extends AppCompatActivity {
             final Workbook fw = wb;
             final Throwable fe = err;
             runOnUiThread(() -> {
-                if (wait.isShowing()) wait.dismiss();
-                if (isFinishing()) return;
+                if (isFinishing()) { if (wait.isShowing()) wait.dismiss(); return; }
                 if (fe != null || fw == null) {
+                    if (wait.isShowing()) wait.dismiss();
                     Toast.makeText(this, "Could not open file: " + (fe == null ? "" : fe.getMessage()),
                             Toast.LENGTH_LONG).show();
                     return;
                 }
                 workbook = fw;
                 um.clear();
+                wait.setTitle("Preparing\u2026");
                 grid.setData(workbook, workbook.firstVisible());
+                grid.runAfterNextDraw(() -> { if (wait.isShowing()) wait.dismiss(); });
                 rebuildTabs();
                 currentUri = null;
                 uriWritable = false;
@@ -2593,6 +2607,20 @@ public class SheetActivity extends AppCompatActivity {
 
     // ---------------- menu ----------------
 
+    private boolean viewOnly, ribbonHidden;
+
+    /** Shows or hides the ribbon and the formula bar and switches between view mode and editing mode. */
+    private void applyChrome() {
+        grid.readOnly = viewOnly;
+        View panel = findViewById(R.id.ribbonPanel);
+        panel.setVisibility(ribbonHidden || viewOnly ? View.GONE : View.VISIBLE);
+        findViewById(R.id.btnCommit).setVisibility(viewOnly ? View.GONE : View.VISIBLE);
+        formulaBar.setEnabled(!viewOnly);
+        if (viewOnly) grid.hideSelectionTools();
+        invalidateOptionsMenu();
+        grid.invalidate();
+    }
+
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         getMenuInflater().inflate(R.menu.menu_sheet, menu);
@@ -2600,9 +2628,31 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     @Override
+    public boolean onPrepareOptionsMenu(Menu menu) {
+        MenuItem r = menu.findItem(R.id.action_ribbon);
+        if (r != null) {
+            r.setTitle(ribbonHidden ? "Show toolbar" : "Hide toolbar");
+            r.setEnabled(!viewOnly);
+        }
+        MenuItem v = menu.findItem(R.id.action_viewmode);
+        if (v != null) v.setTitle(viewOnly ? "Edit mode (allow editing)" : "View mode (no editing)");
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    @Override
     public boolean onOptionsItemSelected(MenuItem item) {
         int id = item.getItemId();
-        if (id == R.id.action_new) {
+        if (id == R.id.action_undo) {
+            if (viewOnly) toast("View mode is on."); else undo();
+        } else if (id == R.id.action_redo) {
+            if (viewOnly) toast("View mode is on."); else redo();
+        } else if (id == R.id.action_ribbon) {
+            ribbonHidden = !ribbonHidden;
+            applyChrome();
+        } else if (id == R.id.action_viewmode) {
+            viewOnly = !viewOnly;
+            applyChrome();
+        } else if (id == R.id.action_new) {
             confirmDiscard(() -> {
                 workbook = new Workbook();
                 um.clear();

@@ -272,7 +272,8 @@ public class SpreadsheetView extends View {
     private boolean fastScroll;
     private int pressRow, pressCol;
     private float pressX, pressY;
-    private boolean snapDone = true, touching;
+    private boolean snapDone = true, touching, multiTouch;
+    private float panLX, panLY;
     /** Snap the scroll position to whole rows / columns after a scroll. */
     public boolean snapScroll;
     private boolean toolbarOn, handlesOn;
@@ -478,6 +479,14 @@ public class SpreadsheetView extends View {
 
     // ---------------- data ----------------
 
+    private Runnable afterFirstDraw;
+
+    /** Runs once, right after the next frame has been drawn (used to keep a wait dialog up until data is visible). */
+    public void runAfterNextDraw(Runnable r) {
+        afterFirstDraw = r;
+        invalidate();
+    }
+
     public void setData(Workbook wb, Sheet s) {
         this.workbook = wb;
         this.sheet = s;
@@ -641,12 +650,13 @@ public class SpreadsheetView extends View {
     }
 
     private float X(int c) {
-        if (c < paneCols()) return headerW + (float) colsL.start(c);
+        // the right edge of the left pane belongs to the pane (it must not move with the scroll)
+        if (c < paneCols() || (ctxLeft && c == paneCols())) return headerW + (float) colsL.start(c);
         return headerW + (float) (colsL.start(c) - xOff(ctxTop));
     }
 
     private float Y(int r) {
-        if (r < paneRows()) return headerH + (float) rowsL.start(r);
+        if (r < paneRows() || (ctxTop && r == paneRows())) return headerH + (float) rowsL.start(r);
         return headerH + (float) (rowsL.start(r) - yOff(ctxLeft));
     }
 
@@ -1059,7 +1069,11 @@ public class SpreadsheetView extends View {
     }
 
     /** False when the sheet is protected and the action is not among the permitted ones. */
+    /** View mode: nothing can be changed (selecting, scrolling and zooming still work). */
+    public boolean readOnly;
+
     private boolean permits(int action) {
+        if (readOnly) return false;
         return sheet == null || sheet.protection == null || sheet.protection.allows(action);
     }
 
@@ -1365,13 +1379,32 @@ public class SpreadsheetView extends View {
         DataValidation v = sheet.validationAt(anchorRow, anchorCol);
         if (v == null || v.type != DataValidation.T_LIST || !v.dropdown) return false;
         float right = X(anchorCol + 1), bottom = Y(anchorRow + 1);
-        float size = Math.min(arrowBox(), (right - X(anchorCol)) * 0.6f);
+        float size = arrowSize(right - X(anchorCol), bottom - Y(anchorRow));
         float slop = 10 * density;
         return x > headerW && y > headerH && x > right - size - slop && x < right + slop && y > bottom - size - slop && y < bottom + slop;
     }
 
     private float arrowBox() {
         return 18 * density;
+    }
+
+    /** Size of a drop-down button inside a cell: follows the zoom, never bigger than the cell. */
+    private float arrowSize(float cellW, float cellH) {
+        float s = arrowBox() * Math.max(0.45f, Math.min(1.3f, zoom));
+        return Math.max(4 * density, Math.min(s, Math.min(cellW * 0.6f, cellH * 0.9f)));
+    }
+
+    /** The list cell whose drop-down button is under (x, y), as {row, col}, or null. */
+    private int[] arrowCellAt(float x, float y) {
+        if (x <= headerW || y <= headerH) return null;
+        int r = rowAt(y), c = colAt(x);
+        DataValidation v = sheet.validationAt(r, c);
+        if (v == null || v.type != DataValidation.T_LIST || !v.dropdown) return null;
+        float right = X(c + 1), bottom = Y(r + 1);
+        float size = arrowSize(right - X(c), bottom - Y(r));
+        float slop = 6 * density;
+        if (x > right - size - slop && x < right + 1 && y > bottom - size - slop && y < bottom + 1) return new int[]{r, c};
+        return null;
     }
 
     /** Taps on filter buttons, the validation arrow and outline +/- buttons. Returns true if one was hit. */
@@ -1397,6 +1430,12 @@ public class SpreadsheetView extends View {
         if (x <= headerW || y <= headerH) return false;
         if (hitValidationArrow(x, y)) {
             if (listener != null) listener.onValidationArrow(anchorRow, anchorCol);
+            return true;
+        }
+        int[] ac = arrowCellAt(x, y);
+        if (ac != null) {
+            selectCell(ac[0], ac[1]);
+            if (listener != null) listener.onValidationArrow(ac[0], ac[1]);
             return true;
         }
         int r = rowAt(y), c = colAt(x);
@@ -1477,10 +1516,24 @@ public class SpreadsheetView extends View {
                 drawArrowButton(canvas, right, bottom, size, f.cols.containsKey(c));
             }
         }
-        if (selMinRow() == selMaxRow() && selMinCol() == selMaxCol()) {
-            DataValidation v = sheet.validationAt(anchorRow, anchorCol);
-            if (v != null && v.type == DataValidation.T_LIST && v.dropdown) {
-                drawArrowButton(canvas, X(anchorCol + 1), Y(anchorRow + 1), Math.min(arrowBox(), (X(anchorCol + 1) - X(anchorCol)) * 0.6f), false);
+        // every drop-down cell shows its arrow (not only the selected one)
+        int budget = 3000;
+        for (DataValidation v : sheet.validations) {
+            if (v.type != DataValidation.T_LIST || !v.dropdown) continue;
+            for (int[] rg : v.ranges) {
+                int r0 = Math.max(rg[0], firstRow), r1 = Math.min(rg[2], lastRow), c0 = Math.max(rg[1], firstCol), c1 = Math.min(rg[3], lastCol);
+                for (int r = r0; r <= r1 && budget > 0; r++) {
+                    if (rowsL.isHidden(r)) continue;
+                    float top = Y(r), bottom = Y(r + 1);
+                    if (bottom - top < 4 * density) continue;
+                    for (int c = c0; c <= c1 && budget > 0; c++) {
+                        if (colsL.isHidden(c) || sheet.validationAt(r, c) != v) continue;
+                        float left = X(c), right = X(c + 1);
+                        if (right - left < 4 * density) continue;
+                        budget--;
+                        drawArrowButton(canvas, right, bottom, arrowSize(right - left, bottom - top), false);
+                    }
+                }
             }
         }
         if (!circles.isEmpty()) {
@@ -1725,7 +1778,7 @@ public class SpreadsheetView extends View {
     // ---- fill handle ----
 
     private boolean handleVisible() {
-        return sheet != null && extra.isEmpty() && !rangeMode
+        return sheet != null && !readOnly && extra.isEmpty() && !rangeMode
                 && selMaxRow() < sheet.rowCount - 1 && selMaxCol() < sheet.colCount - 1;
     }
 
@@ -1906,6 +1959,37 @@ public class SpreadsheetView extends View {
             lastPointers = 0;
         }
         scaleDetector.onTouchEvent(ev);
+        // Once a second finger has touched, this gesture is never a tap or a selection: the tap detector is
+        // cancelled so lifting a finger cannot open the editor, and the finger that stays down pans the sheet.
+        if (a == MotionEvent.ACTION_POINTER_DOWN && !multiTouch) {
+            multiTouch = true;
+            MotionEvent c = MotionEvent.obtain(ev);
+            c.setAction(MotionEvent.ACTION_CANCEL);
+            detector.onTouchEvent(c);
+            c.recycle();
+            dragSelecting = false;
+            resizingCol = resizingRow = -1;
+        }
+        if (multiTouch) {
+            if (a == MotionEvent.ACTION_POINTER_UP && pc == 2) {
+                int rem = ev.getActionIndex() == 0 ? 1 : 0;
+                panLX = ev.getX(rem);
+                panLY = ev.getY(rem);
+            } else if (a == MotionEvent.ACTION_MOVE && pc == 1) {
+                offX -= ev.getX() - panLX;
+                offY -= ev.getY() - panLY;
+                panLX = ev.getX();
+                panLY = ev.getY();
+                clampScroll();
+                toolbarOn = false;
+                invalidate();
+            }
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                multiTouch = false;
+                resizingCol = resizingRow = -1;
+            }
+            return true;
+        }
         if (scaleDetector.isInProgress() || ev.getPointerCount() > 1) return true;
         if (dragSelecting) {
             if (a == MotionEvent.ACTION_MOVE) {
@@ -2346,20 +2430,41 @@ public class SpreadsheetView extends View {
         return false;
     }
 
+    /** Index range of the pane being drawn: selections of other panes must not paint into it. */
+    private int pFirstRow, pLastRow, pFirstCol, pLastCol;
+
+    private boolean inPane(int r0, int c0, int r1, int c1) {
+        return r1 >= pFirstRow && r0 <= pLastRow && c1 >= pFirstCol && c0 <= pLastCol;
+    }
+
     private void drawSelectionRect(Canvas canvas, int r0, int c0, int r1, int c1, boolean current) {
-        float sl = clampPx(X(c0)), st = clampPx(Y(r0)), sr = clampPx(X(c1 + 1)), sb = clampPx(Y(r1 + 1));
+        if (!inPane(r0, c0, r1, c1)) return;
         boolean multi = r0 != r1 || c0 != c1;
+        // only the part of the selection that lies in this pane is drawn
+        int a0 = Math.max(r0, pFirstRow), a1 = Math.min(r1, pLastRow), b0 = Math.max(c0, pFirstCol), b1 = Math.min(c1, pLastCol);
+        float sl = clampPx(X(b0)), st = clampPx(Y(a0)), sr = clampPx(X(b1 + 1)), sb = clampPx(Y(a1 + 1));
         if (multi) {
             fill.setColor(Color.argb(40, 26, 115, 232));
             canvas.drawRect(sl, st, sr, sb, fill);
         }
         border.setStrokeWidth(current ? (multi ? 2 * density : 2.5f * density) : 1.5f * density);
-        canvas.drawRect(sl, st, sr, sb, border);
+        if (a0 == r0 && a1 == r1 && b0 == c0 && b1 == c1) {
+            canvas.drawRect(sl, st, sr, sb, border);
+        } else {
+            if (a0 == r0) canvas.drawLine(sl, st, sr, st, border);
+            if (a1 == r1) canvas.drawLine(sl, sb, sr, sb, border);
+            if (b0 == c0) canvas.drawLine(sl, st, sl, sb, border);
+            if (b1 == c1) canvas.drawLine(sr, st, sr, sb, border);
+        }
     }
 
     /** Draws the cells of one pane (clipped to pl, pt, pr, pb) for the given index ranges. */
     private void drawPane(Canvas canvas, int w, int h, int firstCol, int lastCol, int firstRow, int lastRow,
                           float pl, float pt, float pr, float pb) {
+        pFirstRow = firstRow;
+        pLastRow = lastRow;
+        pFirstCol = firstCol;
+        pLastCol = lastCol;
         final int nc = lastCol - firstCol + 2, nr = lastRow - firstRow + 2;
         final float[] cx = new float[Math.max(2, nc)], ry = new float[Math.max(2, nr)];
         for (int i = 0; i < nc; i++) cx[i] = X(firstCol + i);
@@ -2475,7 +2580,7 @@ public class SpreadsheetView extends View {
         int sMinR = selMinRow(), sMaxR = selMaxRow(), sMinC = selMinCol(), sMaxC = selMaxCol();
         boolean multiCells = sMinR != sMaxR || sMinC != sMaxC;
         drawSelectionRect(canvas, sMinR, sMinC, sMaxR, sMaxC, true);
-        if (multiCells) {
+        if (multiCells && inPane(anchorRow, anchorCol, anchorRow, anchorCol)) {
             // keep the active cell un-tinted
             int[] am = sheet.mergeAt(anchorRow, anchorCol);
             int ar0 = am != null ? am[0] : anchorRow, ac0 = am != null ? am[1] : anchorCol;
@@ -2491,7 +2596,7 @@ public class SpreadsheetView extends View {
         }
 
         // 6. fill handle and its drag preview
-        if (handleVisible() || fillDragging) {
+        if ((handleVisible() || fillDragging) && inPane(sMaxR, sMaxC, sMaxR, sMaxC)) {
             if (fillDragging && fillDir >= 0 && fillCount > 0) {
                 int pr0 = sMinR, pc0 = sMinC, pr1 = sMaxR, pc1 = sMaxC;
                 if (fillDir == FillSeries.DOWN) pr1 = Math.min(sheet.rowCount - 1, sMaxR + fillCount);
@@ -2510,14 +2615,17 @@ public class SpreadsheetView extends View {
         }
         if (sheet.viewMode != 0) drawPageLines(canvas, pl, pt, pr, pb);
         drawDataOverlays(canvas, firstCol, lastCol, firstRow, lastRow);
-        if (sheet.floats.size() > 0) floats().draw(canvas, w, h);
-        drawTraceArrows(canvas, w, h);
+        if (!ctxTop && !ctxLeft) {
+            if (sheet.floats.size() > 0) floats().draw(canvas, w, h);
+            drawTraceArrows(canvas, w, h);
+        }
         canvas.restore();
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         if (sheet == null) return;
+        if (afterFirstDraw != null) { final Runnable r = afterFirstDraw; afterFirstDraw = null; post(r); }
         final int w = getWidth(), h = getHeight();
         canvas.drawColor(Color.WHITE);
         final int fc = Math.min(paneCols(), sheet.colCount), fr = Math.min(paneRows(), sheet.rowCount);
@@ -2573,6 +2681,7 @@ public class SpreadsheetView extends View {
             canvas.drawRect(headerW, 0, w, headerH, fill);
             for (int seg = 0; seg < (fc > 0 ? 2 : 1); seg++) {
                 boolean leftSeg = fc > 0 && seg == 0;
+                ctxLeft = leftSeg;
                 int c0 = leftSeg ? 0 : firstCol, c1 = leftSeg ? fc - 1 : lastCol;
                 float clipL = leftSeg ? headerW : (fc > 0 ? headerW + pw : headerW), clipR = leftSeg ? Math.min(w, headerW + pw) : w;
                 if (clipR <= clipL) continue;
@@ -2587,13 +2696,19 @@ public class SpreadsheetView extends View {
                         canvas.drawRect(left, 0, left + cw, headerH, fill);
                     }
                     headerText.setFakeBoldText(selected);
-                    canvas.drawText(Sheet.colToLetters(c), left + cw / 2f,
-                            (colOutH + headerH) / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
+                    String letters = Sheet.colToLetters(c);
+                    float need = headerText.measureText(letters) + 6 * density;
+                    // zoomed far out: show only every n-th label so they never overlap
+                    if (cw >= need || c % (int) Math.ceil(need / Math.max(1f, cw)) == 0) {
+                        canvas.drawText(letters, left + cw / 2f,
+                                (colOutH + headerH) / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
+                    }
                     canvas.drawLine(left, 0, left, headerH, line);
                     if (c > 0 && colsL.isHidden(c - 1)) drawHiddenMark(canvas, left, headerH, true);
                 }
                 canvas.restore();
             }
+            ctxLeft = false;
             canvas.drawLine(headerW, headerH, w, headerH, line);
 
             // ---- row header ----
@@ -2601,6 +2716,7 @@ public class SpreadsheetView extends View {
             canvas.drawRect(0, headerH, headerW, h, fill);
             for (int seg = 0; seg < (fr > 0 ? 2 : 1); seg++) {
                 boolean topSeg = fr > 0 && seg == 0;
+                ctxTop = topSeg;
                 int r0 = topSeg ? 0 : firstRow, r1 = topSeg ? fr - 1 : lastRow;
                 float clipT = topSeg ? headerH : (fr > 0 ? headerH + ph : headerH), clipB = topSeg ? Math.min(h, headerH + ph) : h;
                 if (clipB <= clipT) continue;
@@ -2615,13 +2731,17 @@ public class SpreadsheetView extends View {
                         canvas.drawRect(0, top, headerW, top + ch, fill);
                     }
                     headerText.setFakeBoldText(selected);
-                    canvas.drawText(String.valueOf(r + 1), (rowOutW + headerW) / 2f,
-                            top + ch / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
+                    float rowNeed = headerText.getTextSize() * 1.2f;
+                    if (ch >= rowNeed || r % (int) Math.ceil(rowNeed / Math.max(1f, ch)) == 0) {
+                        canvas.drawText(String.valueOf(r + 1), (rowOutW + headerW) / 2f,
+                                top + ch / 2f - (headerText.ascent() + headerText.descent()) / 2f, headerText);
+                    }
                     canvas.drawLine(0, top, headerW, top, line);
                     if (r > 0 && rowsL.isHidden(r - 1)) drawHiddenMark(canvas, top, headerW, false);
                 }
                 canvas.restore();
             }
+            ctxTop = ctxLeft = false;
             canvas.drawLine(headerW, headerH, headerW, h, line);
             headerText.setFakeBoldText(false);
 

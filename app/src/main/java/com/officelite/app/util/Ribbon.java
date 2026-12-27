@@ -43,7 +43,7 @@ public final class Ribbon {
             b.setOnClickListener(v -> {
                 if (guard == null || guard.test(title, label)) action.run();
             });
-            row.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)));
+            row.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
             return b;
         }
 
@@ -104,11 +104,14 @@ public final class Ribbon {
         final int index = pages.size();
         TextView tab = new TextView(ctx);
         tab.setText(title);
-        tab.setTextSize(14);
+        tab.setTextSize(13);
+        tab.setSingleLine(true);
         tab.setGravity(Gravity.CENTER);
-        tab.setPadding(dp(8), dp(10), dp(8), dp(10));
+        tab.setPadding(dp(12), dp(7), dp(12), dp(7));
         tab.setOnClickListener(v -> show(index));
-        tabsRow.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        boolean scrolling = tabsRow.getParent() instanceof HorizontalScrollView;
+        tabsRow.addView(tab, scrolling ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tabs.add(tab);
 
         HorizontalScrollView scroll = new HorizontalScrollView(ctx);
