@@ -215,3 +215,4 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - Before every user action (ribbon button, menu item, keyboard shortcut, floating toolbar, sheet-tab action) an automatic checkpoint is taken; whatever changes until the next action becomes one undo step. This covers cell edits, formatting, paste, sort, fill, merge, hide/show, widths, validation, conditional formats, pivots, charts, freeze/split, and sheet add / delete / rename / move / hide / colour / copy.
 - Only changed cells are stored per step, so history is cheap. Menu > "Undo history size…" sets how many steps to keep (10 … 1000 or any number up to 5000, default 200; remembered).
 - Sheets above 400,000 cells use explicit checkpoints only (comparing them on every tap would be slow).
+- Menu > "History…" lists every step by name (newest first, then undone steps). Tapping a step undoes / redoes everything up to it. History lasts for the current session only.

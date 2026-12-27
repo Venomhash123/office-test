@@ -65,6 +65,7 @@ public final class UndoManager {
 
     private static final class Entry {
         final List<Part> parts = new ArrayList<>();
+        String label = "";
         Struct struct; // sheet list before this step (null = unchanged)
         long size() {
             long n = 1;
@@ -79,6 +80,7 @@ public final class UndoManager {
     private List<Sheet> pendSheets;
     private List<Sheet.State> pendBases;
     private Struct pendStruct;
+    private String pendLabel;
     private Workbook wb;
     /** The sheet the user is looking at: returned for steps that only changed the sheet list. */
     public Sheet preferred;
@@ -108,13 +110,23 @@ public final class UndoManager {
         pendSheets = null;
         pendBases = null;
         pendStruct = null;
+        pendLabel = null;
     }
 
     /** Call before every edit. The first sheet is the one being edited; others are also tracked. */
     /** Returns true when the previous step turned out to contain a change. */
     public boolean checkpoint(List<Sheet> sheets) {
-        if (pendSheets != null && pendSheets.equals(sheets) && !changedSincePending()) return false; // nothing happened: keep the baseline
+        return checkpoint(sheets, null);
+    }
+
+    /** As above, with a name for the step that follows (shown in the history list). A null label keeps an earlier one. */
+    public boolean checkpoint(List<Sheet> sheets, String label) {
+        if (pendSheets != null && pendSheets.equals(sheets) && !changedSincePending()) { // nothing happened: keep the baseline
+            if (label != null && !label.isEmpty()) pendLabel = label;
+            return false;
+        }
         boolean had = finalizePending();
+        pendLabel = label;
         pendSheets = new ArrayList<>(sheets);
         pendBases = new ArrayList<>();
         for (Sheet s : sheets) pendBases.add(s.saveState());
@@ -145,6 +157,8 @@ public final class UndoManager {
             if (p != null) e.parts.add(p);
         }
         if (pendStruct != null && wb != null && !pendStruct.same(Struct.of(wb))) e.struct = pendStruct;
+        e.label = pendLabel != null && !pendLabel.isEmpty() ? pendLabel : describe(e);
+        pendLabel = null;
         pendSheets = null;
         pendBases = null;
         pendStruct = null;
@@ -189,6 +203,7 @@ public final class UndoManager {
 
     private Entry apply(Entry e) {
         Entry inv = new Entry();
+        inv.label = e.label;
         if (e.struct != null && wb != null) {
             inv.struct = Struct.of(wb);
             e.struct.restoreInto(wb);
@@ -214,6 +229,29 @@ public final class UndoManager {
         redo.push(apply(e));
         trim(redo);
         return affected(e);
+    }
+
+    private static String describe(Entry e) {
+        if (e.parts.isEmpty()) return e.struct != null ? "Sheets changed" : "Change";
+        long n = 0;
+        for (Part p : e.parts) n += p.cells.size();
+        return n > 0 ? n + (n == 1 ? " cell changed" : " cells changed") : "Layout changed";
+    }
+
+    /** Names of the steps that can be undone, newest first. */
+    public List<String> undoLabels() {
+        finalizePending();
+        List<String> l = new ArrayList<>();
+        for (Entry e : undo) l.add(e.label);
+        return l;
+    }
+
+    /** Names of the steps that can be redone, next one first. */
+    public List<String> redoLabels() {
+        finalizePending();
+        List<String> l = new ArrayList<>();
+        for (Entry e : redo) l.add(e.label);
+        return l;
     }
 
     private Sheet affected(Entry e) {

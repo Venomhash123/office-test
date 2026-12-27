@@ -42,7 +42,7 @@ public final class Ribbon {
             b.setPadding(dp(10), 0, dp(10), 0);
             b.setOnClickListener(v -> {
                 if (guard == null || guard.test(title, label)) {
-                    if (before != null) before.run();
+                    if (before != null) before.accept(label);
                     action.run();
                 }
             });
@@ -78,10 +78,10 @@ public final class Ribbon {
     }
 
     private java.util.function.BiPredicate<String, String> guard;
-    private Runnable before;
+    private java.util.function.Consumer<String> before;
 
     /** Runs right before every allowed button action (used for automatic undo checkpoints). */
-    public void setBefore(Runnable r) {
+    public void setBefore(java.util.function.Consumer<String> r) {
         before = r;
     }
 

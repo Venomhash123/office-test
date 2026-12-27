@@ -143,7 +143,8 @@ public class SheetActivity extends AppCompatActivity {
 
             @Override
             public void onToolbarAction(int action) {
-                autoUndo();
+                autoUndo(action == SpreadsheetView.TB_CUT ? "Cut" : action == SpreadsheetView.TB_PASTE ? "Paste"
+                        : action == SpreadsheetView.TB_CLEAR ? "Clear contents" : action == SpreadsheetView.TB_COPY ? null : "Toolbar action");
                 switch (action) {
                     case SpreadsheetView.TB_CUT:
                         copyOrCut(true);
@@ -363,7 +364,7 @@ public class SheetActivity extends AppCompatActivity {
             formulaBar.setText(grid.activeCellRawContent());
             return;
         }
-        pushUndo();
+        pushUndo("Edit " + Sheet.cellRef(grid.getActiveRow(), grid.getActiveCol()));
         grid.commitActiveCellContent(text);
         grid.setInvalidCircles(null);
         if (advance) grid.moveSelection(1, 0);
@@ -375,8 +376,12 @@ public class SheetActivity extends AppCompatActivity {
 
     /** Marks the start of an edit of the active sheet (undo stores only the cells that change). */
     private void pushUndo() {
+        pushUndo(null);
+    }
+
+    private void pushUndo(String label) {
         um.bind(workbook);
-        um.checkpoint(trackedSheets());
+        um.checkpoint(trackedSheets(), label);
         markDirty();
     }
 
@@ -407,10 +412,14 @@ public class SheetActivity extends AppCompatActivity {
      * Very large sheets are left to the explicit checkpoints, because comparing them on every tap would be slow.
      */
     private void autoUndo() {
+        autoUndo(null);
+    }
+
+    private void autoUndo(String label) {
         if (viewOnly || workbook == null || grid.getSheet() == null) return;
         if (grid.getSheet().cellCount() > AUTO_UNDO_CELLS) return;
         um.bind(workbook);
-        if (um.checkpoint(trackedSheets())) markDirty();
+        if (um.checkpoint(trackedSheets(), label)) markDirty();
     }
 
     /** Edit that may also rewrite formulas on other sheets (row/column/cell insert and delete). */
@@ -426,6 +435,32 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private static final String PREF_UNDO = "undo_steps";
+
+    /** Lists the steps (newest first, then the steps that can be redone); tapping one undoes / redoes up to and including it. */
+    private void showHistory() {
+        um.bind(workbook);
+        um.preferred = grid.getSheet();
+        final List<String> done = um.undoLabels(), later = um.redoLabels();
+        final List<String> rows = new ArrayList<>();
+        for (int i = later.size() - 1; i >= 0; i--) rows.add("\u21AA  " + later.get(i) + "   (undone)");
+        for (int i = 0; i < done.size(); i++) rows.add((i == 0 ? "\u25B6  " : "\u21A9  ") + done.get(i) + (i == 0 ? "   (latest)" : ""));
+        if (rows.isEmpty()) {
+            toast("No history yet");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("History (" + done.size() + " steps)")
+                .setItems(rows.toArray(new String[0]), (d, which) -> {
+                    int nl = later.size();
+                    if (which < nl) {
+                        int steps = nl - which; // redo this many
+                        for (int i = 0; i < steps; i++) if (um.redo() == null) break;
+                    } else {
+                        int steps = which - nl; // undo this many; the tapped step itself stays
+                        for (int i = 0; i < steps; i++) if (um.undo() == null) break;
+                    }
+                    afterUndoRedo(workbook.sheets.contains(grid.getSheet()) ? grid.getSheet() : workbook.firstVisible());
+                }).setNegativeButton("Close", null).show();
+    }
 
     private void chooseUndoLimit() {
         final int[] vals = {10, 25, 50, 100, 200, 500, 1000};
@@ -813,7 +848,7 @@ public class SheetActivity extends AppCompatActivity {
         review.separator();
         review.button("Add sheet", () -> {
             if (!structureOk()) return;
-            autoUndo();
+            autoUndo("Add sheet");
             Sheet ns = workbook.addSheet();
             markDirty();
             grid.setData(workbook, ns);
@@ -1107,7 +1142,7 @@ public class SheetActivity extends AppCompatActivity {
 
     private boolean handleShortcut(android.view.KeyEvent e) {
         boolean ctrl = e.isCtrlPressed(), shift = e.isShiftPressed(), alt = e.isAltPressed();
-        if (e.getKeyCode() != android.view.KeyEvent.KEYCODE_Z && e.getKeyCode() != android.view.KeyEvent.KEYCODE_Y) autoUndo();
+        if (e.getKeyCode() != android.view.KeyEvent.KEYCODE_Z && e.getKeyCode() != android.view.KeyEvent.KEYCODE_Y) autoUndo("Shortcut " + android.view.KeyEvent.keyCodeToString(e.getKeyCode()).replace("KEYCODE_", ""));
         int k = e.getKeyCode();
         Sheet s = grid.getSheet();
         if (viewOnly) {
@@ -1789,7 +1824,7 @@ public class SheetActivity extends AppCompatActivity {
         @Override
         public Sheet newSheet() {
             if (workbook.lockStructure) return grid.getSheet();
-            autoUndo();
+            autoUndo("Add sheet");
             Sheet s = workbook.addSheet();
             markDirty();
             grid.setData(workbook, s);
@@ -2284,7 +2319,7 @@ public class SheetActivity extends AppCompatActivity {
         add.setMinimumWidth(0);
         add.setOnClickListener(v -> {
             if (!structureOk()) return;
-            autoUndo();
+            autoUndo("Add sheet");
             Sheet s = workbook.addSheet();
             markDirty();
             grid.setData(workbook, s);
@@ -2444,7 +2479,7 @@ public class SheetActivity extends AppCompatActivity {
 
     private void shiftSheet(Sheet s, int delta) {
         if (!structureOk()) return;
-        autoUndo();
+        autoUndo("Move sheet");
         if (!workbook.moveSheet(s, workbook.sheets.indexOf(s) + delta)) {
             toast(delta < 0 ? "Already the first sheet" : "Already the last sheet");
             return;
@@ -2540,7 +2575,7 @@ public class SheetActivity extends AppCompatActivity {
 
     private void hideSheet(Sheet s) {
         if (!structureOk()) return;
-        autoUndo();
+        autoUndo("Hide sheet");
         if (!workbook.hideSheet(s)) {
             toast("A workbook needs at least one visible sheet");
             return;
@@ -2564,7 +2599,7 @@ public class SheetActivity extends AppCompatActivity {
         for (int i = 0; i < names.length; i++) names[i] = hiddenList.get(i).name;
         new AlertDialog.Builder(this).setTitle("Unhide sheet").setItems(names, (d, which) -> {
             Sheet sh = hiddenList.get(which);
-            autoUndo();
+            autoUndo("Unhide sheet");
             workbook.unhideSheet(sh);
             markDirty();
             grid.setData(workbook, sh);
@@ -2576,7 +2611,7 @@ public class SheetActivity extends AppCompatActivity {
         if (!structureOk()) return;
         prompt("Rename sheet", s.name, text -> {
             String old = s.name;
-            autoUndo();
+            autoUndo("Rename sheet");
             if (!workbook.rename(s, text)) {
                 toast("Invalid or duplicate sheet name");
                 return;
@@ -2602,7 +2637,7 @@ public class SheetActivity extends AppCompatActivity {
 
     private void duplicateSheet(Sheet s) {
         if (!structureOk()) return;
-        autoUndo();
+        autoUndo("Duplicate sheet");
         Sheet copy = workbook.copySheet(s);
         markDirty();
         grid.setData(workbook, copy);
@@ -2619,7 +2654,7 @@ public class SheetActivity extends AppCompatActivity {
                 .setMessage("This cannot be undone.")
                 .setPositiveButton("Delete", (d, w) -> {
                     int idx = workbook.sheets.indexOf(s);
-                    autoUndo();
+                    autoUndo("Delete sheet");
                     if (!workbook.remove(s)) {
                         toast("A workbook needs at least one visible sheet");
                         return;
@@ -2796,7 +2831,7 @@ public class SheetActivity extends AppCompatActivity {
     public boolean onOptionsItemSelected(MenuItem item) {
         int id = item.getItemId();
         if (id != R.id.action_undo && id != R.id.action_redo && id != R.id.action_ribbon && id != R.id.action_viewmode
-                && id != R.id.action_log && id != R.id.action_undo_limit) autoUndo();
+                && id != R.id.action_log && id != R.id.action_undo_limit && id != R.id.action_history) autoUndo(String.valueOf(item.getTitle()));
         if (id == R.id.action_undo) {
             if (viewOnly) toast("View mode is on."); else undo();
         } else if (id == R.id.action_redo) {
@@ -2804,6 +2839,8 @@ public class SheetActivity extends AppCompatActivity {
         } else if (id == R.id.action_ribbon) {
             ribbonHidden = !ribbonHidden;
             applyChrome();
+        } else if (id == R.id.action_history) {
+            showHistory();
         } else if (id == R.id.action_undo_limit) {
             chooseUndoLimit();
         } else if (id == R.id.action_log) {
