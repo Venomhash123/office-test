@@ -141,7 +141,12 @@ public class Sheet {
         return null;
     }
 
+    /** Cells where the user chose "Ignore error": key -> mask of ErrorCheck rules. */
+    public final Map<Long, Integer> ignoredChecks = new HashMap<>();
+
     private void copyDataFrom(Sheet o) {
+        ignoredChecks.clear();
+        ignoredChecks.putAll(o.ignoredChecks);
         filter = o.filter == null ? null : o.filter.copy();
         validations.clear();
         for (DataValidation v : o.validations) validations.add(v.copy());

@@ -236,6 +236,12 @@ public class SheetActivity extends AppCompatActivity {
         updateTitle();
 
         bind(R.id.btnCommit, v -> commitFormulaBar());
+        grid.setErrorRules(ErrorDialogs.loadRules(this));
+        statusText.setOnClickListener(v -> {
+            int r = grid.getActiveRow(), c = grid.getActiveCol();
+            if (grid.errorRulesAt(r, c) != 0) ErrorDialogs.cellMenu(errorHost, r, c);
+            else ErrorDialogs.cellInfo(errorHost, r, c);
+        });
         buildRibbon();
         applyTouchPrefs();
         FormulaDialogs.setupAutoComplete(formulaBar, (HorizontalScrollView) findViewById(R.id.suggestScroll),
@@ -342,10 +348,18 @@ public class SheetActivity extends AppCompatActivity {
         } else {
             statusText.setText(count > 0 ? "Count " + count : "");
         }
+        if (ranges.size() == 1 && grid.selMinRow() == grid.selMaxRow() && grid.selMinCol() == grid.selMaxCol()) {
+            String w = ErrorDialogs.statusFor(errorHost, grid.getActiveRow(), grid.getActiveCol());
+            if (w != null) statusText.setText(w);
+        }
     }
 
     private void commitFormulaBar() {
-        final String text = formulaBar.getText().toString();
+        final String typed = formulaBar.getText().toString();
+        ErrorDialogs.validateAndApply(errorHost, typed, this::commitChecked, () -> formulaBar.requestFocus());
+    }
+
+    private void commitChecked(final String text) {
         final DataValidation v = DataOps.validateInput(workbook, dataEngine, grid.getSheet(),
                 grid.getActiveRow(), grid.getActiveCol(), text);
         if (v == null || !v.showError) {
@@ -376,11 +390,13 @@ public class SheetActivity extends AppCompatActivity {
             return;
         }
         pushUndo("Edit " + Sheet.cellRef(grid.getActiveRow(), grid.getActiveCol()));
+        final int er = grid.getActiveRow(), ec = grid.getActiveCol();
         grid.commitActiveCellContent(text);
         grid.setInvalidCircles(null);
         if (advance) grid.moveSelection(1, 0);
         else onSelectionChanged();
         updateStatus();
+        ErrorDialogs.warnCircular(errorHost, er, ec);
     }
 
     // ---------------- undo / redo ----------------
@@ -776,6 +792,11 @@ public class SheetActivity extends AppCompatActivity {
         formulas.button("Trace precedents", () -> traceCells(true));
         formulas.button("Trace dependents", () -> traceCells(false));
         formulas.button("Remove arrows", this::clearTrace);
+        formulas.separator();
+        formulas.button("Error checking\u2026", () -> ErrorDialogs.check(errorHost));
+        formulas.button("Explain error", () -> ErrorDialogs.cellInfo(errorHost, grid.getActiveRow(), grid.getActiveCol()));
+        formulas.button("Circular references", () -> ErrorDialogs.circularList(errorHost));
+        formulas.button("Error rules\u2026", () -> ErrorDialogs.options(errorHost));
         formulas.separator();
         formulas.button("Function list", this::showFunctions);
 
@@ -3030,6 +3051,49 @@ public class SheetActivity extends AppCompatActivity {
     private int[] selectionRect() {
         return new int[]{grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol()};
     }
+
+    private final ErrorDialogs.Host errorHost = new ErrorDialogs.Host() {
+        @Override
+        public android.app.Activity activity() {
+            return SheetActivity.this;
+        }
+
+        @Override
+        public Workbook workbook() {
+            return workbook;
+        }
+
+        @Override
+        public Sheet sheet() {
+            return grid.getSheet();
+        }
+
+        @Override
+        public SpreadsheetView grid() {
+            return grid;
+        }
+
+        @Override
+        public void beforeEdit(String label) {
+            pushUndo(label);
+        }
+
+        @Override
+        public void afterEdit() {
+            grid.recalculate();
+            onSelectionChanged();
+            grid.invalidate();
+        }
+
+        @Override
+        public void goTo(Sheet s, int r, int c) {
+            if (s != grid.getSheet()) {
+                int i = workbook.sheets.indexOf(s);
+                if (i >= 0) switchTo(i);
+            }
+            grid.selectCell(r, c);
+        }
+    };
 
     private final FindDialog.Host findHost = new FindDialog.Host() {
         @Override

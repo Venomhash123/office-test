@@ -230,3 +230,11 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - Pages follow Excel's order (down, then across) and honour manual page breaks. Fills, borders, fonts, alignment, wrapped text, merged cells, text running over empty cells, conditional formatting (fills, bars, colour scales, font style), sparklines and floating charts / slicers / timelines are drawn.
 - Print areas, titles, headers/footers and print options are saved in the .xlsx (and read back from Excel files).
 - CSV: comma / semicolon / tab, values as shown or formulas as typed, selection only, optional hidden rows/columns left out, optional UTF-8 BOM. Picture: selection or print area / all data, with or without gridlines and headings.
+
+## Error handling (item 15)
+
+- **Circular references:** `#CIRCULAR!` is shown, a warning dialog names the loop (e.g. `A3 → B3 → A3`) right after the edit, and Formulas > "Circular references" lists every cell in a loop.
+- **Error values:** `#DIV/0! #VALUE! #REF! #NAME? #N/A #NUM! #NULL! #SPILL! #CALC! #ERROR!` – "Explain error" (or tap the status bar) says in plain words what it means and how to fix it; unknown function names get a "did you mean" hint; "Trace error" jumps to the cell the error comes from.
+- **Error checking rules (green triangle):** formula error, circular reference, number stored as text, inconsistent formula, formula omitting adjacent cells, unlocked formula cell, formula referring to empty cells (off by default). Rules are switched in Formulas > "Error rules…". Formulas > "Error checking…" steps through all problems with Fix / Ignore / Next / Previous.
+- **Friendly messages while typing:** a formula with a missing quote or bracket, unknown function or wrong argument count is explained before it is stored ("Edit" or "Enter anyway").
+- Core: `ErrorCheck`, `FormulaCheck` (tested by T41); UI: `ErrorDialogs`, green marks in `SpreadsheetView`.

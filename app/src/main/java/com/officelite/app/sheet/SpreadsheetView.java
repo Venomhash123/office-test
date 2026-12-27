@@ -23,6 +23,7 @@ import android.widget.OverScroller;
 import com.officelite.app.core.AxisLayout;
 import com.officelite.app.core.Cell;
 import com.officelite.app.core.CondFormat;
+import com.officelite.app.core.ErrorCheck;
 import com.officelite.app.core.CondRule;
 import com.officelite.app.core.DataFilter;
 import com.officelite.app.core.DataValidation;
@@ -33,6 +34,7 @@ import com.officelite.app.core.FormulaEngine;
 import com.officelite.app.core.PageSetup;
 import com.officelite.app.core.Pivot;
 import com.officelite.app.core.Sparkline;
+import com.officelite.app.core.ErrorCheck;
 import com.officelite.app.core.Sheet;
 import com.officelite.app.core.SheetProtection;
 import com.officelite.app.core.Workbook;
@@ -2116,6 +2118,61 @@ public class SpreadsheetView extends View {
     private final Path iconPath = new Path();
     private final RectF iconRect = new RectF();
 
+    // ---- error checking (green triangles) ----
+    private int errorRules = ErrorCheck.DEFAULT_RULES;
+    private final Map<Long, Integer> ecCache = new HashMap<>();
+    private int ecVersion = -1, ecMaskUsed = -1;
+    private Sheet ecSheet;
+    private final Path ecPath = new Path();
+    private final Paint ecPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    public int errorRules() {
+        return errorRules;
+    }
+
+    /** Which error-checking rules are on (0 hides the green triangles). */
+    public void setErrorRules(int mask) {
+        errorRules = mask;
+        invalidate();
+    }
+
+    /** Rules the cell currently breaks (cached per sheet version). */
+    public int errorRulesAt(int r, int c) {
+        if (sheet == null || errorRules == 0) return 0;
+        if (ecSheet != sheet || ecVersion != sheet.version() || ecMaskUsed != errorRules) {
+            ecCache.clear();
+            ecSheet = sheet;
+            ecVersion = sheet.version();
+            ecMaskUsed = errorRules;
+        }
+        long k = Sheet.key(r, c);
+        Integer v = ecCache.get(k);
+        if (v == null) {
+            int m = 0;
+            try {
+                m = ErrorCheck.rulesAt(workbook, sheet, r, c, errorRules);
+            } catch (RuntimeException ignore) {
+            }
+            if (ecCache.size() > 20000) ecCache.clear();
+            ecCache.put(k, m);
+            v = m;
+        }
+        return v;
+    }
+
+    private void drawErrorMark(Canvas canvas, float left, float top, float right) {
+        float s = Math.min(7 * density, (right - left) / 3f);
+        if (s < 3) return;
+        ecPaint.setColor(Color.rgb(0, 138, 0));
+        ecPaint.setStyle(Paint.Style.FILL);
+        ecPath.reset();
+        ecPath.moveTo(left + 1, top + 1);
+        ecPath.lineTo(left + 1 + s, top + 1);
+        ecPath.lineTo(left + 1, top + 1 + s);
+        ecPath.close();
+        canvas.drawPath(ecPath, ecPaint);
+    }
+
     private CondFormat.Result cfAt(int r, int c) {
         if (sheet == null || sheet.condRules.isEmpty()) return null;
         if (cfSheet != sheet || cfVersion != sheet.version()) {
@@ -2634,6 +2691,7 @@ public class SpreadsheetView extends View {
                 if (cf != null && cf.style != null && anyBorder(cf.style)) {
                     drawBorders(canvas, cf.style, left, top, left + cw, top + ch);
                 }
+                if (errorRules != 0 && !cell.isEmpty() && errorRulesAt(r, c) != 0) drawErrorMark(canvas, left, top, left + cw);
             }
         }
 
