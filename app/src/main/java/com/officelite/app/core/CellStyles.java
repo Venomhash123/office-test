@@ -48,85 +48,85 @@ public final class CellStyles {
         List<Named> l = new ArrayList<>();
         l.add(new Named("Normal", "Good, Bad and Neutral", new Cell()));
         Cell c = new Cell();
-        c.bgColor = rgb(0xC6EFCE);
-        c.textColor = rgb(0x006100);
+        c.bgColor(rgb(0xC6EFCE));
+        c.textColor(rgb(0x006100));
         l.add(new Named("Good", "Good, Bad and Neutral", c));
         c = new Cell();
-        c.bgColor = rgb(0xFFC7CE);
-        c.textColor = rgb(0x9C0006);
+        c.bgColor(rgb(0xFFC7CE));
+        c.textColor(rgb(0x9C0006));
         l.add(new Named("Bad", "Good, Bad and Neutral", c));
         c = new Cell();
-        c.bgColor = rgb(0xFFEB9C);
-        c.textColor = rgb(0x9C5700);
+        c.bgColor(rgb(0xFFEB9C));
+        c.textColor(rgb(0x9C5700));
         l.add(new Named("Neutral", "Good, Bad and Neutral", c));
 
         c = new Cell();
-        c.bold = true;
-        c.bgColor = rgb(0xF2F2F2);
-        c.textColor = rgb(0xFA7D00);
+        c.bold(true);
+        c.bgColor(rgb(0xF2F2F2));
+        c.textColor(rgb(0xFA7D00));
         box(c, 1, rgb(0x7F7F7F));
         l.add(new Named("Calculation", "Data and Model", c));
         c = new Cell();
-        c.bold = true;
-        c.bgColor = rgb(0xA5A5A5);
-        c.textColor = rgb(0xFFFFFF);
+        c.bold(true);
+        c.bgColor(rgb(0xA5A5A5));
+        c.textColor(rgb(0xFFFFFF));
         box(c, 6, rgb(0x3F3F3F));
         l.add(new Named("Check Cell", "Data and Model", c));
         c = new Cell();
-        c.italic = true;
-        c.textColor = rgb(0x7F7F7F);
+        c.italic(true);
+        c.textColor(rgb(0x7F7F7F));
         l.add(new Named("Explanatory Text", "Data and Model", c));
         c = new Cell();
-        c.bgColor = rgb(0xFFCC99);
-        c.textColor = rgb(0x3F3F76);
+        c.bgColor(rgb(0xFFCC99));
+        c.textColor(rgb(0x3F3F76));
         box(c, 1, rgb(0x7F7F7F));
         l.add(new Named("Input", "Data and Model", c));
         c = new Cell();
-        c.textColor = rgb(0xFA7D00);
+        c.textColor(rgb(0xFA7D00));
         c.setSide(2, 6, rgb(0xFF8001));
         l.add(new Named("Linked Cell", "Data and Model", c));
         c = new Cell();
-        c.bgColor = rgb(0xFFFFCC);
+        c.bgColor(rgb(0xFFFFCC));
         box(c, 1, rgb(0xB2B2B2));
         l.add(new Named("Note", "Data and Model", c));
         c = new Cell();
-        c.bold = true;
-        c.bgColor = rgb(0xF2F2F2);
-        c.textColor = rgb(0x3F3F3F);
+        c.bold(true);
+        c.bgColor(rgb(0xF2F2F2));
+        c.textColor(rgb(0x3F3F3F));
         box(c, 1, rgb(0x3F3F3F));
         l.add(new Named("Output", "Data and Model", c));
         c = new Cell();
-        c.textColor = rgb(0xFF0000);
+        c.textColor(rgb(0xFF0000));
         l.add(new Named("Warning Text", "Data and Model", c));
 
         c = new Cell();
-        c.bold = true;
-        c.fontSize = 18;
-        c.textColor = rgb(0x44546A);
+        c.bold(true);
+        c.fontSize(18);
+        c.textColor(rgb(0x44546A));
         l.add(new Named("Title", "Titles and Headings", c));
         c = new Cell();
-        c.bold = true;
-        c.fontSize = 15;
-        c.textColor = rgb(0x44546A);
+        c.bold(true);
+        c.fontSize(15);
+        c.textColor(rgb(0x44546A));
         c.setSide(2, 3, rgb(0x4472C4));
         l.add(new Named("Heading 1", "Titles and Headings", c));
         c = new Cell();
-        c.bold = true;
-        c.fontSize = 13;
-        c.textColor = rgb(0x44546A);
+        c.bold(true);
+        c.fontSize(13);
+        c.textColor(rgb(0x44546A));
         c.setSide(2, 3, rgb(0xB4C6E7));
         l.add(new Named("Heading 2", "Titles and Headings", c));
         c = new Cell();
-        c.bold = true;
-        c.textColor = rgb(0x44546A);
+        c.bold(true);
+        c.textColor(rgb(0x44546A));
         c.setSide(2, 2, rgb(0x8EA9DB));
         l.add(new Named("Heading 3", "Titles and Headings", c));
         c = new Cell();
-        c.bold = true;
-        c.textColor = rgb(0x44546A);
+        c.bold(true);
+        c.textColor(rgb(0x44546A));
         l.add(new Named("Heading 4", "Titles and Headings", c));
         c = new Cell();
-        c.bold = true;
+        c.bold(true);
         c.setSide(0, 1, rgb(0x4472C4));
         c.setSide(2, 6, rgb(0x4472C4));
         l.add(new Named("Total", "Titles and Headings", c));
@@ -136,15 +136,15 @@ public final class CellStyles {
         for (int t = 0; t < 3; t++) {
             for (int a = 0; a < 6; a++) {
                 c = new Cell();
-                c.bgColor = mix(ACCENTS[a], tints[t]);
+                c.bgColor(mix(ACCENTS[a], tints[t]));
                 l.add(new Named(pct[t] + " - " + ACCENT_NAMES[a], "Themed Cell Styles", c));
             }
         }
         for (int a = 0; a < 6; a++) {
             c = new Cell();
-            c.bgColor = rgb(ACCENTS[a]);
-            c.textColor = rgb(0xFFFFFF);
-            c.bold = a != 3;
+            c.bgColor(rgb(ACCENTS[a]));
+            c.textColor(rgb(0xFFFFFF));
+            c.bold(a != 3);
             l.add(new Named(ACCENT_NAMES[a], "Themed Cell Styles", c));
         }
 
@@ -178,7 +178,7 @@ public final class CellStyles {
         String raw = target.rawContent;
         target.copyStyleFrom(template);
         target.rawContent = raw;
-        target.styleName = styleName == null || styleName.equals("Normal") ? "" : styleName;
+        target.styleName(styleName == null || styleName.equals("Normal") ? "" : styleName);
     }
 
     /** Re-applies a redefined style to every cell of the workbook that is linked to it. Returns cells changed. */
@@ -188,7 +188,7 @@ public final class CellStyles {
             for (Long k : sh.snapshotKeys()) {
                 int r = Sheet.rowOf(k), c = Sheet.colOf(k);
                 Cell cell = sh.getIfPresent(r, c);
-                if (cell == null || !styleName.equals(cell.styleName)) continue;
+                if (cell == null || !styleName.equals(cell.styleName())) continue;
                 apply(cell, template, styleName);
                 sh.set(r, c, cell);
                 n++;
@@ -208,12 +208,12 @@ public final class CellStyles {
     }
 
     public static String serialize(Cell c) {
-        return c.format.name() + "\t" + (c.bold ? 1 : 0) + "\t" + (c.italic ? 1 : 0) + "\t" + (c.underline ? 1 : 0)
-                + "\t" + (c.strike ? 1 : 0) + "\t" + c.fontSize + "\t" + c.textColor + "\t" + c.bgColor + "\t" + c.hAlign
-                + "\t" + c.vAlign + "\t" + (c.wrap ? 1 : 0) + "\t" + c.indent + "\t" + c.rotation + "\t"
+        return c.format.name() + "\t" + (c.bold() ? 1 : 0) + "\t" + (c.italic() ? 1 : 0) + "\t" + (c.underline() ? 1 : 0)
+                + "\t" + (c.strike() ? 1 : 0) + "\t" + c.fontSize() + "\t" + c.textColor() + "\t" + c.bgColor() + "\t" + c.hAlign()
+                + "\t" + c.vAlign() + "\t" + (c.wrap() ? 1 : 0) + "\t" + c.indent() + "\t" + c.rotation() + "\t"
                 + c.sideStyle(0) + "\t" + c.sideStyle(1) + "\t" + c.sideStyle(2) + "\t" + c.sideStyle(3) + "\t"
                 + c.sideColor(0) + "\t" + c.sideColor(1) + "\t" + c.sideColor(2) + "\t" + c.sideColor(3) + "\t"
-                + esc(c.fontName) + "\t" + esc(c.numFmt);
+                + esc(c.fontName()) + "\t" + esc(c.numFmt());
     }
 
     /** Returns null when the text is not a valid serialised style. */
@@ -224,21 +224,21 @@ public final class CellStyles {
         try {
             Cell c = new Cell();
             c.format = CellFormat.valueOf(p[0]);
-            c.bold = p[1].equals("1");
-            c.italic = p[2].equals("1");
-            c.underline = p[3].equals("1");
-            c.strike = p[4].equals("1");
-            c.fontSize = Integer.parseInt(p[5]);
-            c.textColor = Integer.parseInt(p[6]);
-            c.bgColor = Integer.parseInt(p[7]);
-            c.hAlign = Integer.parseInt(p[8]);
-            c.vAlign = Integer.parseInt(p[9]);
-            c.wrap = p[10].equals("1");
-            c.indent = Integer.parseInt(p[11]);
-            c.rotation = Integer.parseInt(p[12]);
+            c.bold(p[1].equals("1"));
+            c.italic(p[2].equals("1"));
+            c.underline(p[3].equals("1"));
+            c.strike(p[4].equals("1"));
+            c.fontSize(Integer.parseInt(p[5]));
+            c.textColor(Integer.parseInt(p[6]));
+            c.bgColor(Integer.parseInt(p[7]));
+            c.hAlign(Integer.parseInt(p[8]));
+            c.vAlign(Integer.parseInt(p[9]));
+            c.wrap(p[10].equals("1"));
+            c.indent(Integer.parseInt(p[11]));
+            c.rotation(Integer.parseInt(p[12]));
             for (int i = 0; i < 4; i++) c.setSide(i, Integer.parseInt(p[13 + i]), Integer.parseInt(p[17 + i]));
-            c.fontName = unesc(p[21]);
-            c.numFmt = unesc(p[22]);
+            c.fontName(unesc(p[21]));
+            c.numFmt(unesc(p[22]));
             return c;
         } catch (RuntimeException e) {
             return null;

@@ -1048,7 +1048,7 @@ public class XlsxReader {
 
     /** Sets format (and custom code) of the cell from an Excel numFmtId. */
     private void applyNumFmt(Cell cell, int id) {
-        cell.numFmt = "";
+        cell.numFmt("");
         switch (id) {
             case 0: cell.format = CellFormat.GENERAL; return;
             case 1: cell.format = CellFormat.INTEGER; return;
@@ -1084,7 +1084,7 @@ public class XlsxReader {
             cell.format = CellFormat.TIME;
         } else {
             cell.format = CellFormat.CUSTOM;
-            cell.numFmt = code;
+            cell.numFmt(code);
         }
     }
 
@@ -1094,23 +1094,23 @@ public class XlsxReader {
         applyNumFmt(cell, xf.numFmtId);
         if (xf.fontId >= 0 && xf.fontId < fonts.size()) {
             FontInfo fi = fonts.get(xf.fontId);
-            cell.bold = fi.bold;
-            cell.italic = fi.italic;
-            cell.underline = fi.underline;
-            cell.strike = fi.strike;
-            cell.fontSize = fi.size;
-            cell.textColor = fi.color;
-            cell.fontName = fi.name;
+            cell.bold(fi.bold);
+            cell.italic(fi.italic);
+            cell.underline(fi.underline);
+            cell.strike(fi.strike);
+            cell.fontSize(fi.size);
+            cell.textColor(fi.color);
+            cell.fontName(fi.name);
         }
         String sn = styleNames.get(xf.xfId);
-        cell.styleName = sn == null ? "" : sn;
-        cell.hAlign = xf.hAlign;
-        cell.vAlign = xf.vAlign;
-        cell.wrap = xf.wrap;
-        cell.indent = xf.indent;
-        cell.rotation = xf.rotation;
-        cell.unlocked = xf.unlocked;
-        cell.formulaHidden = xf.hiddenFormula;
+        cell.styleName(sn == null ? "" : sn);
+        cell.hAlign(xf.hAlign);
+        cell.vAlign(xf.vAlign);
+        cell.wrap(xf.wrap);
+        cell.indent(xf.indent);
+        cell.rotation(xf.rotation);
+        cell.unlocked(xf.unlocked);
+        cell.formulaHidden(xf.hiddenFormula);
         if (xf.borderId > 0 && xf.borderId < borders.size()) {
             int[] b = borders.get(xf.borderId);
             cell.setSide(0, b[0], b[1]);
@@ -1118,7 +1118,7 @@ public class XlsxReader {
             cell.setSide(2, b[4], b[5]);
             cell.setSide(3, b[6], b[7]);
         }
-        if (xf.fillId >= 0 && xf.fillId < fills.size()) cell.bgColor = fills.get(xf.fillId);
+        if (xf.fillId >= 0 && xf.fillId < fills.size()) cell.bgColor(fills.get(xf.fillId));
     }
 
     // ---------------- sheet ----------------
@@ -1583,7 +1583,7 @@ public class XlsxReader {
                     cr = new DataFilter.Criteria();
                     cr.kind = DataFilter.K_COLOR;
                     cr.fill = !"0".equals(e.getAttribute("cellColor"));
-                    cr.color = cr.fill ? dxfs.get(di).bgColor : dxfs.get(di).textColor;
+                    cr.color = cr.fill ? dxfs.get(di).bgColor() : dxfs.get(di).textColor();
                 }
             }
             if (cr != null && col >= f.range[1] && col <= f.range[3]) f.cols.put(col, cr);
@@ -1665,11 +1665,11 @@ public class XlsxReader {
         Cell f = new Cell();
         Element font = firstChild(dx, "font");
         if (font != null) {
-            f.bold = flag(font, "b");
-            f.italic = flag(font, "i");
-            f.strike = flag(font, "strike");
-            f.underline = flag(font, "u");
-            f.textColor = colorOf(firstChild(font, "color"), false);
+            f.bold(flag(font, "b"));
+            f.italic(flag(font, "i"));
+            f.strike(flag(font, "strike"));
+            f.underline(flag(font, "u"));
+            f.textColor(colorOf(firstChild(font, "color"), false));
         }
         Element fill = firstChild(dx, "fill");
         if (fill != null) {
@@ -1678,7 +1678,7 @@ public class XlsxReader {
                 Element col = firstChild(pf, "bgColor");
                 int c = colorOf(col, true);
                 if (c == 0 || col == null) c = colorOf(firstChild(pf, "fgColor"), true);
-                f.bgColor = c;
+                f.bgColor(c);
             }
         }
         Element bd = firstChild(dx, "border");

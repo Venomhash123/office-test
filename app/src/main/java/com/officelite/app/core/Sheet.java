@@ -99,9 +99,9 @@ public class Sheet {
     public boolean canEdit(int row, int col) {
         if (protection == null) return true;
         Cell c = getIfPresent(row, col);
-        if (c != null && c.unlocked) return true;
+        if (c != null && c.unlocked()) return true;
         Cell cs = colStyles.get(col), rs = rowStyles.get(row);
-        if (c == null) return (rs != null && rs.unlocked) || (cs != null && cs.unlocked);
+        if (c == null) return (rs != null && rs.unlocked()) || (cs != null && cs.unlocked());
         return false;
     }
 
@@ -511,8 +511,8 @@ public class Sheet {
             if (cell != null) {
                 cell.rawContent = "";
                 cell.importedCache = null;
-                cell.bgColor = 0;
-                cell.border = false;
+                cell.bgColor(0);
+                cell.border(false);
                 set(r, c, cell);
             }
         }

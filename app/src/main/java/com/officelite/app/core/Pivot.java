@@ -239,7 +239,7 @@ public final class Pivot {
             Cell c = s.getIfPresent(r, col);
             if (c == null || c.isEmpty()) continue;
             return c.isNumeric && !c.isBool && (c.format == CellFormat.DATE || c.format == CellFormat.TIME
-                    || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt)));
+                    || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt())));
         }
         return false;
     }
@@ -1112,10 +1112,10 @@ public final class Pivot {
                     cell = new Cell("");
                 }
                 if (cell == null) continue;
-                if (st == 1 || st == 3 || st == 2 || st == 5) cell.bold = true;
-                if (st == 1) cell.bgColor = 0xFFDCE6F1;
-                else if (st == 2) cell.bgColor = 0xFFF2F2F2;
-                else if (st == 3) cell.bgColor = 0xFFDCE6F1;
+                if (st == 1 || st == 3 || st == 2 || st == 5) cell.bold(true);
+                if (st == 1) cell.bgColor(0xFFDCE6F1);
+                else if (st == 2) cell.bgColor(0xFFF2F2F2);
+                else if (st == 3) cell.bgColor(0xFFDCE6F1);
                 FormulaEngine.setConstant(cell);
                 host.set(destRow + r, destCol + c, cell);
             }

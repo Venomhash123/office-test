@@ -487,17 +487,17 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void toggleBold() {
-        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).bold;
-        withSelection(c -> c.bold = v);
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).bold();
+        withSelection(c -> c.bold(v));
     }
 
     private void toggleItalic() {
-        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).italic;
-        withSelection(c -> c.italic = v);
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).italic();
+        withSelection(c -> c.italic(v));
     }
 
     private void chooseFill() {
-        FormatDialogs.pickColor(this, "Fill colour", "No fill", color -> withSelection(c -> c.bgColor = color));
+        FormatDialogs.pickColor(this, "Fill colour", "No fill", color -> withSelection(c -> c.bgColor(color)));
     }
 
     private void chooseFormat() {
@@ -597,7 +597,7 @@ public class SheetActivity extends AppCompatActivity {
         }
         format.button("Time", () -> withSelection(c -> {
             c.format = CellFormat.TIME;
-            c.numFmt = "";
+            c.numFmt("");
         }));
         format.button("Number format\u2026", () -> FormatDialogs.numberFormat(fmtHost));
         format.separator();
@@ -1137,18 +1137,18 @@ public class SheetActivity extends AppCompatActivity {
 
     private void updateSizeLabel() {
         if (sizeButton == null) return;
-        int fs = grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).fontSize;
+        int fs = grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).fontSize();
         sizeButton.setText(String.valueOf(fs == 0 ? 11 : fs));
     }
 
     private void applyFontSize(final int pt) {
-        withSelection(c -> c.fontSize = pt == 11 ? 0 : pt);
+        withSelection(c -> c.fontSize(pt == 11 ? 0 : pt));
         grid.fitRowsToFont(pt);
         updateSizeLabel();
     }
 
     private void stepFontSize(int dir) {
-        int fs = grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).fontSize;
+        int fs = grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).fontSize();
         int cur = fs == 0 ? 11 : fs;
         int idx = 0;
         for (int i = 0; i < FONT_SIZES.length; i++) {
@@ -1169,29 +1169,29 @@ public class SheetActivity extends AppCompatActivity {
 
     private void chooseTextColor() {
         FormatDialogs.pickColor(this, "Text colour", "Automatic (black)",
-                color -> withSelection(c -> c.textColor = color));
+                color -> withSelection(c -> c.textColor(color)));
     }
 
     private void toggleStrike() {
-        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).strike;
-        withSelection(c -> c.strike = v);
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).strike();
+        withSelection(c -> c.strike(v));
     }
 
     private void toggleWrap() {
-        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).wrap;
-        withSelection(c -> c.wrap = v);
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).wrap();
+        withSelection(c -> c.wrap(v));
         grid.autoFitSelectedRows();
     }
 
     private void stepIndent(final int delta) {
         withSelection(c -> {
-            c.indent = Math.max(0, Math.min(15, c.indent + delta));
-            if (delta > 0 && c.hAlign == 0) c.hAlign = 1;
+            c.indent(Math.max(0, Math.min(15, c.indent() + delta)));
+            if (delta > 0 && c.hAlign() == 0) c.hAlign(1);
         });
     }
 
     private void setVAlign(final int a) {
-        withSelection(c -> c.vAlign = a);
+        withSelection(c -> c.vAlign(a));
     }
 
     private final FormatDialogs.Host fmtHost = new FormatDialogs.Host() {
@@ -1343,17 +1343,17 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void toggleUnderline() {
-        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).underline;
-        withSelection(c -> c.underline = v);
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).underline();
+        withSelection(c -> c.underline(v));
     }
 
     private void toggleBorder() {
-        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).border;
-        withSelection(c -> c.border = v);
+        final boolean v = !grid.getSheet().get(grid.getActiveRow(), grid.getActiveCol()).border();
+        withSelection(c -> c.border(v));
     }
 
     private void setAlign(final int a) {
-        withSelection(c -> c.hAlign = a);
+        withSelection(c -> c.hAlign(a));
     }
 
     // ---------------- clipboard ----------------
@@ -1823,7 +1823,7 @@ public class SheetActivity extends AppCompatActivity {
         final Runnable go = () -> {
             if (!grid.mergeSelection()) return;
             Cell a = s.get(r0, c0);
-            a.hAlign = 2;
+            a.hAlign(2);
             s.set(r0, c0, a);
             grid.recalculate();
             onSelectionChanged();
@@ -2330,8 +2330,8 @@ public class SheetActivity extends AppCompatActivity {
             toast("Unprotect the sheet first (Review > Unprotect sheet)");
             return;
         }
-        if (lockFlag) withSelection(c -> c.unlocked = !value);
-        else withSelection(c -> c.formulaHidden = value);
+        if (lockFlag) withSelection(c -> c.unlocked(!value));
+        else withSelection(c -> c.formulaHidden(value));
         toast(lockFlag ? (value ? "Cells locked (applies once the sheet is protected)" : "Cells unlocked: they stay editable on a protected sheet")
                 : (value ? "Formulas hidden once the sheet is protected" : "Formulas visible again"));
     }
@@ -2769,22 +2769,22 @@ public class SheetActivity extends AppCompatActivity {
                         float x = margin;
                         for (int c = c0; c <= c1; c++) {
                             com.officelite.app.core.Cell cell = sh.getIfPresent(r, c);
-                            if (cell != null && cell.bgColor != 0) {
-                                fill.setColor(cell.bgColor);
+                            if (cell != null && cell.bgColor() != 0) {
+                                fill.setColor(cell.bgColor());
                                 cv.drawRect(x, y, x + colW[c], y + rowH, fill);
                             }
                             cv.drawRect(x, y, x + colW[c], y + rowH, line);
                             if (cell != null) {
                                 String t = cell.displayText();
                                 if (t != null && !t.isEmpty()) {
-                                    text.setColor(cell.textColor != 0 ? cell.textColor : 0xFF000000);
-                                    text.setTextSize(cell.fontSize > 0 ? Math.min(cell.fontSize, 14) : 10f);
-                                    text.setFakeBoldText(cell.bold);
-                                    text.setTextSkewX(cell.italic ? -0.25f : 0f);
+                                    text.setColor(cell.textColor() != 0 ? cell.textColor() : 0xFF000000);
+                                    text.setTextSize(cell.fontSize() > 0 ? Math.min(cell.fontSize(), 14) : 10f);
+                                    text.setFakeBoldText(cell.bold());
+                                    text.setTextSkewX(cell.italic() ? -0.25f : 0f);
                                     float tw = text.measureText(t);
                                     float tx = x + 3;
-                                    if (cell.hAlign == 2) tx = x + (colW[c] - tw) / 2;
-                                    else if (cell.hAlign == 3) tx = x + colW[c] - tw - 3;
+                                    if (cell.hAlign() == 2) tx = x + (colW[c] - tw) / 2;
+                                    else if (cell.hAlign() == 3) tx = x + colW[c] - tw - 3;
                                     cv.save();
                                     cv.clipRect(x, y, x + colW[c], y + rowH);
                                     cv.drawText(t, tx, y + rowH - 6, text);

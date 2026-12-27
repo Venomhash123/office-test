@@ -324,8 +324,8 @@ public class XlsxWriter {
                 case DataFilter.K_COLOR: {
                     if (cr.color == 0) continue; // "no fill" has no dxf form; the rows stay hidden
                     Cell t = new Cell();
-                    if (cr.fill) t.bgColor = cr.color;
-                    else t.textColor = cr.color;
+                    if (cr.fill) t.bgColor(cr.color);
+                    else t.textColor(cr.color);
                     cb.append("<colorFilter dxfId=\"").append(dxfId(t)).append("\"").append(cr.fill ? "" : " cellColor=\"0\"").append("/>");
                     break;
                 }
@@ -506,18 +506,18 @@ public class XlsxWriter {
 
     private void dxfXml(StringBuilder sb, Cell f) {
         sb.append("<dxf>");
-        if (f.bold || f.italic || f.strike || f.underline || f.textColor != 0) {
+        if (f.bold() || f.italic() || f.strike() || f.underline() || f.textColor() != 0) {
             sb.append("<font>");
-            if (f.bold) sb.append("<b/>");
-            if (f.italic) sb.append("<i/>");
-            if (f.strike) sb.append("<strike/>");
-            if (f.underline) sb.append("<u/>");
-            if (f.textColor != 0) sb.append("<color rgb=\"").append(rgb(f.textColor)).append("\"/>");
+            if (f.bold()) sb.append("<b/>");
+            if (f.italic()) sb.append("<i/>");
+            if (f.strike()) sb.append("<strike/>");
+            if (f.underline()) sb.append("<u/>");
+            if (f.textColor() != 0) sb.append("<color rgb=\"").append(rgb(f.textColor())).append("\"/>");
             sb.append("</font>");
         }
-        if (f.bgColor != 0) {
-            sb.append("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"").append(rgb(f.bgColor))
-                    .append("\"/><bgColor rgb=\"").append(rgb(f.bgColor)).append("\"/></patternFill></fill>");
+        if (f.bgColor() != 0) {
+            sb.append("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"").append(rgb(f.bgColor()))
+                    .append("\"/><bgColor rgb=\"").append(rgb(f.bgColor())).append("\"/></patternFill></fill>");
         }
         boolean any = false;
         for (int i = 0; i < 4; i++) any |= f.sideStyle(i) != 0;
@@ -673,48 +673,48 @@ public class XlsxWriter {
             borderKeys.add(bks);
             borderId = borderKeys.size() - 1;
         }
-        String fk = (cell.bold ? "1" : "0") + "|" + (cell.italic ? "1" : "0") + "|" + (cell.underline ? "1" : "0")
-                + "|" + (cell.strike ? "1" : "0") + "|" + (cell.fontSize == 0 ? 11 : cell.fontSize) + "|"
-                + cell.textColor + "|" + cell.fontName;
+        String fk = (cell.bold() ? "1" : "0") + "|" + (cell.italic() ? "1" : "0") + "|" + (cell.underline() ? "1" : "0")
+                + "|" + (cell.strike() ? "1" : "0") + "|" + (cell.fontSize() == 0 ? 11 : cell.fontSize()) + "|"
+                + cell.textColor() + "|" + cell.fontName();
         int fontId = fontKeys.indexOf(fk);
         if (fontId < 0) {
             fontKeys.add(fk);
             fontId = fontKeys.size() - 1;
         }
         int fillId = 0;
-        if (cell.bgColor != 0) {
-            fillId = fills.indexOf(cell.bgColor);
+        if (cell.bgColor() != 0) {
+            fillId = fills.indexOf(cell.bgColor());
             if (fillId < 0) {
-                fills.add(cell.bgColor);
+                fills.add(cell.bgColor());
                 fillId = fills.size() - 1;
             }
         }
         int nf = numFmtIdFor(cell);
-        String key = nf + "|" + fontId + "|" + fillId + "|" + cell.hAlign + "|" + borderId + "|" + cell.vAlign + "|"
-                + (cell.wrap ? 1 : 0) + "|" + cell.indent + "|" + cell.rotation + "|" + cell.styleName;
-        key += "|" + (cell.unlocked ? 1 : 0) + (cell.formulaHidden ? 1 : 0);
+        String key = nf + "|" + fontId + "|" + fillId + "|" + cell.hAlign() + "|" + borderId + "|" + cell.vAlign() + "|"
+                + (cell.wrap() ? 1 : 0) + "|" + cell.indent() + "|" + cell.rotation() + "|" + cell.styleName();
+        key += "|" + (cell.unlocked() ? 1 : 0) + (cell.formulaHidden() ? 1 : 0);
         int idx = xfKeys.indexOf(key);
         if (idx >= 0) return idx;
         int xfId = 0;
-        if (!cell.styleName.isEmpty()) {
-            int si = styleNames.indexOf(cell.styleName);
+        if (!cell.styleName().isEmpty()) {
+            int si = styleNames.indexOf(cell.styleName());
             if (si < 0) {
-                styleNames.add(cell.styleName);
+                styleNames.add(cell.styleName());
                 styleXfs.add(new int[]{nf, fontId, fillId, borderId});
                 si = styleNames.size() - 1;
             }
             xfId = si + 1;
         }
         xfKeys.add(key);
-        xfs.add(new int[]{nf, fontId, fillId, cell.hAlign, borderId, cell.vAlign, cell.wrap ? 1 : 0, cell.indent,
-                cell.rotation, xfId, cell.unlocked ? 1 : 0, cell.formulaHidden ? 1 : 0});
+        xfs.add(new int[]{nf, fontId, fillId, cell.hAlign(), borderId, cell.vAlign(), cell.wrap() ? 1 : 0, cell.indent(),
+                cell.rotation(), xfId, cell.unlocked() ? 1 : 0, cell.formulaHidden() ? 1 : 0});
         return xfKeys.size() - 1;
     }
 
     private int numFmtIdFor(Cell cell) {
         if (cell.format == CellFormat.TIME) return 21;
         if (cell.format == CellFormat.CUSTOM) {
-            String code = cell.numFmt == null || cell.numFmt.isEmpty() ? "General" : cell.numFmt;
+            String code = cell.numFmt() == null || cell.numFmt().isEmpty() ? "General" : cell.numFmt();
             if (code.equalsIgnoreCase("general")) return 0;
             int i = customFmts.indexOf(code);
             if (i < 0) {

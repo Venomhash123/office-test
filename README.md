@@ -190,7 +190,7 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 ## Heavy files
 - Streaming open: the xlsx is spooled to a temp file and read as a zip with random access. Big worksheets (over 512 KB of XML) are split into a small DOM part (formats, merges, ...) and the cells, which are read one element at a time with a fast reader (no DOM, no whole-sheet byte arrays). Shared strings are streamed too.
 - Lazy sheets: of the big sheets only the first visible one is read at open; the others are read (on a worker thread, with a wait dialog) when you open the tab, or when something needs them (formula, save).
-- Compact cell storage (open-addressing long-to-Cell table, shared strings for repeated numbers/text): about 200 bytes per cell instead of about 320. `largeHeap` is enabled.
+- Compact cell storage: open-addressing long-to-Cell table, shared strings for repeated numbers/text, and the 26 formatting fields of a cell now live in one shared, interned `CellStyle` (a plain data cell holds just a null reference). About 100 bytes per cell instead of about 320. Cell formatting is read/written through methods (`cell.bold()`, `cell.bold(true)`). `largeHeap` is enabled.
 - Save streams each sheet into the zip (no whole-sheet string) and sorts keys as primitives.
 - Already there from before: only visible cells are drawn, open from saved values (no recalculation), dependency graph built in the background and incremental recalculation after an edit.
-- Measured on a desktop JVM, 4.8 million cells (3 sheets, 31 MB file): open 4.8 s, 760 MB heap for all loaded cells; switching to the 1.2 M cell sheet 1.1 s; save 6 s. Phone speed is not measured.
+- Measured on a desktop JVM, 4.8 million cells (3 sheets, 31 MB file): open 5 s, 486 MB heap for all loaded cells; switching to the 1.2 M cell sheet 1.1 s; save 6 s. Phone speed is not measured.

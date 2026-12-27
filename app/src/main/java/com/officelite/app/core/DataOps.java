@@ -54,7 +54,7 @@ public final class DataOps {
             if (a.isEmpty()) continue;
             if (a.isNumeric) return false;
             any = true;
-            if ((b.isNumeric && !b.isEmpty()) || a.bold) differs = true;
+            if ((b.isNumeric && !b.isEmpty()) || a.bold()) differs = true;
         }
         return any && differs;
     }
@@ -110,8 +110,8 @@ public final class DataOps {
 
     private static int compareKey(Cell a, Cell b, SortKey k) {
         if (k.by == BY_FILL || k.by == BY_FONT) {
-            boolean ma = (k.by == BY_FILL ? a.bgColor : a.textColor) == k.color;
-            boolean mb = (k.by == BY_FILL ? b.bgColor : b.textColor) == k.color;
+            boolean ma = (k.by == BY_FILL ? a.bgColor() : a.textColor()) == k.color;
+            boolean mb = (k.by == BY_FILL ? b.bgColor() : b.textColor()) == k.color;
             if (ma == mb) return 0;
             return (ma == k.colorOnTop) ? -1 : 1;
         }
@@ -360,7 +360,7 @@ public final class DataOps {
                         cc.format = d == Math.floor(d) ? CellFormat.DATE : CellFormat.GENERAL;
                         if (cc.format == CellFormat.GENERAL) {
                             cc.format = CellFormat.CUSTOM;
-                            cc.numFmt = "yyyy-mm-dd hh:mm";
+                            cc.numFmt("yyyy-mm-dd hh:mm");
                         }
                     } else {
                         cc.rawContent = t;
@@ -509,7 +509,7 @@ public final class DataOps {
         Cell tmp = new Cell(t);
         Cell old = sh.get(r, c);
         tmp.format = old.format;
-        tmp.numFmt = old.numFmt;
+        tmp.numFmt(old.numFmt());
         FormulaEngine.setConstant(tmp);
         if (tmp.isBool) return tmp.computedNumber != 0;
         if (tmp.isNumeric) return tmp.computedNumber;
@@ -659,12 +659,12 @@ public final class DataOps {
                 fb = r1 + 1;
             }
             Cell lc = new Cell(subtotalLabel(func, "", true));
-            lc.bold = true;
+            lc.bold(true);
             sh.set(gr, groupCol, lc);
             for (int c : cols) {
                 String colL = Sheet.colToLetters(c);
                 Cell f = new Cell("=SUBTOTAL(" + func + "," + colL + (fa + 1) + ":" + colL + (fb + 1) + ")");
-                f.bold = true;
+                f.bold(true);
                 sh.set(gr, c, f);
             }
         }
@@ -675,12 +675,12 @@ public final class DataOps {
             int dataA = summaryBelow ? a : a + 1, dataB = summaryBelow ? b : b + 1;
             String label = sh.get(dataA, groupCol).displayText();
             Cell lc = new Cell(subtotalLabel(func, label, false));
-            lc.bold = true;
+            lc.bold(true);
             sh.set(at, groupCol, lc);
             for (int c : cols) {
                 String colL = Sheet.colToLetters(c);
                 Cell f = new Cell("=SUBTOTAL(" + func + "," + colL + (dataA + 1) + ":" + colL + (dataB + 1) + ")");
-                f.bold = true;
+                f.bold(true);
                 sh.set(at, c, f);
             }
         }

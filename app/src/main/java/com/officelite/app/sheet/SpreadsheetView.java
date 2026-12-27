@@ -854,20 +854,20 @@ public class SpreadsheetView extends View {
             int c = Sheet.colOf(k);
             Cell cell = sheet.getIfPresent(r, c);
             if (cell == null || cell.isEmpty()) continue;
-            int pt = cell.fontSize == 0 ? 11 : cell.fontSize;
+            int pt = cell.fontSize() == 0 ? 11 : cell.fontSize();
             float need = pt * 3.1f;
             int[] m = sheet.mergeAt(r, c);
-            if (cell.wrap && cell.rotation == 0 && (m == null || m[1] == m[3])) {
+            if (cell.wrap() && cell.rotation() == 0 && (m == null || m[1] == m[3])) {
                 Float cwDp = sheet.colWidths.get(c);
                 float wdp = cwDp != null ? cwDp : DEF_COL_DP;
                 need = Math.max(need, wrappedHeightPx(cell, wdp) / density + 10f);
-            } else if (cell.rotation != 0 && cell.rotation != 255) {
+            } else if (cell.rotation() != 0 && cell.rotation() != 255) {
                 float tw = measure.measureText(cell.displayText());
                 styleText(measure, cell, 1f);
                 tw = measure.measureText(cell.displayText());
-                double rad = Math.toRadians(cell.rotation <= 90 ? cell.rotation : cell.rotation - 90);
+                double rad = Math.toRadians(cell.rotation() <= 90 ? cell.rotation() : cell.rotation() - 90);
                 need = Math.max(need, (float) (tw * Math.sin(rad) / density + pt * 3.1f * Math.cos(rad)) + 8f);
-            } else if (cell.rotation == 255) {
+            } else if (cell.rotation() == 255) {
                 need = Math.max(need, cell.displayText().length() * pt * 3.1f);
             }
             Float cur = maxNeed.get(r);
@@ -1054,7 +1054,7 @@ public class SpreadsheetView extends View {
     public String activeCellRawContent() {
         if (sheet == null) return "";
         Cell c = sheet.get(anchorRow, anchorCol);
-        if (sheet.protection != null && c.formulaHidden && c.isFormula()) return "";
+        if (sheet.protection != null && c.formulaHidden() && c.isFormula()) return "";
         return c.rawContent;
     }
 
@@ -1936,13 +1936,13 @@ public class SpreadsheetView extends View {
     // ---------------- drawing ----------------
 
     private void styleText(Paint p, Cell cell, float scale) {
-        float ratio = cell.fontSize == 0 ? 1f : cell.fontSize / 11f;
+        float ratio = cell.fontSize() == 0 ? 1f : cell.fontSize() / 11f;
         p.setTextSize(textPx * ratio * scale);
-        p.setTypeface(FontMap.get(cell.fontName, cell.bold, cell.italic));
+        p.setTypeface(FontMap.get(cell.fontName(), cell.bold(), cell.italic()));
         p.setFakeBoldText(false);
         p.setTextSkewX(0f);
-        p.setUnderlineText(cell.underline);
-        p.setStrikeThruText(cell.strike);
+        p.setUnderlineText(cell.underline());
+        p.setStrikeThruText(cell.strike());
     }
 
     /** Border sides of a merged block: each outer edge comes from the cell sitting on that edge. */
@@ -1989,25 +1989,25 @@ public class SpreadsheetView extends View {
     }
 
     private static boolean cfHasFill(CondFormat.Result res) {
-        return res != null && ((res.style != null && res.style.bgColor != 0) || res.scaleColor != 0);
+        return res != null && ((res.style != null && res.style.bgColor() != 0) || res.scaleColor != 0);
     }
 
     private static Cell overlay(Cell cell, CondFormat.Result res) {
         if (res == null || res.style == null) return cell;
         Cell f = res.style;
-        if (f.textColor == 0 && !f.bold && !f.italic && !f.underline && !f.strike) return cell;
+        if (f.textColor() == 0 && !f.bold() && !f.italic() && !f.underline() && !f.strike()) return cell;
         Cell e = cell.copy();
-        if (f.textColor != 0) e.textColor = f.textColor;
-        e.bold |= f.bold;
-        e.italic |= f.italic;
-        e.underline |= f.underline;
-        e.strike |= f.strike;
+        if (f.textColor() != 0) e.textColor(f.textColor());
+        e.bold(e.bold() | (f.bold()));
+        e.italic(e.italic() | (f.italic()));
+        e.underline(e.underline() | (f.underline()));
+        e.strike(e.strike() | (f.strike()));
         return e;
     }
 
     /** Draws fills (highlight / colour scale) and data bars of a cell. */
     private void drawCfBackground(Canvas canvas, CondFormat.Result res, float l, float t, float r, float b) {
-        int col = res.style != null && res.style.bgColor != 0 ? res.style.bgColor : res.scaleColor;
+        int col = res.style != null && res.style.bgColor() != 0 ? res.style.bgColor() : res.scaleColor;
         if (col != 0) {
             fill.setColor(col);
             canvas.drawRect(l, t, r, b, fill);
@@ -2217,22 +2217,22 @@ public class SpreadsheetView extends View {
     /** Height (px at zoom 1) needed by wrapped text in a cell of the given width in dp. */
     private float wrappedHeightPx(Cell cell, float widthDp) {
         styleText(layoutPaint, cell, 1f);
-        int w = (int) Math.max(8f, widthDp * density - 2 * pad - cell.indent * 10f * density);
+        int w = (int) Math.max(8f, widthDp * density - 2 * pad - cell.indent() * 10f * density);
         StaticLayout sl = StaticLayout.Builder.obtain(shown(cell), 0, shown(cell).length(), layoutPaint, w)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
         return sl.getHeight();
     }
 
     private boolean isRightAligned(Cell cell) {
-        if (cell.hAlign == 3) return true;
+        if (cell.hAlign() == 3) return true;
         if (sheet != null && sheet.showFormulas && cell.isFormula()) return false;
-        return cell.hAlign == 0 && cell.isNumeric && cell.error == null;
+        return cell.hAlign() == 0 && cell.isNumeric && cell.error == null;
     }
 
     /** Text shown in the cell: the value, or the formula when Show formulas is on. */
     private String shown(Cell cell) {
         if (sheet != null && sheet.showFormulas && cell.isFormula()) {
-            return sheet.protection != null && cell.formulaHidden ? cell.displayText() : cell.rawContent;
+            return sheet.protection != null && cell.formulaHidden() ? cell.displayText() : cell.rawContent;
         }
         return cell.displayText();
     }
@@ -2243,26 +2243,26 @@ public class SpreadsheetView extends View {
         String s = shown(cell);
         if (s.isEmpty()) return;
         styleText(text, cell, zoom);
-        int color = cell.error != null ? Color.rgb(200, 30, 30) : cell.textColor != 0 ? cell.textColor : Color.BLACK;
+        int color = cell.error != null ? Color.rgb(200, 30, 30) : cell.textColor() != 0 ? cell.textColor() : Color.BLACK;
         text.setColor(color);
         float padZ = pad * Math.min(1f, zoom + 0.3f);
-        float indentPx = cell.indent * 10f * density * zoom;
+        float indentPx = cell.indent() * 10f * density * zoom;
         Paint.FontMetrics fm = text.getFontMetrics();
-        if (cell.rotation != 0) {
+        if (cell.rotation() != 0) {
             drawRotated(canvas, cell, s, left, top, cw, ch, fm);
             resetText();
             return;
         }
-        if (cell.wrap) {
+        if (cell.wrap()) {
             layoutPaint.set(text);
             int w = (int) Math.max(4f, cw - 2 * padZ - indentPx);
             Layout.Alignment al = isRightAligned(cell) ? Layout.Alignment.ALIGN_OPPOSITE
-                    : cell.hAlign == 2 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL;
+                    : cell.hAlign() == 2 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL;
             StaticLayout sl = StaticLayout.Builder.obtain(s, 0, s.length(), layoutPaint, w).setAlignment(al).build();
             float y;
             if (sl.getHeight() >= ch) y = top;
-            else if (cell.vAlign == 1) y = top + padZ / 2f;
-            else if (cell.vAlign == 3) y = top + ch - sl.getHeight() - padZ / 2f;
+            else if (cell.vAlign() == 1) y = top + padZ / 2f;
+            else if (cell.vAlign() == 3) y = top + ch - sl.getHeight() - padZ / 2f;
             else y = top + (ch - sl.getHeight()) / 2f;
             float x = left + padZ + (isRightAligned(cell) ? 0f : indentPx);
             canvas.save();
@@ -2279,7 +2279,7 @@ public class SpreadsheetView extends View {
         if (isRightAligned(cell)) {
             x = left + cw - padZ - tw - indentPx;
             if (x < left + padZ) x = left + padZ;
-        } else if (cell.hAlign == 2) {
+        } else if (cell.hAlign() == 2) {
             x = left + (cw - tw) / 2f;
             if (x < left + padZ) x = left + padZ;
         } else {
@@ -2287,8 +2287,8 @@ public class SpreadsheetView extends View {
             if (tw + 2 * padZ + indentPx > cw) clipRight = Math.max(clipRight, Math.min(rightLimit, x + tw + padZ));
         }
         float baseline;
-        if (cell.vAlign == 1) baseline = top + padZ / 2f - fm.ascent;
-        else if (cell.vAlign == 3) baseline = top + ch - padZ / 2f - fm.descent;
+        if (cell.vAlign() == 1) baseline = top + padZ / 2f - fm.ascent;
+        else if (cell.vAlign() == 3) baseline = top + ch - padZ / 2f - fm.descent;
         else baseline = top + ch / 2f - (fm.ascent + fm.descent) / 2f;
         canvas.save();
         canvas.clipRect(left + 1, top + 1, clipRight - 1, top + ch - 1);
@@ -2307,7 +2307,7 @@ public class SpreadsheetView extends View {
         float cx = left + cw / 2f, cy = top + ch / 2f;
         canvas.save();
         canvas.clipRect(left + 1, top + 1, left + cw - 1, top + ch - 1);
-        if (cell.rotation == 255) {
+        if (cell.rotation() == 255) {
             float lh = fm.descent - fm.ascent;
             int n = s.length();
             float y0 = cy - n * lh / 2f - fm.ascent;
@@ -2316,7 +2316,7 @@ public class SpreadsheetView extends View {
                 canvas.drawText(chs, cx - text.measureText(chs) / 2f, y0 + i * lh, text);
             }
         } else {
-            float angle = cell.rotation <= 90 ? -cell.rotation : cell.rotation - 90;
+            float angle = cell.rotation() <= 90 ? -cell.rotation() : cell.rotation() - 90;
             canvas.translate(cx, cy);
             canvas.rotate(angle);
             canvas.drawText(s, -text.measureText(s) / 2f, -(fm.ascent + fm.descent) / 2f, text);
@@ -2381,10 +2381,10 @@ public class SpreadsheetView extends View {
                 if (ch <= 0) continue;
                 for (int c = firstCol; c <= lastCol; c++) {
                     Cell t = sheet.styleTemplate(r, c);
-                    if (t == null || t.bgColor == 0 || coveredBy(vm, r, c)) continue;
+                    if (t == null || t.bgColor() == 0 || coveredBy(vm, r, c)) continue;
                     Cell own = sheet.getIfPresent(r, c);
                     if (own != null) continue; // stored cells paint themselves below
-                    fill.setColor(t.bgColor);
+                    fill.setColor(t.bgColor());
                     canvas.drawRect(cx[c - firstCol], top, cx[c - firstCol + 1], top + ch, fill);
                 }
             }
@@ -2394,9 +2394,9 @@ public class SpreadsheetView extends View {
             if (ch <= 0) continue;
             for (int c = firstCol; c <= lastCol; c++) {
                 Cell cell = sheet.getIfPresent(r, c);
-                if (cell == null || cell.bgColor == 0 || coveredBy(vm, r, c)) continue;
+                if (cell == null || cell.bgColor() == 0 || coveredBy(vm, r, c)) continue;
                 float left = cx[c - firstCol];
-                fill.setColor(cell.bgColor);
+                fill.setColor(cell.bgColor());
                 canvas.drawRect(left, top, cx[c - firstCol + 1], top + ch, fill);
             }
         }
@@ -2428,7 +2428,7 @@ public class SpreadsheetView extends View {
         for (int[] m : vm) {
             float ml = clampPx(X(m[1])), mt = clampPx(Y(m[0])), mr = clampPx(X(m[3] + 1)), mb = clampPx(Y(m[2] + 1));
             Cell ac = sheet.getIfPresent(m[0], m[1]);
-            fill.setColor(ac != null && ac.bgColor != 0 ? ac.bgColor : Color.WHITE);
+            fill.setColor(ac != null && ac.bgColor() != 0 ? ac.bgColor() : Color.WHITE);
             canvas.drawRect(ml, mt, mr, mb, fill);
             canvas.drawRect(ml, mt, mr, mb, outline());
             CondFormat.Result mcf = cfAt(m[0], m[1]);
@@ -2483,7 +2483,7 @@ public class SpreadsheetView extends View {
             float al = clampPx(X(ac0)), at = clampPx(Y(ar0)), ar = clampPx(X(ac1 + 1)), ab = clampPx(Y(ar1 + 1));
             Cell ac = sheet.getIfPresent(anchorRow, anchorCol);
             CondFormat.Result acf = cfAt(anchorRow, anchorCol);
-            fill.setColor(ac != null && ac.bgColor != 0 ? ac.bgColor : Color.WHITE);
+            fill.setColor(ac != null && ac.bgColor() != 0 ? ac.bgColor() : Color.WHITE);
             canvas.drawRect(al + 2, at + 2, ar - 2, ab - 2, fill);
             if (acf != null) drawCfBackground(canvas, acf, al + 2, at + 2, ar - 2, ab - 2);
             if (acf != null) drawCellCf(canvas, ac, acf, al, at, ar - al, ab - at, ar);

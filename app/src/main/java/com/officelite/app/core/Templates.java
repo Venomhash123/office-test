@@ -23,9 +23,9 @@ public final class Templates {
     private static void header(Sheet s, int r, int c0, int c1) {
         for (int c = c0; c <= c1; c++) {
             Cell cell = s.get(r, c);
-            cell.bold = true;
-            cell.bgColor = 0xFFC8E6C9;
-            cell.border = true;
+            cell.bold(true);
+            cell.bgColor(0xFFC8E6C9);
+            cell.border(true);
             s.set(r, c, cell);
         }
     }
@@ -33,8 +33,8 @@ public final class Templates {
     private static void title(Sheet s, String text) {
         s.setRawContent(0, 0, text);
         Cell c = s.get(0, 0);
-        c.bold = true;
-        c.fontSize = 16;
+        c.bold(true);
+        c.fontSize(16);
         s.set(0, 0, c);
         s.rowHeights.put(0, 52f);
     }
@@ -68,7 +68,7 @@ public final class Templates {
                         "=SUM(D4:D" + (last + 1) + ")");
                 for (int c = 0; c < 4; c++) {
                     Cell cell = s.get(tot, c);
-                    cell.bold = true;
+                    cell.bold(true);
                     s.set(tot, c, cell);
                 }
                 money(s, 3, tot, 1);
@@ -95,11 +95,11 @@ public final class Templates {
                 }
                 row(s, 34, "Total", null, null, "=SUM(D4:D33)");
                 Cell t = s.get(34, 3);
-                t.bold = true;
+                t.bold(true);
                 t.format = CellFormat.CURRENCY;
                 s.set(34, 3, t);
                 Cell tl = s.get(34, 0);
-                tl.bold = true;
+                tl.bold(true);
                 s.set(34, 0, tl);
                 s.colWidths.put(0, 110f);
                 s.colWidths.put(1, 160f);
@@ -158,10 +158,10 @@ public final class Templates {
                 row(s, 18, "Total", null, null, "=D17+D18");
                 for (int r = 16; r <= 18; r++) {
                     Cell cl = s.get(r, 0);
-                    cl.bold = true;
+                    cl.bold(true);
                     s.set(r, 0, cl);
                     Cell cd = s.get(r, 3);
-                    cd.bold = true;
+                    cd.bold(true);
                     cd.format = CellFormat.CURRENCY;
                     s.set(r, 3, cd);
                 }

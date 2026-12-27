@@ -233,7 +233,7 @@ public final class FormatDialogs {
         };
         new AlertDialog.Builder(c).setTitle("Font").setAdapter(ad, (d, which) -> {
             final String n = which == 0 ? "" : fams[which];
-            h.apply(cell -> cell.fontName = n);
+            h.apply(cell -> cell.fontName(n));
         }).show();
     }
 
@@ -249,7 +249,7 @@ public final class FormatDialogs {
         new AlertDialog.Builder(c).setTitle("Orientation").setItems(ORIENT_NAMES, (d, which) -> {
             if (ORIENT_VALUES[which] >= 0) {
                 final int rot = ORIENT_VALUES[which];
-                h.apply(cell -> cell.rotation = rot);
+                h.apply(cell -> cell.rotation(rot));
                 afterChange.run();
                 return;
             }
@@ -260,7 +260,7 @@ public final class FormatDialogs {
                             int a = Integer.parseInt(e.getText().toString().trim());
                             if (a < -90 || a > 90) throw new NumberFormatException();
                             final int rot = a >= 0 ? a : 90 - a; // negative = clockwise: 90 + |a|
-                            h.apply(cell -> cell.rotation = rot);
+                            h.apply(cell -> cell.rotation(rot));
                             afterChange.run();
                         } catch (NumberFormatException ex) {
                             h.toast("Angle must be between \u221290 and 90");
@@ -381,7 +381,7 @@ public final class FormatDialogs {
     private static void setCode(Host h, final String code) {
         h.apply(cell -> {
             cell.format = CellFormat.CUSTOM;
-            cell.numFmt = code;
+            cell.numFmt(code);
         });
     }
 
@@ -426,7 +426,7 @@ public final class FormatDialogs {
                 case 0:
                     h.apply(cell -> {
                         cell.format = CellFormat.GENERAL;
-                        cell.numFmt = "";
+                        cell.numFmt("");
                     });
                     break;
                 case 1:
@@ -453,7 +453,7 @@ public final class FormatDialogs {
                 case 7:
                     h.apply(cell -> {
                         cell.format = CellFormat.TEXT;
-                        cell.numFmt = "";
+                        cell.numFmt("");
                     });
                     break;
                 default:
@@ -465,7 +465,7 @@ public final class FormatDialogs {
     private static void customFormat(final Host h) {
         final Context c = h.ctx();
         Cell a = h.active();
-        String start = a.format == CellFormat.CUSTOM && a.numFmt != null && !a.numFmt.isEmpty() ? a.numFmt : "#,##0.00";
+        String start = a.format == CellFormat.CUSTOM && a.numFmt() != null && !a.numFmt().isEmpty() ? a.numFmt() : "#,##0.00";
         LinearLayout col = column(c);
         final EditText e = input(c, start, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         col.addView(e);
@@ -501,7 +501,7 @@ public final class FormatDialogs {
             if (code.trim().isEmpty() || code.trim().equalsIgnoreCase("general")) {
                 h.apply(cell -> {
                     cell.format = CellFormat.GENERAL;
-                    cell.numFmt = "";
+                    cell.numFmt("");
                 });
             } else {
                 setCode(h, code);
@@ -556,9 +556,9 @@ public final class FormatDialogs {
                     t.setTextColor(Color.BLACK);
                     t.setTypeface(Typeface.DEFAULT, Typeface.ITALIC);
                 } else {
-                    t.setBackgroundColor(tpl.bgColor != 0 ? tpl.bgColor : Color.WHITE);
-                    t.setTextColor(tpl.textColor != 0 ? tpl.textColor : Color.BLACK);
-                    t.setTypeface(FontMap.get(tpl.fontName, tpl.bold, tpl.italic));
+                    t.setBackgroundColor(tpl.bgColor() != 0 ? tpl.bgColor() : Color.WHITE);
+                    t.setTextColor(tpl.textColor() != 0 ? tpl.textColor() : Color.BLACK);
+                    t.setTypeface(FontMap.get(tpl.fontName(), tpl.bold(), tpl.italic()));
                 }
                 return t;
             }
@@ -589,7 +589,7 @@ public final class FormatDialogs {
                     }
                     Cell snap = h.active().copy();
                     snap.rawContent = "";
-                    snap.styleName = "";
+                    snap.styleName("");
                     custom.put(n, snap);
                     saveCustom(c, custom);
                     h.restyle(n, snap);

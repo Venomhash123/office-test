@@ -278,12 +278,12 @@ public final class CondFormat {
     private static void merge(Result res, Cell f) {
         if (res.style == null) res.style = new Cell();
         Cell t = res.style;
-        if (t.bgColor == 0) t.bgColor = f.bgColor;
-        if (t.textColor == 0) t.textColor = f.textColor;
-        t.bold |= f.bold;
-        t.italic |= f.italic;
-        t.underline |= f.underline;
-        t.strike |= f.strike;
+        if (t.bgColor() == 0) t.bgColor(f.bgColor());
+        if (t.textColor() == 0) t.textColor(f.textColor());
+        t.bold(t.bold() | (f.bold()));
+        t.italic(t.italic() | (f.italic()));
+        t.underline(t.underline() | (f.underline()));
+        t.strike(t.strike() | (f.strike()));
         for (int i = 0; i < 4; i++) {
             if (t.sideStyle(i) == 0 && f.sideStyle(i) != 0) t.setSide(i, f.sideStyle(i), f.sideColor(i));
         }

@@ -151,22 +151,22 @@ public final class CondDialogs {
         Cell f = new Cell();
         switch (i) {
             case 0:
-                f.bgColor = 0xFFFFC7CE;
-                f.textColor = 0xFF9C0006;
+                f.bgColor(0xFFFFC7CE);
+                f.textColor(0xFF9C0006);
                 break;
             case 1:
-                f.bgColor = 0xFFFFEB9C;
-                f.textColor = 0xFF9C5700;
+                f.bgColor(0xFFFFEB9C);
+                f.textColor(0xFF9C5700);
                 break;
             case 2:
-                f.bgColor = 0xFFC6EFCE;
-                f.textColor = 0xFF006100;
+                f.bgColor(0xFFC6EFCE);
+                f.textColor(0xFF006100);
                 break;
             case 3:
-                f.bgColor = 0xFFFFC7CE;
+                f.bgColor(0xFFFFC7CE);
                 break;
             case 4:
-                f.textColor = 0xFF9C0006;
+                f.textColor(0xFF9C0006);
                 break;
             default:
                 for (int s = 0; s < 4; s++) f.setSide(s, 1, 0xFFFF0000);
@@ -186,18 +186,18 @@ public final class CondDialogs {
             }
             final Cell f = new Cell();
             FormatDialogs.pickColor(c, "Fill colour", "No fill", fill -> {
-                f.bgColor = fill;
+                f.bgColor(fill);
                 FormatDialogs.pickColor(c, "Text colour", "Automatic", text -> {
-                    f.textColor = text;
+                    f.textColor(text);
                     final boolean[] on = new boolean[4];
                     new AlertDialog.Builder(c).setTitle("Font style")
                             .setMultiChoiceItems(new String[]{"Bold", "Italic", "Underline", "Strikethrough"}, on,
                                     (dd, i, chk) -> on[i] = chk)
                             .setPositiveButton("OK", (dd, w) -> {
-                                f.bold = on[0];
-                                f.italic = on[1];
-                                f.underline = on[2];
-                                f.strike = on[3];
+                                f.bold(on[0]);
+                                f.italic(on[1]);
+                                f.underline(on[2]);
+                                f.strike(on[3]);
                                 cb.on(f);
                             }).setNegativeButton("Cancel", null).show();
                 });
@@ -490,8 +490,8 @@ public final class CondDialogs {
                 t.setTextSize(14);
                 if (pos < rules.size() && rules.get(pos).isStyleRule()) {
                     Cell f = rules.get(pos).fmt;
-                    t.setBackgroundColor(f.bgColor != 0 ? f.bgColor : Color.TRANSPARENT);
-                    t.setTextColor(f.textColor != 0 ? f.textColor : Color.BLACK);
+                    t.setBackgroundColor(f.bgColor() != 0 ? f.bgColor() : Color.TRANSPARENT);
+                    t.setTextColor(f.textColor() != 0 ? f.textColor() : Color.BLACK);
                 } else if (pos < rules.size() && rules.get(pos).type == CondRule.Type.DATA_BAR) {
                     t.setBackgroundColor((rules.get(pos).barColor & 0xFFFFFF) | 0x55000000);
                     t.setTextColor(Color.BLACK);

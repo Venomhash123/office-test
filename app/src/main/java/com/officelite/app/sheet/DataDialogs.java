@@ -374,7 +374,7 @@ public final class DataDialogs {
             Set<Integer> s = new java.util.LinkedHashSet<>();
             for (int cc = header ? blk[1] + 1 : blk[1]; cc <= blk[3]; cc++) {
                 Cell cell = sh.get(index, cc);
-                s.add(fill ? cell.bgColor : cell.textColor);
+                s.add(fill ? cell.bgColor() : cell.textColor());
             }
             out.addAll(s);
             return out;
@@ -397,7 +397,7 @@ public final class DataDialogs {
             Cell c = sh.getIfPresent(r, col);
             if (c == null || c.isEmpty()) continue;
             return c.isNumeric && !c.isBool && (c.format == CellFormat.DATE || c.format == CellFormat.TIME
-                    || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt)));
+                    || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt())));
         }
         return false;
     }

@@ -63,7 +63,7 @@ final class PivotXlsx {
 
     private static boolean isDateCell(Cell c) {
         return c.format == CellFormat.DATE || c.format == CellFormat.TIME
-                || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt));
+                || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt()));
     }
 
     private static V typed(Cell c) {

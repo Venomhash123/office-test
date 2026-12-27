@@ -286,7 +286,7 @@ public final class DataFilter {
                 return v >= p.lo && v < p.hi;
             }
             case K_COLOR:
-                return (cr.fill ? cell.bgColor : cell.textColor) == cr.color;
+                return (cr.fill ? cell.bgColor() : cell.textColor()) == cr.color;
             default:
                 return true;
         }
@@ -405,7 +405,7 @@ public final class DataFilter {
         Set<Integer> s = new LinkedHashSet<>();
         for (int r = r0; r <= r1; r++) {
             Cell c = sh.get(r, col);
-            s.add(fill ? c.bgColor : c.textColor);
+            s.add(fill ? c.bgColor() : c.textColor());
         }
         return new ArrayList<>(s);
     }

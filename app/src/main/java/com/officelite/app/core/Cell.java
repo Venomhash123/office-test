@@ -9,39 +9,298 @@ public class Cell {
 
     public String rawContent = "";
     public CellFormat format = CellFormat.GENERAL;
-    public boolean bold;
-    public boolean italic;
-    /** ARGB background colour; 0 means none. */
-    public int bgColor;
-    public boolean underline;
-    /** ARGB text colour; 0 means default (black). */
-    public int textColor;
-    /** Font size in points; 0 means the default (11). */
-    public int fontSize;
-    /** Horizontal alignment: 0 general, 1 left, 2 centre, 3 right. */
-    public int hAlign;
-    /** Legacy: thin black border on all four sides (side styles below override it). */
-    public boolean border;
-    /** Font family name as saved in the file ("" = default). */
-    public String fontName = "";
-    public boolean strike;
-    /** Vertical alignment: 0 default (middle), 1 top, 2 middle, 3 bottom. */
-    public int vAlign;
-    public boolean wrap;
-    /** Indent level 0..15. */
-    public int indent;
-    /** Excel textRotation: 0..90 counter-clockwise, 91..180 clockwise (90 + degrees), 255 stacked. */
-    public int rotation;
-    /** Side border styles: 0 none, 1 thin, 2 medium, 3 thick, 4 dashed, 5 dotted, 6 double. */
-    public int bTop, bLeft, bBottom, bRight;
-    /** Side border colours (ARGB); 0 = automatic (black). */
-    public int cTop, cLeft, cBottom, cRight;
-    /** Number format code used when format == CUSTOM. */
-    public String numFmt = "";
-    /** Name of the named cell style this cell is linked to ("" = none). */
-    public String styleName = "";
-    /** Protection: the cell can be edited on a protected sheet; its formula is not shown there. */
-    public boolean unlocked, formulaHidden;
+
+    /** Shared, interned formatting; null = default look (a plain data cell pays 4 bytes for its style). */
+    private CellStyle st;
+
+    public boolean bold() {
+        return st != null && st.bold;
+    }
+
+    public void bold(boolean v) {
+        if (bold() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.bold = v;
+        st = CellStyle.intern(n);
+    }
+
+    public boolean italic() {
+        return st != null && st.italic;
+    }
+
+    public void italic(boolean v) {
+        if (italic() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.italic = v;
+        st = CellStyle.intern(n);
+    }
+
+    public boolean underline() {
+        return st != null && st.underline;
+    }
+
+    public void underline(boolean v) {
+        if (underline() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.underline = v;
+        st = CellStyle.intern(n);
+    }
+
+    public boolean strike() {
+        return st != null && st.strike;
+    }
+
+    public void strike(boolean v) {
+        if (strike() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.strike = v;
+        st = CellStyle.intern(n);
+    }
+
+    public boolean wrap() {
+        return st != null && st.wrap;
+    }
+
+    public void wrap(boolean v) {
+        if (wrap() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.wrap = v;
+        st = CellStyle.intern(n);
+    }
+
+    public boolean border() {
+        return st != null && st.border;
+    }
+
+    public void border(boolean v) {
+        if (border() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.border = v;
+        st = CellStyle.intern(n);
+    }
+
+    public boolean unlocked() {
+        return st != null && st.unlocked;
+    }
+
+    public void unlocked(boolean v) {
+        if (unlocked() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.unlocked = v;
+        st = CellStyle.intern(n);
+    }
+
+    public boolean formulaHidden() {
+        return st != null && st.formulaHidden;
+    }
+
+    public void formulaHidden(boolean v) {
+        if (formulaHidden() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.formulaHidden = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int bgColor() {
+        return st == null ? 0 : st.bgColor;
+    }
+
+    public void bgColor(int v) {
+        if (bgColor() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.bgColor = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int textColor() {
+        return st == null ? 0 : st.textColor;
+    }
+
+    public void textColor(int v) {
+        if (textColor() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.textColor = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int fontSize() {
+        return st == null ? 0 : st.fontSize;
+    }
+
+    public void fontSize(int v) {
+        if (fontSize() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.fontSize = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int hAlign() {
+        return st == null ? 0 : st.hAlign;
+    }
+
+    public void hAlign(int v) {
+        if (hAlign() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.hAlign = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int vAlign() {
+        return st == null ? 0 : st.vAlign;
+    }
+
+    public void vAlign(int v) {
+        if (vAlign() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.vAlign = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int indent() {
+        return st == null ? 0 : st.indent;
+    }
+
+    public void indent(int v) {
+        if (indent() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.indent = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int rotation() {
+        return st == null ? 0 : st.rotation;
+    }
+
+    public void rotation(int v) {
+        if (rotation() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.rotation = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int bTop() {
+        return st == null ? 0 : st.bTop;
+    }
+
+    public void bTop(int v) {
+        if (bTop() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.bTop = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int bLeft() {
+        return st == null ? 0 : st.bLeft;
+    }
+
+    public void bLeft(int v) {
+        if (bLeft() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.bLeft = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int bBottom() {
+        return st == null ? 0 : st.bBottom;
+    }
+
+    public void bBottom(int v) {
+        if (bBottom() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.bBottom = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int bRight() {
+        return st == null ? 0 : st.bRight;
+    }
+
+    public void bRight(int v) {
+        if (bRight() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.bRight = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int cTop() {
+        return st == null ? 0 : st.cTop;
+    }
+
+    public void cTop(int v) {
+        if (cTop() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.cTop = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int cLeft() {
+        return st == null ? 0 : st.cLeft;
+    }
+
+    public void cLeft(int v) {
+        if (cLeft() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.cLeft = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int cBottom() {
+        return st == null ? 0 : st.cBottom;
+    }
+
+    public void cBottom(int v) {
+        if (cBottom() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.cBottom = v;
+        st = CellStyle.intern(n);
+    }
+
+    public int cRight() {
+        return st == null ? 0 : st.cRight;
+    }
+
+    public void cRight(int v) {
+        if (cRight() == v) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.cRight = v;
+        st = CellStyle.intern(n);
+    }
+
+    public String fontName() {
+        return st == null ? "" : st.fontName;
+    }
+
+    public void fontName(String v) {
+        if (v == null) v = "";
+        if (fontName().equals(v)) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.fontName = v;
+        st = CellStyle.intern(n);
+    }
+
+    public String numFmt() {
+        return st == null ? "" : st.numFmt;
+    }
+
+    public void numFmt(String v) {
+        if (v == null) v = "";
+        if (numFmt().equals(v)) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.numFmt = v;
+        st = CellStyle.intern(n);
+    }
+
+    public String styleName() {
+        return st == null ? "" : st.styleName;
+    }
+
+    public void styleName(String v) {
+        if (v == null) v = "";
+        if (styleName().equals(v)) return;
+        CellStyle n = st == null ? new CellStyle() : st.copy();
+        n.styleName = v;
+        st = CellStyle.intern(n);
+    }
 
     // Derived state
     public double computedNumber = 0;
@@ -67,14 +326,6 @@ public class Cell {
 
     public Cell copy() {
         Cell c = new Cell(this.rawContent);
-        c.format = format;
-        c.bold = bold;
-        c.italic = italic;
-        c.bgColor = bgColor;
-        c.underline = underline;
-        c.textColor = textColor;
-        c.fontSize = fontSize;
-        c.hAlign = hAlign;
         c.copyStyleFrom(this);
         c.computedNumber = computedNumber;
         c.isNumeric = isNumeric;
@@ -94,13 +345,7 @@ public class Cell {
     }
 
     public boolean sameStyle(Cell o) {
-        return format == o.format && bold == o.bold && italic == o.italic && bgColor == o.bgColor
-                && underline == o.underline && textColor == o.textColor && fontSize == o.fontSize
-                && hAlign == o.hAlign && border == o.border && fontName.equals(o.fontName) && strike == o.strike
-                && vAlign == o.vAlign && wrap == o.wrap && indent == o.indent && rotation == o.rotation
-                && bTop == o.bTop && bLeft == o.bLeft && bBottom == o.bBottom && bRight == o.bRight
-                && cTop == o.cTop && cLeft == o.cLeft && cBottom == o.cBottom && cRight == o.cRight
-                && numFmt.equals(o.numFmt) && styleName.equals(o.styleName);
+        return format == o.format && st == o.st;
     }
 
     public boolean isEmpty() {
@@ -113,77 +358,49 @@ public class Cell {
     }
 
     public boolean hasStyle() {
-        return format != CellFormat.GENERAL || bold || italic || bgColor != 0 || underline || textColor != 0
-                || fontSize != 0 || hAlign != 0 || border || !fontName.isEmpty() || strike || vAlign != 0
-                || wrap || indent != 0 || rotation != 0 || bTop != 0 || bLeft != 0 || bBottom != 0 || bRight != 0
-                || !styleName.isEmpty() || unlocked || formulaHidden;
+        return format != CellFormat.GENERAL || st != null;
     }
 
     public void copyStyleFrom(Cell o) {
         format = o.format;
-        bold = o.bold;
-        italic = o.italic;
-        bgColor = o.bgColor;
-        underline = o.underline;
-        textColor = o.textColor;
-        fontSize = o.fontSize;
-        hAlign = o.hAlign;
-        border = o.border;
-        fontName = o.fontName;
-        strike = o.strike;
-        vAlign = o.vAlign;
-        wrap = o.wrap;
-        indent = o.indent;
-        rotation = o.rotation;
-        bTop = o.bTop;
-        bLeft = o.bLeft;
-        bBottom = o.bBottom;
-        bRight = o.bRight;
-        cTop = o.cTop;
-        cLeft = o.cLeft;
-        cBottom = o.cBottom;
-        cRight = o.cRight;
-        numFmt = o.numFmt;
-        styleName = o.styleName;
-        unlocked = o.unlocked;
-        formulaHidden = o.formulaHidden;
+        st = o.st;
     }
 
     /** Effective border style of a side (0 top, 1 left, 2 bottom, 3 right) including the legacy flag. */
     public int sideStyle(int side) {
-        int st = side == 0 ? bTop : side == 1 ? bLeft : side == 2 ? bBottom : bRight;
-        return st != 0 ? st : (border ? 1 : 0);
+        int s = side == 0 ? bTop() : side == 1 ? bLeft() : side == 2 ? bBottom() : bRight();
+        return s != 0 ? s : (border() ? 1 : 0);
     }
 
     public int sideColor(int side) {
-        return side == 0 ? cTop : side == 1 ? cLeft : side == 2 ? cBottom : cRight;
+        return side == 0 ? cTop() : side == 1 ? cLeft() : side == 2 ? cBottom() : cRight();
     }
 
     public void setSide(int side, int style, int color) {
         if (side == 0) {
-            bTop = style;
-            cTop = color;
+            bTop(style);
+            cTop(color);
         } else if (side == 1) {
-            bLeft = style;
-            cLeft = color;
+            bLeft(style);
+            cLeft(color);
         } else if (side == 2) {
-            bBottom = style;
-            cBottom = color;
+            bBottom(style);
+            cBottom(color);
         } else {
-            bRight = style;
-            cRight = color;
+            bRight(style);
+            cRight(color);
         }
     }
 
     /** Folds the legacy all-sides flag into explicit side styles. */
     public void normalizeBorder() {
-        if (!border) return;
+        if (!border()) return;
         for (int i = 0; i < 4; i++) {
-            if (sideStyle(i) == 1 && (i == 0 ? bTop : i == 1 ? bLeft : i == 2 ? bBottom : bRight) == 0) {
+            if (sideStyle(i) == 1 && (i == 0 ? bTop() : i == 1 ? bLeft() : i == 2 ? bBottom() : bRight()) == 0) {
                 setSide(i, 1, sideColor(i));
             }
         }
-        border = false;
+        border(false);
     }
 
     /** What the grid shows for this cell. */

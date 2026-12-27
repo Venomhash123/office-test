@@ -442,7 +442,7 @@ public class FormulaEngine {
 
     private static boolean isDateLike(Cell c) {
         return c.format == CellFormat.DATE || c.format == CellFormat.TIME
-                || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt));
+                || (c.format == CellFormat.CUSTOM && NumFmt.isDateCode(c.numFmt()));
     }
 
     private void applyError(Cell cell, String code) {
@@ -951,7 +951,7 @@ public class FormulaEngine {
 
     /** Display text of a number using the cell's number format. */
     public static String formatCell(double value, Cell cell) {
-        if (cell.format == CellFormat.CUSTOM) return NumFmt.format(value, cell.numFmt);
+        if (cell.format == CellFormat.CUSTOM) return NumFmt.format(value, cell.numFmt());
         return formatNumber(value, cell.format);
     }
 
