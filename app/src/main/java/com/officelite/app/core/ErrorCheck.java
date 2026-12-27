@@ -220,7 +220,7 @@ public final class ErrorCheck {
         Cell cell = s.getIfPresent(r, c);
         if (cell == null || cell.error == null) return "";
         String e = cell.error;
-        String formula = cell.isFormula() ? cell.rawContent : "";
+        String formula = cell.isFormula() && !(s.protection != null && cell.formulaHidden()) ? cell.rawContent : "";
         switch (e) {
             case "#DIV/0!":
                 return "#DIV/0! - the formula divides by zero or by an empty cell. Check that the divisor is not 0 or blank, or write =IFERROR(" + strip(formula) + ", 0).";

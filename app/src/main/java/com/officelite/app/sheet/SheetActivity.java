@@ -2308,6 +2308,11 @@ public class SheetActivity extends AppCompatActivity {
                 }
             }
         } else {
+            Cell tc = grid.getSheet().getIfPresent(grid.getActiveRow(), grid.getActiveCol());
+            if (precedents && com.officelite.app.core.FindReplace.hiddenFormula(grid.getSheet(), tc)) {
+                toast("The formula of this cell is hidden by sheet protection.");
+                return;
+            }
             traceArrows.clear();
             seeds.add(new int[]{workbook.sheets.indexOf(grid.getSheet()), grid.getActiveRow(), grid.getActiveCol()});
         }

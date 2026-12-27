@@ -132,7 +132,9 @@ public final class FindReplace {
             for (Long k : orderedKeys(s)) {
                 int r = Sheet.rowOf(k), c = Sheet.colOf(k);
                 if (!inSelection(r, c)) continue;
-                if (matches(p, s.getIfPresent(r, c))) out.add(new Hit(s, r, c));
+                Cell cc = s.getIfPresent(r, c);
+                // formulas hidden by sheet protection are searched by their value only, so the search cannot reveal them
+                if (hiddenFormula(s, cc) ? textMatches(p, cc.displayText()) : matches(p, cc)) out.add(new Hit(s, r, c));
             }
         }
         return out;
@@ -187,11 +189,16 @@ public final class FindReplace {
         return out.equals(raw) ? null : out;
     }
 
+    /** A formula that the protection of its sheet keeps hidden. */
+    public static boolean hiddenFormula(Sheet s, Cell c) {
+        return s != null && c != null && s.protection != null && c.formulaHidden() && c.isFormula();
+    }
+
     /** Replaces in one cell. Returns true when it changed. */
     public boolean replaceAt(Hit h) {
         Cell c = h.sheet.getIfPresent(h.row, h.col);
         String n = replaced(c);
-        if (n == null || !h.sheet.canEdit(h.row, h.col)) return false;
+        if (n == null || !h.sheet.canEdit(h.row, h.col) || hiddenFormula(h.sheet, c)) return false;
         h.sheet.setRawContent(h.row, h.col, n);
         return true;
     }

@@ -290,7 +290,7 @@ final class FindDialog {
         prepare(f, () -> {
             Sheet s = host.sheet();
             Cell cur = s.getIfPresent(host.row(), host.col());
-            if (f.matches(f.pattern(), cur) && f.replaced(cur) != null) {
+            if (f.matches(f.pattern(), cur) && f.replaced(cur) != null && !FindReplace.hiddenFormula(s, cur)) {
                 if (!s.canEdit(host.row(), host.col())) {
                     status.setText("This cell is locked");
                 } else {
@@ -333,7 +333,7 @@ final class FindDialog {
             for (int i = 0; i < shown; i++) {
                 FindReplace.Hit h = hits.get(i);
                 Cell c = h.sheet.getIfPresent(h.row, h.col);
-                String t = c == null ? "" : (f.inFormulas ? c.rawContent : c.displayText());
+                String t = c == null ? "" : (f.inFormulas && !FindReplace.hiddenFormula(h.sheet, c) ? c.rawContent : c.displayText());
                 if (t.length() > 60) t = t.substring(0, 60) + "\u2026";
                 rows[i] = (f.scope == FindReplace.WORKBOOK ? h.sheet.name + "!" : "") + Sheet.cellRef(h.row, h.col) + "   " + t.replace('\n', ' ');
             }

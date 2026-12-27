@@ -242,3 +242,8 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - Ignored errors are saved in the .xlsx (`<ignoredErrors>`, same as Excel) and read back; circular-reference paths also follow loops through large ranges.
 
 - Crash-recovery drafts (saved when the app goes to the background with unsaved changes) are OFF by default; nothing is saved automatically. `Draft.setEnabled` switches them on.
+
+## Protection (item 14)
+
+- Protect sheet with optional password (Excel-compatible hash, so a password set in Excel is checked here and the other way round) and per-action permissions; Protect workbook (structure) with password; Lock/Unlock cells; Hide formulas (hidden formulas are not shown in the formula bar, and Find, Replace, Trace precedents and error messages do not reveal them). Review tab. Tested by T42.
+- The password is a deterrent against accidental edits, not encryption (the Excel hash is weak by design).
