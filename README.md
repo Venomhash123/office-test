@@ -203,3 +203,4 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - Opening a file keeps the "Preparing" dialog until the first frame is drawn, so no empty sheet flash.
 - Two-finger gestures never open the cell editor; after a pinch the remaining finger scrolls the sheet.
 - Frozen panes: selection, active cell and fill handle are drawn only inside the pane they belong to.
+- Dragging along row numbers / column letters selects several whole rows / columns immediately; a press-and-hold of about 0.23 s on a cell starts range selection that follows the finger.

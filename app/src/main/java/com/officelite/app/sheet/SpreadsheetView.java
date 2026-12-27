@@ -366,6 +366,8 @@ public class SpreadsheetView extends View {
                 snapDone = false;
                 downX = e.getX();
                 downY = e.getY();
+                uiHandler.removeCallbacks(quickPress);
+                if (e.getX() > headerW && e.getY() > headerH) uiHandler.postDelayed(quickPress, 230);
                 resizingCol = headerColBorderAt(e.getX(), e.getY());
                 resizingRow = resizingCol >= 0 ? -1 : headerRowBorderAt(e.getX(), e.getY());
                 resizePushed = false;
@@ -376,6 +378,26 @@ public class SpreadsheetView extends View {
 
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
+                if (Math.hypot(e2.getX() - downX, e2.getY() - downY) > 8 * density) uiHandler.removeCallbacks(quickPress);
+                if (resizingCol < 0 && resizingRow < 0 && e1 != null && sheet != null) {
+                    // dragging along the row / column numbers selects several whole rows / columns right away
+                    if (e1.getX() < headerW && e1.getY() > headerH) {
+                        int r0 = rowAt(e1.getY()), r1 = rowAt(Math.max(e2.getY(), headerH));
+                        autoScrollNear(headerW + 1, e2.getY());
+                        beginHeaderDrag();
+                        anchorRow = r0; curRow = r1; anchorCol = 0; curCol = sheet.colCount - 1;
+                        invalidate(); notifySelection();
+                        return true;
+                    }
+                    if (e1.getY() < headerH && e1.getX() > headerW) {
+                        int c0 = colAt(e1.getX()), c1 = colAt(Math.max(e2.getX(), headerW));
+                        autoScrollNear(e2.getX(), headerH + 1);
+                        beginHeaderDrag();
+                        anchorCol = c0; curCol = c1; anchorRow = 0; curRow = sheet.rowCount - 1;
+                        invalidate(); notifySelection();
+                        return true;
+                    }
+                }
                 if (resizingCol >= 0) {
                     pushOnce();
                     resizeColumnBy(resizingCol, -dx);
@@ -451,6 +473,7 @@ public class SpreadsheetView extends View {
 
             @Override
             public void onLongPress(MotionEvent e) {
+                if (dragSelecting) return;
                 if (floatLayer != null && floatLayer.any() && permits(SheetProtection.OBJECTS) && e.getX() > headerW && e.getY() > headerH && floatLayer.longPress(e.getX(), e.getY())) {
                     invalidate();
                     return;
@@ -1660,6 +1683,29 @@ public class SpreadsheetView extends View {
         }
     }
 
+    private boolean headerDragStarted;
+
+    private void beginHeaderDrag() {
+        if (!headerDragStarted) {
+            headerDragStarted = true;
+            beginNewSelection();
+        }
+    }
+
+    private final Runnable quickPress = new Runnable() {
+        @Override
+        public void run() {
+            if (sheet == null || dragSelecting || multiTouch || scaleDetector.isInProgress()) return;
+            if (resizingCol >= 0 || resizingRow >= 0) return;
+            if (floatLayer != null && floatLayer.any()) return;
+            startDragSelect(downX, downY);
+            pressRow = curRow;
+            pressCol = curCol;
+            pressX = downX;
+            pressY = downY;
+        }
+    };
+
     private void startDragSelect(float x, float y) {
         if (sheet == null || x < headerW || y < headerH) return;
         beginNewSelection();
@@ -1834,7 +1880,9 @@ public class SpreadsheetView extends View {
         int a = ev.getActionMasked();
         if (a == MotionEvent.ACTION_DOWN) {
             touching = true;
+            headerDragStarted = false;
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+            uiHandler.removeCallbacks(quickPress);
             touching = false;
             snapDone = false;
             postInvalidateOnAnimation();
