@@ -984,6 +984,22 @@ public class XlsxWriter {
             for (int b : p.colBreaks) sb.append("<brk id=\"").append(b + 1).append("\" max=\"1048575\" man=\"1\"/>");
             sb.append("</colBreaks>");
         }
+        if (!sh.ignoredChecks.isEmpty()) {
+            StringBuilder ig = new StringBuilder();
+            for (java.util.Map.Entry<Long, Integer> e : sh.ignoredChecks.entrySet()) {
+                int m = e.getValue();
+                if ((m & (ErrorCheck.EVAL_ERROR | ErrorCheck.TEXT_NUMBER | ErrorCheck.INCONSISTENT | ErrorCheck.OMITTED | ErrorCheck.UNLOCKED | ErrorCheck.EMPTY_REF)) == 0) continue;
+                ig.append("<ignoredError sqref=\"").append(Sheet.cellRef(Sheet.rowOf(e.getKey()), Sheet.colOf(e.getKey()))).append("\"");
+                if ((m & ErrorCheck.EVAL_ERROR) != 0) ig.append(" evalError=\"1\"");
+                if ((m & ErrorCheck.INCONSISTENT) != 0) ig.append(" formula=\"1\"");
+                if ((m & ErrorCheck.OMITTED) != 0) ig.append(" formulaRange=\"1\"");
+                if ((m & ErrorCheck.UNLOCKED) != 0) ig.append(" unlockedFormula=\"1\"");
+                if ((m & ErrorCheck.TEXT_NUMBER) != 0) ig.append(" numberStoredAsText=\"1\"");
+                if ((m & ErrorCheck.EMPTY_REF) != 0) ig.append(" emptyCellReference=\"1\"");
+                ig.append("/>");
+            }
+            if (ig.length() > 0) sb.append("<ignoredErrors>").append(ig).append("</ignoredErrors>");
+        }
     }
 
     private String workbookRels(int n) {

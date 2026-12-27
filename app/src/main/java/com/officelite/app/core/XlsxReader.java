@@ -1593,6 +1593,30 @@ public class XlsxReader {
         if (of.getLength() > 0) p.footer = of.item(0).getTextContent();
         readBreaks(doc, "rowBreaks", p.rowBreaks);
         readBreaks(doc, "colBreaks", p.colBreaks);
+        NodeList ie = byTag(doc, "ignoredError");
+        for (int i = 0; i < ie.getLength(); i++) {
+            Element e = (Element) ie.item(i);
+            int m = 0;
+            if (isTrue(e.getAttribute("evalError"))) m |= ErrorCheck.EVAL_ERROR;
+            if (isTrue(e.getAttribute("formula"))) m |= ErrorCheck.INCONSISTENT;
+            if (isTrue(e.getAttribute("formulaRange"))) m |= ErrorCheck.OMITTED;
+            if (isTrue(e.getAttribute("unlockedFormula"))) m |= ErrorCheck.UNLOCKED;
+            if (isTrue(e.getAttribute("numberStoredAsText"))) m |= ErrorCheck.TEXT_NUMBER;
+            if (isTrue(e.getAttribute("emptyCellReference"))) m |= ErrorCheck.EMPTY_REF;
+            if (m == 0) continue;
+            for (String part : e.getAttribute("sqref").split("\\s+")) {
+                if (part.isEmpty()) continue;
+                int[][] rg = parseRange(part);
+                if (rg == null) continue;
+                long cells = (long) (rg[1][0] - rg[0][0] + 1) * (rg[1][1] - rg[0][1] + 1);
+                if (cells > 100000) continue;
+                for (int rr = rg[0][0]; rr <= rg[1][0]; rr++)
+                    for (int cc = rg[0][1]; cc <= rg[1][1]; cc++) {
+                        Integer old = sheet.ignoredChecks.get(Sheet.key(rr, cc));
+                        sheet.ignoredChecks.put(Sheet.key(rr, cc), (old == null ? 0 : old) | m);
+                    }
+            }
+        }
     }
 
     /** Reads 'Sheet'!$A:$B,'Sheet'!$1:$3 into print title columns / rows. */

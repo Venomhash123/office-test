@@ -238,3 +238,5 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 - **Error checking rules (green triangle):** formula error, circular reference, number stored as text, inconsistent formula, formula omitting adjacent cells, unlocked formula cell, formula referring to empty cells (off by default). Rules are switched in Formulas > "Error rules…". Formulas > "Error checking…" steps through all problems with Fix / Ignore / Next / Previous.
 - **Friendly messages while typing:** a formula with a missing quote or bracket, unknown function or wrong argument count is explained before it is stored ("Edit" or "Enter anyway").
 - Core: `ErrorCheck`, `FormulaCheck` (tested by T41); UI: `ErrorDialogs`, green marks in `SpreadsheetView`.
+
+- Ignored errors are saved in the .xlsx (`<ignoredErrors>`, same as Excel) and read back; circular-reference paths also follow loops through large ranges.

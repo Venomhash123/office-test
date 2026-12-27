@@ -290,7 +290,25 @@ public final class ErrorCheck {
             if (l.sheet < 0 || l.sheet >= wb.sheets.size()) continue;
             Sheet ts = wb.sheets.get(l.sheet);
             long area = (long) (l.r1 - l.r0 + 1) * (l.c1 - l.c0 + 1);
-            if (area > 400) continue; // big ranges: skip (a loop through them is rare and expensive to follow)
+            if (area > 400) {
+                // big range: the loop closes when it holds the start cell; otherwise follow only the formula cells inside it
+                if (ts == home && hr >= l.r0 && hr <= l.r1 && hc >= l.c0 && hc <= l.c1) {
+                    path.add(label(wb, home, ts, hr, hc));
+                    return true;
+                }
+                for (Long k : ts.snapshotKeys()) {
+                    int rr = Sheet.rowOf(k), cc = Sheet.colOf(k);
+                    if (rr < l.r0 || rr > l.r1 || cc < l.c0 || cc > l.c1) continue;
+                    Cell x = ts.getIfPresent(rr, cc);
+                    if (x == null || !x.isFormula()) continue;
+                    String key = System.identityHashCode(ts) + ":" + rr + ":" + cc;
+                    if (!seen.add(key)) continue;
+                    path.add(label(wb, home, ts, rr, cc));
+                    if (dfs(wb, home, hr, hc, ts, rr, cc, path, seen, depth + 1)) return true;
+                    path.remove(path.size() - 1);
+                }
+                continue;
+            }
             for (int rr = l.r0; rr <= l.r1; rr++) {
                 for (int cc = l.c0; cc <= l.c1; cc++) {
                     path.add(label(wb, home, ts, rr, cc));
