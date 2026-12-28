@@ -260,7 +260,9 @@ public class XlsxReader {
                 parsed = parseBigSheet(zf, file, path, name, shared, wb, !hiddenSheet && !firstShown);
                 if (!hiddenSheet) firstShown = true;
             } else {
-                parsed = parseSheet(name, entryBytes(zf, path), shared);
+                byte[] sheetXml = entryBytes(zf, path);
+                parsed = parseSheet(name, sheetXml, shared);
+                readLinksAndScenarios(zf, path, parsed, sheetXml);
                 if (!hiddenSheet) firstShown = true;
             }
             String state = se.getAttribute("state");
@@ -387,6 +389,70 @@ public class XlsxReader {
             return b.parse(new ByteArrayInputStream(xml));
         } catch (Exception e) {
             throw new IOException("Malformed XML in .xlsx: " + e.getMessage(), e);
+        }
+    }
+
+    /** Hyperlinks and scenarios of a (not huge) sheet; anything unreadable is skipped. */
+    private void readLinksAndScenarios(ZipFile zf, String path, Sheet sheet, byte[] xml) {
+        try {
+            String text = new String(xml, java.nio.charset.StandardCharsets.UTF_8);
+            int h0 = text.indexOf("<hyperlinks"), s0 = text.indexOf("<scenarios");
+            if (h0 < 0 && s0 < 0) return;
+            if (h0 >= 0) {
+                int h1 = text.indexOf("</hyperlinks>", h0);
+                if (h1 > 0) {
+                    Map<String, String> rels = new HashMap<>();
+                    int slash = path.lastIndexOf('/');
+                    String relPath = path.substring(0, slash + 1) + "_rels/" + path.substring(slash + 1) + ".rels";
+                    if (zf.getEntry(relPath) != null) rels = parseRels(entryBytes(zf, relPath));
+                    Document d = parseXml(("<x>" + text.substring(h0, h1 + 13) + "</x>").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    NodeList hl = byTag(d, "hyperlink");
+                    for (int i = 0; i < hl.getLength() && i < 20000; i++) {
+                        Element e = (Element) hl.item(i);
+                        int[] a = parseRef(e.getAttribute("ref").split(":")[0]);
+                        if (a == null) continue;
+                        String tip = e.getAttribute("tooltip");
+                        String loc = e.getAttribute("location");
+                        String rid = e.getAttribute("r:id");
+                        if (rid.isEmpty()) {
+                            org.w3c.dom.NamedNodeMap at = e.getAttributes();
+                            for (int k = 0; k < at.getLength(); k++) if (at.item(k).getNodeName().endsWith(":id")) rid = at.item(k).getNodeValue();
+                        }
+                        CellLink link = null;
+                        if (!rid.isEmpty() && rels.get(rid) != null) {
+                            link = new CellLink(rels.get(rid), false, tip);
+                            if (!loc.isEmpty() && !link.target.contains("#")) link.target += "#" + loc;
+                        } else if (!loc.isEmpty()) {
+                            link = new CellLink(loc.replace("$", ""), true, tip);
+                        }
+                        if (link != null) sheet.links.put(Sheet.key(a[0], a[1]), link);
+                    }
+                }
+            }
+            if (s0 >= 0) {
+                int s1 = text.indexOf("</scenarios>", s0);
+                if (s1 > 0) {
+                    Document d = parseXml(("<x>" + text.substring(s0, s1 + 12) + "</x>").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    NodeList sl = byTag(d, "scenario");
+                    for (int i = 0; i < sl.getLength(); i++) {
+                        Element e = (Element) sl.item(i);
+                        Scenario sc = new Scenario();
+                        sc.name = e.getAttribute("name");
+                        sc.comment = e.getAttribute("comment");
+                        NodeList ic = e.getElementsByTagName("inputCells");
+                        for (int k = 0; k < ic.getLength(); k++) {
+                            Element c = (Element) ic.item(k);
+                            int[] a = parseRef(c.getAttribute("r"));
+                            if (a == null) continue;
+                            sc.cells.add(a);
+                            sc.values.add(c.getAttribute("val"));
+                        }
+                        if (!sc.cells.isEmpty()) sheet.scenarios.add(sc);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // links and scenarios are optional
         }
     }
 
@@ -664,6 +730,7 @@ public class XlsxReader {
         final int cols = Math.max(Workbook.MAX_COLS, dimCol + 1);
         final Sheet sheet = new Sheet(name == null || name.isEmpty() ? "Sheet" : name, rows, cols);
         finishMeta(doc, sheet, rows, cols);
+        readLinksAndScenarios(zf, path, sheet, sp.meta);
         sheet.reserveCells((int) Math.min(8_000_000L, sp.dataBytes / 40));
         final List<String> sst = shared;
         final Runnable loader = () -> {

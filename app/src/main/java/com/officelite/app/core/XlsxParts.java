@@ -38,6 +38,18 @@ final class XlsxParts {
         return id;
     }
 
+    /** External relationship from a sheet (hyperlink target, TargetMode=External); returns its id. */
+    String sheetRelExternal(int sheet, String type, String target) {
+        List<String[]> l = sheetRels.get(sheet);
+        if (l == null) {
+            l = new ArrayList<>();
+            sheetRels.put(sheet, l);
+        }
+        String id = "rId" + (l.size() + 1);
+        l.add(new String[]{id, type, target, "External"});
+        return id;
+    }
+
     /** Relationship from the workbook; returns its id. */
     String workbookRel(String type, String target) {
         String id = "rId" + (sheets + 2 + workbookRels.size());
@@ -67,7 +79,9 @@ final class XlsxParts {
         StringBuilder sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
                 + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
         for (String[] r : rels) {
-            sb.append("<Relationship Id=\"").append(r[0]).append("\" Type=\"").append(r[1]).append("\" Target=\"").append(r[2]).append("\"/>");
+            sb.append("<Relationship Id=\"").append(r[0]).append("\" Type=\"").append(r[1]).append("\" Target=\"").append(r[2]).append("\"");
+            if (r.length > 3) sb.append(" TargetMode=\"").append(r[3]).append("\"");
+            sb.append("/>");
         }
         return sb.append("</Relationships>").toString();
     }

@@ -109,8 +109,12 @@ public class SpreadsheetView extends View {
         }
     }
 
-    public static final int TB_CUT = 0, TB_COPY = 1, TB_PASTE = 2, TB_CLEAR = 3, TB_MORE = 4;
-    private static final String[] TB_LABELS = {"Cut", "Copy", "Paste", "Clear", "More"};
+    public static final int TB_CUT = 0, TB_COPY = 1, TB_PASTE = 2, TB_PASTE_VALUES = 3, TB_PASTE_SPECIAL = 4, TB_CLEAR = 5,
+            TB_PAINTER = 6, TB_FILL_DOWN = 7, TB_SUM = 8, TB_MORE = 9;
+    private static final String[] TB_LABELS = {"Cut", "Copy", "Paste", "Values", "Special", "Clear", "Painter", "Fill \u2193", "\u03A3 Sum", "More"};
+    private static final int TB_COLS = 5;
+    /** True while the Format Painter holds a copied format: its button then reads "Paint". */
+    public boolean painterArmed;
 
     public static final float MIN_ZOOM = 0.1f, MAX_ZOOM = 4f;
     public static final float DEF_COL_DP = 100f, DEF_ROW_DP = 38f;
@@ -282,7 +286,7 @@ public class SpreadsheetView extends View {
     private int toolbarDown = -1, dragHandle;
     private float midX, midY, swipeX;
     private int lastPointers;
-    private final RectF[] tbRects = new RectF[5];
+    private final RectF[] tbRects = new RectF[10];
     private int lastNotifyRow = -1, lastNotifyCol = -1;
     private GestureDetector detector;
     private ScaleGestureDetector scaleDetector;
@@ -1805,29 +1809,40 @@ public class SpreadsheetView extends View {
 
     private void drawToolbar(Canvas canvas) {
         for (int i = 0; i < tbRects.length; i++) tbRects[i] = null;
-        float bw = 62 * density, bh = 40 * density, total = bw * TB_LABELS.length;
+        int nrows = (TB_LABELS.length + TB_COLS - 1) / TB_COLS;
+        float bw = 62 * density, bh = 40 * density, total = bw * TB_COLS, totalH = bh * nrows;
         float selL = Math.max(headerW, X(selMinCol())), selR = Math.min(getWidth(), X(selMaxCol() + 1));
         float selT = Y(selMinRow()), selB = Y(selMaxRow() + 1);
         if (selB < headerH || selT > getHeight() || selR <= selL) return;
         float left = Math.max(4 * density, Math.min(getWidth() - total - 4 * density, (selL + selR) / 2f - total / 2f));
-        float top = selT - bh - 22 * density;
-        if (top < headerH + 2 * density) top = Math.min(getHeight() - bh - 4 * density, selB + 30 * density);
+        float top = selT - totalH - 22 * density;
+        if (top < headerH + 2 * density) top = Math.min(getHeight() - totalH - 4 * density, selB + 30 * density);
         fill.setColor(Color.argb(60, 0, 0, 0));
-        canvas.drawRoundRect(new RectF(left + 2 * density, top + 3 * density, left + total + 2 * density, top + bh + 3 * density), 10 * density, 10 * density, fill);
+        canvas.drawRoundRect(new RectF(left + 2 * density, top + 3 * density, left + total + 2 * density, top + totalH + 3 * density), 10 * density, 10 * density, fill);
         fill.setColor(Color.rgb(32, 33, 36));
-        canvas.drawRoundRect(new RectF(left, top, left + total, top + bh), 10 * density, 10 * density, fill);
-        text.setTextSize(14 * density);
+        canvas.drawRoundRect(new RectF(left, top, left + total, top + totalH), 10 * density, 10 * density, fill);
+        text.setTextSize(13 * density);
         text.setFakeBoldText(false);
+        text.setUnderlineText(false);
         text.setColor(Color.WHITE);
         for (int i = 0; i < TB_LABELS.length; i++) {
-            float x = left + i * bw;
-            tbRects[i] = new RectF(x, top, x + bw, top + bh);
-            if (i == toolbarDown) {
-                fill.setColor(Color.argb(90, 255, 255, 255));
+            float x = left + (i % TB_COLS) * bw, y = top + (i / TB_COLS) * bh;
+            tbRects[i] = new RectF(x, y, x + bw, y + bh);
+            boolean armed = i == TB_PAINTER && painterArmed;
+            if (i == toolbarDown || armed) {
+                fill.setColor(armed ? Color.argb(160, 26, 115, 232) : Color.argb(90, 255, 255, 255));
                 canvas.drawRoundRect(tbRects[i], 10 * density, 10 * density, fill);
             }
-            canvas.drawText(TB_LABELS[i], x + bw / 2f - text.measureText(TB_LABELS[i]) / 2f, top + bh / 2f + 5 * density, text);
+            String lb = armed ? "Paint" : TB_LABELS[i];
+            canvas.drawText(lb, x + bw / 2f - text.measureText(lb) / 2f, y + bh / 2f + 5 * density, text);
         }
+    }
+
+    /** Shows the floating toolbar for the current selection (used while the Format Painter waits for a target). */
+    public void showSelectionToolbar() {
+        if (sheet == null || readOnly) return;
+        toolbarOn = true;
+        invalidate();
     }
 
     /** Hides the floating toolbar and the range handles. */
@@ -2440,6 +2455,15 @@ public class SpreadsheetView extends View {
         return cell.displayText();
     }
 
+    /** Cells with a hyperlink are drawn blue and underlined (unless they have their own text colour). */
+    private Cell linkStyle(int r, int c, Cell cell) {
+        if (sheet.links.isEmpty() || cell == null || cell.isEmpty() || !sheet.links.containsKey(Sheet.key(r, c))) return cell;
+        Cell e = cell.copy();
+        if (e.textColor() == 0) e.textColor(0xFF1155CC);
+        e.underline(true);
+        return e;
+    }
+
     /** Draws one cell's text inside [left, left+cw) x [top, top+ch); rightLimit allows text to overflow. */
     private void drawCellText(Canvas canvas, Cell cell, float left, float top, float cw, float ch, float rightLimit) {
         if (cell.isEmpty()) return;
@@ -2685,8 +2709,9 @@ public class SpreadsheetView extends View {
                 if (coveredBy(vm, r, c)) continue;
                 float left = cx[c - firstCol], cw = cx[c - firstCol + 1] - left;
                 if (cw <= 0) continue;
-                if (cf != null) drawCellCf(canvas, cell, cf, left, top, cw, ch, overflowLimit(r, c, w));
-                else if (!cell.isEmpty()) drawCellText(canvas, cell, left, top, cw, ch, overflowLimit(r, c, w));
+                Cell lc = linkStyle(r, c, cell);
+                if (cf != null) drawCellCf(canvas, lc, cf, left, top, cw, ch, overflowLimit(r, c, w));
+                else if (!cell.isEmpty()) drawCellText(canvas, lc, left, top, cw, ch, overflowLimit(r, c, w));
                 if (anyBorder(cell)) drawBorders(canvas, cell, left, top, left + cw, top + ch);
                 if (cf != null && cf.style != null && anyBorder(cf.style)) {
                     drawBorders(canvas, cf.style, left, top, left + cw, top + ch);

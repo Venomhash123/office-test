@@ -144,7 +144,16 @@ public class Sheet {
     /** Cells where the user chose "Ignore error": key -> mask of ErrorCheck rules. */
     public final Map<Long, Integer> ignoredChecks = new HashMap<>();
 
+    /** Hyperlinks by cell key. */
+    public final Map<Long, CellLink> links = new HashMap<>();
+    /** What-if scenarios saved on this sheet. */
+    public final List<Scenario> scenarios = new ArrayList<>();
+
     private void copyDataFrom(Sheet o) {
+        links.clear();
+        for (Map.Entry<Long, CellLink> e : o.links.entrySet()) links.put(e.getKey(), e.getValue().copy());
+        scenarios.clear();
+        for (Scenario sc : o.scenarios) scenarios.add(sc.copy());
         ignoredChecks.clear();
         ignoredChecks.putAll(o.ignoredChecks);
         filter = o.filter == null ? null : o.filter.copy();
@@ -198,6 +207,43 @@ public class Sheet {
 
     public void touch() {
         modCount++;
+    }
+
+    /** Moves hyperlinks and scenario cells when rows or columns are inserted or deleted. */
+    private void adjustLinks(boolean rows, int at, int n, boolean insert) {
+        if (!links.isEmpty()) {
+            Map<Long, CellLink> moved = new HashMap<>();
+            for (Map.Entry<Long, CellLink> e : links.entrySet()) {
+                int r = rowOf(e.getKey()), c = colOf(e.getKey());
+                int p = rows ? r : c;
+                if (insert) {
+                    if (p >= at) p += n;
+                } else if (p >= at + n) {
+                    p -= n;
+                } else if (p >= at) {
+                    continue;
+                }
+                moved.put(rows ? key(p, c) : key(r, p), e.getValue());
+            }
+            links.clear();
+            links.putAll(moved);
+        }
+        for (Scenario sc : scenarios) {
+            for (int i = sc.cells.size() - 1; i >= 0; i--) {
+                int[] c = sc.cells.get(i);
+                int p = rows ? c[0] : c[1];
+                if (insert) {
+                    if (p >= at) p += n;
+                } else if (p >= at + n) {
+                    p -= n;
+                } else if (p >= at) {
+                    sc.cells.remove(i);
+                    sc.values.remove(i);
+                    continue;
+                }
+                if (rows) c[0] = p; else c[1] = p;
+            }
+        }
     }
 
     public void copySizesFrom(Sheet o) {
@@ -447,6 +493,13 @@ public class Sheet {
         for (int i = 0; i < floats.size(); i++) if (!floats.get(i).sig().equals(d.floats.get(i).sig())) return false;
         if (sparklines.size() != d.sparklines.size()) return false;
         for (int i = 0; i < sparklines.size(); i++) if (!sparklines.get(i).sig().equals(d.sparklines.get(i).sig())) return false;
+        if (links.size() != d.links.size()) return false;
+        for (Map.Entry<Long, CellLink> e : links.entrySet()) {
+            CellLink x = d.links.get(e.getKey());
+            if (x == null || !x.sig().equals(e.getValue().sig())) return false;
+        }
+        if (scenarios.size() != d.scenarios.size()) return false;
+        for (int i = 0; i < scenarios.size(); i++) if (!scenarios.get(i).sig().equals(d.scenarios.get(i).sig())) return false;
         if (!page.sig().equals(d.page.sig())) return false;
         return rowLevel.equals(d.rowLevel) && colLevel.equals(d.colLevel) && collapsedRows.equals(d.collapsedRows)
                 && collapsedCols.equals(d.collapsedCols) && summaryBelow == d.summaryBelow && summaryRight == d.summaryRight;
@@ -825,6 +878,7 @@ public class Sheet {
         }
         page.adjust(rows, at, n, insert);
         for (FloatObj fo : floats) fo.adjust(rows, at, n, insert);
+        adjustLinks(rows, at, n, insert);
         for (java.util.Iterator<Sparkline> it = sparklines.iterator(); it.hasNext(); ) if (!it.next().adjust(rows, at, n, insert)) it.remove();
         // validations
         for (Iterator<DataValidation> it = validations.iterator(); it.hasNext(); ) {

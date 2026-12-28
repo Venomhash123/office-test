@@ -106,6 +106,7 @@ final class FnText {
             return t.substring(0, st) + str(a[3]) + t.substring(Math.min(t.length(), st + n));
         });
         s("TRIM", 1, 1, (a, c, e) -> str(a[0]).trim().replaceAll(" {2,}", " "));
+        s("HYPERLINK", 1, 2, (a, c, e) -> a.length > 1 ? str(a[1]) : str(a[0]));
         s("CLEAN", 1, 1, (a, c, e) -> str(a[0]).replaceAll("[\\x00-\\x1f]", ""));
         s("UPPER", 1, 1, (a, c, e) -> str(a[0]).toUpperCase(Locale.ROOT));
         s("LOWER", 1, 1, (a, c, e) -> str(a[0]).toLowerCase(Locale.ROOT));

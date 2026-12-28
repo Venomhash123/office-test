@@ -24,13 +24,19 @@ final class FloatXlsx {
 
     static int chartCounter;
 
+    private static String hex6(int argb) {
+        return String.format(java.util.Locale.ROOT, "%06X", argb & 0xFFFFFF);
+    }
+
     static void add(Workbook wb, List<String> names, XlsxParts parts) {
         int drawing = 0, chartNo = 0;
         for (int si = 0; si < wb.sheets.size(); si++) {
             Sheet sh = wb.sheets.get(si);
             List<FloatObj> charts = new ArrayList<>();
             for (FloatObj o : sh.floats) if (o.kind == FloatObj.CHART && !o.cats.isEmpty() && !o.data.isEmpty()) charts.add(o);
-            if (charts.isEmpty()) {
+            List<FloatObj> shapes = new ArrayList<>();
+            for (FloatObj o : sh.floats) if (o.kind == FloatObj.SHAPE) shapes.add(o);
+            if (charts.isEmpty() && shapes.isEmpty()) {
                 sparks(sh, names.get(si), si, parts);
                 continue;
             }
@@ -57,6 +63,36 @@ final class FloatXlsx {
                         .append("\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"").append(cx).append("\" cy=\"").append(cy)
                         .append("\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart r:id=\"")
                         .append(rid).append("\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>");
+            }
+            for (FloatObj o : shapes) {
+                id++;
+                long cx = Math.round(o.w * PX), cy = Math.round(o.h * PX);
+                String geom = o.shape == FloatObj.S_ROUND ? "roundRect" : o.shape == FloatObj.S_ELLIPSE ? "ellipse"
+                        : o.shape == FloatObj.S_TRIANGLE ? "triangle" : o.shape == FloatObj.S_LINE || o.shape == FloatObj.S_ARROW ? "line" : "rect";
+                boolean line = o.shape == FloatObj.S_LINE || o.shape == FloatObj.S_ARROW;
+                dr.append("<xdr:oneCellAnchor><xdr:from><xdr:col>").append(o.col).append("</xdr:col><xdr:colOff>").append(Math.round(o.offX * PX))
+                        .append("</xdr:colOff><xdr:row>").append(o.row).append("</xdr:row><xdr:rowOff>").append(Math.round(o.offY * PX))
+                        .append("</xdr:rowOff></xdr:from><xdr:ext cx=\"").append(cx).append("\" cy=\"").append(cy).append("\"/>")
+                        .append("<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"").append(id).append("\" name=\"")
+                        .append(x(o.name.isEmpty() ? "Shape " + id : o.name)).append("\"/><xdr:cNvSpPr").append(o.shape == FloatObj.S_TEXTBOX ? " txBox=\"1\"" : "")
+                        .append("/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"").append(cx).append("\" cy=\"").append(cy)
+                        .append("\"/></a:xfrm><a:prstGeom prst=\"").append(geom).append("\"><a:avLst/></a:prstGeom>");
+                if (o.fill == 0 || line) dr.append("<a:noFill/>");
+                else dr.append("<a:solidFill><a:srgbClr val=\"").append(hex6(o.fill)).append("\"/></a:solidFill>");
+                if (o.stroke == 0) dr.append("<a:ln><a:noFill/></a:ln>");
+                else {
+                    dr.append("<a:ln w=\"").append(o.strokeW * 12700L).append("\"><a:solidFill><a:srgbClr val=\"").append(hex6(o.stroke)).append("\"/></a:solidFill>");
+                    if (o.shape == FloatObj.S_ARROW) dr.append("<a:tailEnd type=\"triangle\"/>");
+                    dr.append("</a:ln>");
+                }
+                dr.append("</xdr:spPr>");
+                if (!line) {
+                    dr.append("<xdr:txBody><a:bodyPr vertOverflow=\"clip\" wrap=\"square\" anchor=\"ctr\"/><a:lstStyle/><a:p><a:pPr algn=\"")
+                            .append(o.textAlign == 0 ? "l" : o.textAlign == 2 ? "r" : "ctr").append("\"/><a:r><a:rPr lang=\"en-US\" sz=\"").append(o.textSize * 100)
+                            .append("\"").append(o.textBold ? " b=\"1\"" : "").append("><a:solidFill><a:srgbClr val=\"").append(hex6(o.textColor))
+                            .append("\"/></a:solidFill></a:rPr><a:t>").append(x(o.text)).append("</a:t></a:r></a:p></xdr:txBody>");
+                }
+                dr.append("</xdr:sp><xdr:clientData/></xdr:oneCellAnchor>");
             }
             dr.append("</xdr:wsDr>");
             parts.file("xl/drawings/drawing" + drawing + ".xml", dr.toString(), "application/vnd.openxmlformats-officedocument.drawing+xml");

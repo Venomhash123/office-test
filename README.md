@@ -263,3 +263,14 @@ OfficeLite Sheets now opens and writes every common spreadsheet type. Things a f
 
 The file type is detected from the content, not the extension. "Save as" asks for the type and shows a note after saving when something was skipped.
 Core: `SheetFormats`, `OleReader/OleWriter`, `XlsReader/XlsWriter`, `PtgCompiler`, `XlsbReader/XlsbWriter`, `OdsReader/OdsWriter`.
+
+## Quick toolbar, Format Painter, Flash Fill, Goal Seek, Consolidate, Scenarios, hyperlinks, shapes, spelling
+
+- **One-hand quick toolbar** (appears on the selection): Cut, Copy, Paste, Values (paste values only), Special (paste special), Clear, Painter, Fill down, Sum, More. Painter copies the format; select the target cells and tap "Paint".
+- **Flash Fill** (Data): type the result for one or two rows, run Flash Fill; the pattern (words, initials, before/after a delimiter, digits, case, constants) is learned from the cells to the left.
+- **Goal Seek** (Data): finds the input value that makes a formula cell reach a target; Keep or Undo.
+- **Consolidate** (Data): Sum/Count/Average/Max/Min/Product of ranges from several sheets, by position or by labels.
+- **Scenarios** (Data): named sets of values for changing cells, show/update/delete, summary report on a new sheet. Saved in .xlsx.
+- **Hyperlinks** (Charts tab, or long-press menu): web, mail, phone and "Sheet2!B5" links, drawn blue and underlined, saved in .xlsx. `HYPERLINK()` formula works. Only http, https, mailto and tel links are opened.
+- **Shapes and text boxes** (Charts tab): rectangle, rounded, oval, triangle, line, arrow, text box; move, resize, long-press for text and colours. Saved in .xlsx as real drawing shapes.
+- **Spelling** (Home): uses the phone's own spell checker (offline when the phone has the dictionary).

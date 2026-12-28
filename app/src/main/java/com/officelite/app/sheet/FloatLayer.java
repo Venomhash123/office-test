@@ -129,22 +129,92 @@ final class FloatLayer {
                 painter.setScale(u());
                 painter.setSpec(o);
                 painter.draw(c, pw, ph);
+            } else if (o.kind == FloatObj.SHAPE) {
+                drawShape(c, o, pw, ph);
             } else if (o.kind == FloatObj.SLICER) {
                 drawSlicer(c, o, pw, ph);
             } else {
                 drawTimeline(c, o, pw, ph);
             }
             c.restore();
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(o == selected ? 2 * density : density);
-            p.setColor(o == selected ? 0xFF1A73E8 : 0xFF9AA0A6);
-            c.drawRect(r, p);
+            if (o.kind != FloatObj.SHAPE || o == selected) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(o == selected ? 2 * density : density);
+                p.setColor(o == selected ? 0xFF1A73E8 : 0xFF9AA0A6);
+                if (o.kind == FloatObj.SHAPE) p.setPathEffect(new android.graphics.DashPathEffect(new float[]{6 * density, 4 * density}, 0));
+                c.drawRect(r, p);
+                p.setPathEffect(null);
+            }
             if (o == selected) {
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(0xFF1A73E8);
                 float hs = 8 * density;
                 c.drawRect(r.right - hs, r.bottom - hs, r.right + hs, r.bottom + hs, p);
             }
+        }
+    }
+
+    /** Rectangle, rounded rectangle, oval, triangle, line, arrow or text box with its text. */
+    private void drawShape(Canvas c, FloatObj o, int pw, int ph) {
+        float sw = Math.max(1, o.strokeW) * density;
+        float pad = sw / 2f + 1;
+        RectF b = new RectF(pad, pad, pw - pad, ph - pad);
+        boolean line = o.shape == FloatObj.S_LINE || o.shape == FloatObj.S_ARROW;
+        p.setPathEffect(null);
+        if (line) {
+            if (o.stroke == 0) return;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(sw);
+            p.setColor(o.stroke);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            float y = ph / 2f;
+            c.drawLine(pad, y, pw - pad, y, p);
+            if (o.shape == FloatObj.S_ARROW) {
+                float a = Math.min(14 * density + sw, pw / 2f);
+                android.graphics.Path h = new android.graphics.Path();
+                h.moveTo(pw - pad, y);
+                h.lineTo(pw - pad - a, y - a / 2f);
+                h.lineTo(pw - pad - a, y + a / 2f);
+                h.close();
+                p.setStyle(Paint.Style.FILL);
+                c.drawPath(h, p);
+            }
+            p.setStrokeCap(Paint.Cap.BUTT);
+            return;
+        }
+        android.graphics.Path path = new android.graphics.Path();
+        if (o.shape == FloatObj.S_ELLIPSE) path.addOval(b, android.graphics.Path.Direction.CW);
+        else if (o.shape == FloatObj.S_ROUND) path.addRoundRect(b, 14 * density, 14 * density, android.graphics.Path.Direction.CW);
+        else if (o.shape == FloatObj.S_TRIANGLE) {
+            path.moveTo(b.centerX(), b.top);
+            path.lineTo(b.right, b.bottom);
+            path.lineTo(b.left, b.bottom);
+            path.close();
+        } else path.addRect(b, android.graphics.Path.Direction.CW);
+        if (o.fill != 0) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(o.fill);
+            c.drawPath(path, p);
+        }
+        if (o.stroke != 0) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(sw);
+            p.setColor(o.stroke);
+            c.drawPath(path, p);
+        }
+        if (o.text != null && !o.text.isEmpty()) {
+            tp.setTextSize(o.textSize * u() * 0.9f);
+            tp.setColor(o.textColor);
+            tp.setFakeBoldText(o.textBold);
+            android.text.TextPaint t = new android.text.TextPaint(tp);
+            int tw = Math.max(1, Math.round(pw - 2 * (pad + 6 * density)));
+            android.text.Layout.Alignment al = o.textAlign == 0 ? android.text.Layout.Alignment.ALIGN_NORMAL
+                    : o.textAlign == 2 ? android.text.Layout.Alignment.ALIGN_OPPOSITE : android.text.Layout.Alignment.ALIGN_CENTER;
+            android.text.StaticLayout sl = new android.text.StaticLayout(o.text, t, tw, al, 1f, 0f, false);
+            c.save();
+            c.translate(pad + 6 * density, Math.max(pad, (ph - sl.getHeight()) / 2f));
+            sl.draw(c);
+            c.restore();
         }
     }
 
@@ -359,7 +429,7 @@ final class FloatLayer {
             float hs = 16 * density;
             if (x > r.right - hs && x < r.right + hs && y > r.bottom - hs && y < r.bottom + hs) mode = RESIZE;
             else if (r.contains(x, y)) {
-                if (selected.kind == FloatObj.CHART || y - r.top < titleH()) mode = MOVE;
+                if (selected.kind == FloatObj.CHART || selected.kind == FloatObj.SHAPE || y - r.top < titleH()) mode = MOVE;
                 else mode = SCROLL;
             }
             lastX = x;
@@ -388,8 +458,9 @@ final class FloatLayer {
                 RectF r = rect(o);
                 moveTo(o, r.left + dx, r.top + dy);
             } else {
-                o.w = Math.max(o.kind == FloatObj.CHART ? 140 : 120, Math.round(o.w + dx / u()));
-                o.h = Math.max(o.kind == FloatObj.CHART ? 100 : 60, Math.round(o.h + dy / u()));
+                boolean shp = o.kind == FloatObj.SHAPE;
+                o.w = Math.max(shp ? 24 : o.kind == FloatObj.CHART ? 140 : 120, Math.round(o.w + dx / u()));
+                o.h = Math.max(shp ? 12 : o.kind == FloatObj.CHART ? 100 : 60, Math.round(o.h + dy / u()));
             }
             cb.changed(true);
             return true;

@@ -45,3 +45,8 @@ startActivity(new Intent(this, SheetActivity.class).putExtra(SheetActivity.EXTRA
 ## File formats
 
 `core/SheetFormats` is the single entry point: `SheetFormats.read(in, total, name, xlsxReader)` sniffs the content (OLE = .xls, zip with `xl/workbook.xml` = xlsx family, `xl/workbook.bin` = .xlsb, `content.xml` = .ods, else csv/tsv) and `SheetFormats.write(workbook, type, activeSheet, out)` writes any of xlsx, xlsm, xltx, xltm, xls, xlsb, ods, csv, tsv. Integration: call these two instead of `XlsxReader.read`/`XlsxWriter.write` (see `SheetActivity.loadUri` and `startSave`). Limits: .xls is 65536x256; .xlsb is experimental; csv/tsv keep the active sheet only; macros are preserved for .xlsm but never run.
+
+
+## Tools added later
+
+Core (pure Java, tested): `FlashFill`, `GoalSeek`, `Consolidate`, `Scenario`, `CellLink`, `RefText`; `FloatObj.SHAPE` for shapes. UI: `sheet/ToolDialogs` (all dialogs except spelling), `sheet/SpellDialogs` (Android spell checker), the 2-row quick toolbar in `SpreadsheetView` (`TB_*` constants) and its handlers in `SheetActivity.onToolbarAction`. Hyperlinks and scenarios are written to `<hyperlinks>` / `<scenarios>` of the sheet XML; shapes to the sheet drawing. Known gaps: links and scenarios are not written to .xls/.xlsb/.ods; shapes are not written to .ods.

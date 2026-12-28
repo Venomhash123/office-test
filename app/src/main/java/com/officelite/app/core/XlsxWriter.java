@@ -72,6 +72,13 @@ public class XlsxWriter {
             PivotXlsx.add(wb, names, parts);
             FloatXlsx.add(wb, names, parts);
         }
+        linkRids.clear();
+        for (int i = 0; i < wb.sheets.size(); i++) {
+            for (java.util.Map.Entry<Long, CellLink> le : wb.sheets.get(i).links.entrySet()) {
+                if (le.getValue().internal) continue;
+                linkRids.put(i + ":" + le.getKey(), parts.sheetRelExternal(i, XlsxParts.REL + "hyperlink", xml(le.getValue().target)));
+            }
+        }
         ZipOutputStream zip = new ZipOutputStream(out);
         put(zip, "[Content_Types].xml", contentTypes(wb.sheets.size()));
         put(zip, "_rels/.rels", ROOT_RELS);
@@ -225,6 +232,7 @@ public class XlsxWriter {
         }
         sb.append("</sheetData>");
         if (sheet.protection != null) sb.append(sheet.protection.toXml());
+        scenariosXml(sb, sheet);
         filterXml(sb, sheet);
         if (!sheet.merges.isEmpty()) {
             sb.append("<mergeCells count=\"").append(sheet.merges.size()).append("\">");
@@ -236,6 +244,7 @@ public class XlsxWriter {
         }
         condXml(sb, sheet);
         validationXml(sb, sheet);
+        linksXml(sb, sheet);
         pageXml(sb, sheet);
         sb.append(parts.tailOf(sheetIdx));
         sb.append("</worksheet>");
@@ -365,6 +374,43 @@ public class XlsxWriter {
             if (d != null) return ClipboardManager.plain(d);
         }
         return xml(f);
+    }
+
+    private final java.util.Map<String, String> linkRids = new java.util.HashMap<>();
+
+    private void linksXml(StringBuilder sb, Sheet sheet) {
+        if (sheet.links.isEmpty()) return;
+        sb.append("<hyperlinks>");
+        java.util.TreeMap<Long, CellLink> sorted = new java.util.TreeMap<>(sheet.links);
+        for (java.util.Map.Entry<Long, CellLink> e : sorted.entrySet()) {
+            CellLink l = e.getValue();
+            String ref = Sheet.cellRef(Sheet.rowOf(e.getKey()), Sheet.colOf(e.getKey()));
+            sb.append("<hyperlink ref=\"").append(ref).append("\"");
+            if (l.internal) sb.append(" location=\"").append(xml(l.target)).append("\"");
+            else {
+                String id = linkRids.get(sheetIdx + ":" + e.getKey());
+                if (id == null) continue;
+                sb.append(" r:id=\"").append(id).append("\"");
+            }
+            if (!l.tip.isEmpty()) sb.append(" tooltip=\"").append(xml(l.tip)).append("\"");
+            sb.append("/>");
+        }
+        sb.append("</hyperlinks>");
+    }
+
+    private void scenariosXml(StringBuilder sb, Sheet sheet) {
+        if (sheet.scenarios.isEmpty()) return;
+        sb.append("<scenarios>");
+        for (Scenario sc : sheet.scenarios) {
+            sb.append("<scenario name=\"").append(xml(sc.name)).append("\" count=\"").append(sc.cells.size()).append("\"");
+            if (!sc.comment.isEmpty()) sb.append(" comment=\"").append(xml(sc.comment)).append("\"");
+            sb.append(">");
+            for (int i = 0; i < sc.cells.size(); i++) {
+                sb.append("<inputCells r=\"").append(Sheet.cellRef(sc.cells.get(i)[0], sc.cells.get(i)[1])).append("\" val=\"").append(xml(sc.values.get(i))).append("\"/>");
+            }
+            sb.append("</scenario>");
+        }
+        sb.append("</scenarios>");
     }
 
     private void validationXml(StringBuilder sb, Sheet sheet) {

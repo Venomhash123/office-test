@@ -171,8 +171,15 @@ public class SheetActivity extends AppCompatActivity {
 
             @Override
             public void onToolbarAction(int action) {
-                autoUndo(action == SpreadsheetView.TB_CUT ? "Cut" : action == SpreadsheetView.TB_PASTE ? "Paste"
-                        : action == SpreadsheetView.TB_CLEAR ? "Clear contents" : action == SpreadsheetView.TB_COPY ? null : "Toolbar action");
+                switch (action) {
+                    case SpreadsheetView.TB_CUT: autoUndo("Cut"); break;
+                    case SpreadsheetView.TB_PASTE: autoUndo("Paste"); break;
+                    case SpreadsheetView.TB_PASTE_VALUES: autoUndo("Paste values"); break;
+                    case SpreadsheetView.TB_CLEAR: autoUndo("Clear contents"); break;
+                    case SpreadsheetView.TB_COPY: case SpreadsheetView.TB_PASTE_SPECIAL: case SpreadsheetView.TB_PAINTER:
+                    case SpreadsheetView.TB_FILL_DOWN: case SpreadsheetView.TB_SUM: break; // these push their own undo step
+                    default: autoUndo("Toolbar action");
+                }
                 switch (action) {
                     case SpreadsheetView.TB_CUT:
                         copyOrCut(true);
@@ -183,8 +190,24 @@ public class SheetActivity extends AppCompatActivity {
                     case SpreadsheetView.TB_PASTE:
                         pasteNormal();
                         break;
+                    case SpreadsheetView.TB_PASTE_VALUES:
+                        pasteValues();
+                        break;
+                    case SpreadsheetView.TB_PASTE_SPECIAL:
+                        showPasteSpecial();
+                        break;
                     case SpreadsheetView.TB_CLEAR:
                         clearSelection();
+                        break;
+                    case SpreadsheetView.TB_PAINTER:
+                        formatPainter();
+                        break;
+                    case SpreadsheetView.TB_FILL_DOWN:
+                        if (!ribbonAllowed("Data", "Fill down")) break;
+                        fill(true);
+                        break;
+                    case SpreadsheetView.TB_SUM:
+                        autoSum();
                         break;
                     default:
                         showContextMenu();
@@ -238,7 +261,8 @@ public class SheetActivity extends AppCompatActivity {
             @Override
             public void onFloatMenu(FloatObj o) {
                 if (!allowedOnProtected(SheetProtection.OBJECTS, "Objects (charts, slicers) are protected on this sheet.")) return;
-                if (o.kind == FloatObj.CHART && o.isRangeChart()) ChartDialogs.menu(pivotHost, o);
+                if (o.kind == FloatObj.SHAPE) ToolDialogs.shapeMenu(toolHost, o);
+                else if (o.kind == FloatObj.CHART && o.isRangeChart()) ChartDialogs.menu(pivotHost, o);
                 else PivotDialogs.floatMenu(pivotHost, o);
             }
 
@@ -322,6 +346,7 @@ public class SheetActivity extends AppCompatActivity {
     }
 
     private void onSelectionChanged() {
+        if (painterOn) grid.showSelectionToolbar();
         String ref = rangeLabel(grid.selMinRow(), grid.selMinCol(), grid.selMaxRow(), grid.selMaxCol());
         if (grid.isMultiRange()) ref += " +" + (grid.selectionRanges().size() - 1);
         cellRefLabel.setText(ref);
@@ -698,6 +723,8 @@ public class SheetActivity extends AppCompatActivity {
         home.button("Copy", () -> copyOrCut(false));
         home.button("Paste", this::pasteNormal);
         home.button("Paste special", this::showPasteSpecial);
+        home.button("Format painter", this::formatPainter);
+        home.button("Spelling", () -> SpellDialogs.run(toolHost));
         home.separator();
         home.button("Find", () -> showFind(false));
         home.button("Replace", () -> showFind(true));
@@ -847,6 +874,10 @@ public class SheetActivity extends AppCompatActivity {
         data.separator();
         data.button("Fill down", () -> fill(true));
         data.button("Fill right", () -> fill(false));
+        data.button("Flash fill", () -> ToolDialogs.flashFill(toolHost));
+        data.button("Goal seek\u2026", () -> ToolDialogs.goalSeek(toolHost));
+        data.button("Consolidate\u2026", () -> ToolDialogs.consolidate(toolHost));
+        data.button("Scenarios\u2026", () -> ToolDialogs.scenarios(toolHost));
         data.separator();
         data.button("Clear", this::clearSelection);
         data.button("Functions", this::showFunctions);
@@ -861,6 +892,12 @@ public class SheetActivity extends AppCompatActivity {
         charts.button("Area", () -> ChartDialogs.insert(pivotHost, FloatObj.AREA));
         charts.button("Scatter", () -> ChartDialogs.insert(pivotHost, FloatObj.SCATTER));
         charts.button("Combo", () -> ChartDialogs.insert(pivotHost, FloatObj.COMBO));
+        charts.separator();
+        charts.button("Shape\u2026", () -> ToolDialogs.shapeTypeMenu(toolHost));
+        charts.button("Text box", () -> ToolDialogs.insertShape(toolHost, FloatObj.S_TEXTBOX));
+        charts.button("Hyperlink\u2026", () -> ToolDialogs.hyperlink(toolHost));
+        charts.button("Open link", () -> ToolDialogs.openLink(toolHost));
+        charts.button("Remove link", () -> ToolDialogs.removeLink(toolHost));
         charts.separator();
         charts.button("Chart settings\u2026", () -> ChartDialogs.settingsOfSelected(pivotHost, grid.selectedFloat()));
         charts.button("Series options\u2026", () -> {
@@ -1069,9 +1106,9 @@ public class SheetActivity extends AppCompatActivity {
 
     private void showContextMenu() {
         final String[] items = {"Cut", "Copy", "Paste", "Paste special\u2026", "Clear contents", "Insert row", "Insert column",
-                "Delete row", "Delete column", "Sort A \u2192 Z", "Filter on / off", "Freeze at this cell", "Go to\u2026"};
+                "Delete row", "Delete column", "Sort A \u2192 Z", "Filter on / off", "Freeze at this cell", "Go to\u2026", "Open link", "Hyperlink\u2026"};
         new AlertDialog.Builder(this).setItems(items, (d, i) -> {
-            String pg = i <= 3 ? "Home" : i >= 5 && i <= 8 ? "Cells" : i == 9 || i == 10 ? "Data" : "View";
+            String pg = i <= 3 ? "Home" : i >= 5 && i <= 8 ? "Cells" : i == 9 || i == 10 ? "Data" : i == 14 ? "Review" : "View";
             String lb = i == 9 ? "Sort\u2026" : i == 10 ? "Filter" : items[i];
             if (i != 4 && !ribbonAllowed(pg, lb)) return;
             switch (i) {
@@ -1111,8 +1148,14 @@ public class SheetActivity extends AppCompatActivity {
                 case 11:
                     freeze(grid.selMinRow(), grid.selMinCol());
                     break;
-                default:
+                case 12:
                     showGoTo();
+                    break;
+                case 13:
+                    ToolDialogs.openLink(toolHost);
+                    break;
+                default:
+                    ToolDialogs.hyperlink(toolHost);
             }
         }).show();
     }
@@ -1645,6 +1688,109 @@ public class SheetActivity extends AppCompatActivity {
         updateStatus();
     }
 
+    /** Quick toolbar "Values": pastes only the values of the copied cells (formulas become their results). */
+    private void pasteValues() {
+        if (!clipboard.hasContent()) {
+            toast("Nothing copied yet");
+            return;
+        }
+        if (blockedPaste(false)) return;
+        pushUndo("Paste values");
+        clipboard.paste(grid.getSheet(), grid.selMinRow(), grid.selMinCol(), ClipboardManager.PasteMode.VALUES_ONLY, false);
+        grid.recalculate();
+        updateStatus();
+    }
+
+    // ---- Format Painter: copy the format of the selection, then select the target and tap "Paint" ----
+    private final ClipboardManager painterClip = new ClipboardManager();
+    private boolean painterOn;
+
+    private void formatPainter() {
+        if (painterOn) {
+            applyPainter();
+            return;
+        }
+        if (grid.isMultiRange()) {
+            toast("Select one range to copy the format from");
+            return;
+        }
+        int[] rg = effectiveRanges(false).get(0);
+        if (area(java.util.Collections.singletonList(rg)) > 100000) {
+            toast("Range too large for the Format Painter");
+            return;
+        }
+        painterClip.copyRange(grid.getSheet(), rg[0], rg[1], rg[2], rg[3]);
+        painterOn = true;
+        grid.painterArmed = true;
+        toast("Format copied. Select the cells to format, then tap Paint.");
+        grid.invalidate();
+    }
+
+    private void applyPainter() {
+        painterOn = false;
+        grid.painterArmed = false;
+        int rows = Math.max(1, painterClip.copiedRows()), cols = Math.max(1, painterClip.copiedCols());
+        List<int[]> targets = effectiveRanges(false);
+        if (blockedRanges(targets)) {
+            grid.invalidate();
+            return;
+        }
+        pushUndo("Format painter");
+        Sheet s = grid.getSheet();
+        for (int[] t : targets) {
+            // the copied block is repeated to cover a bigger target
+            for (int r = t[0]; r <= t[2]; r += rows) {
+                for (int c = t[1]; c <= t[3]; c += cols) painterClip.paste(s, r, c, ClipboardManager.PasteMode.FORMATS_ONLY, false);
+            }
+        }
+        grid.recalculate();
+        updateStatus();
+        grid.invalidate();
+    }
+
+    /** AutoSum: a lone empty cell gets =SUM of the numbers above (or to the left); a range gets totals under each column. */
+    private void autoSum() {
+        Sheet s = grid.getSheet();
+        int r0 = grid.selMinRow(), c0 = grid.selMinCol(), r1 = grid.selMaxRow(), c1 = grid.selMaxCol();
+        boolean single = r0 == r1 && c0 == c1;
+        if (single) {
+            if (blockedRanges(java.util.Collections.singletonList(new int[]{r0, c0, r0, c0}))) return;
+            int up = r0;
+            while (up > 0 && isNum(s, up - 1, c0)) up--;
+            if (up < r0) {
+                pushUndo("AutoSum");
+                s.setRawContent(r0, c0, "=SUM(" + Sheet.cellRef(up, c0) + ":" + Sheet.cellRef(r0 - 1, c0) + ")");
+            } else {
+                int lf = c0;
+                while (lf > 0 && isNum(s, r0, lf - 1)) lf--;
+                if (lf == c0) {
+                    toast("No numbers above or to the left to add up");
+                    return;
+                }
+                pushUndo("AutoSum");
+                s.setRawContent(r0, c0, "=SUM(" + Sheet.cellRef(r0, lf) + ":" + Sheet.cellRef(r0, c0 - 1) + ")");
+            }
+        } else {
+            if (r1 + 1 >= s.rowCount) {
+                toast("No room under the selection for the totals");
+                return;
+            }
+            if (blockedRanges(java.util.Collections.singletonList(new int[]{r1 + 1, c0, r1 + 1, c1}))) return;
+            pushUndo("AutoSum");
+            for (int c = c0; c <= c1; c++) {
+                s.setRawContent(r1 + 1, c, "=SUM(" + Sheet.cellRef(r0, c) + ":" + Sheet.cellRef(r1, c) + ")");
+            }
+        }
+        grid.recalculate();
+        onSelectionChanged();
+        grid.invalidate();
+    }
+
+    private static boolean isNum(Sheet s, int r, int c) {
+        Cell x = s.getIfPresent(r, c);
+        return x != null && !x.isEmpty() && x.isNumeric;
+    }
+
     private void pushUndoForPaste() {
         pushUndo();
     }
@@ -1899,6 +2045,81 @@ public class SheetActivity extends AppCompatActivity {
         @Override
         public void circles(List<int[]> cells) {
             grid.setInvalidCircles(cells);
+        }
+    };
+
+    private final ToolDialogs.Host toolHost = new ToolDialogs.Host() {
+        @Override
+        public Context ctx() {
+            return dataHost.ctx();
+        }
+
+        @Override
+        public Workbook workbook() {
+            return dataHost.workbook();
+        }
+
+        @Override
+        public Sheet sheet() {
+            return dataHost.sheet();
+        }
+
+        @Override
+        public FormulaEngine engine() {
+            return dataHost.engine();
+        }
+
+        @Override
+        public int activeRow() {
+            return dataHost.activeRow();
+        }
+
+        @Override
+        public int activeCol() {
+            return dataHost.activeCol();
+        }
+
+        @Override
+        public List<int[]> selection() {
+            return dataHost.selection();
+        }
+
+        @Override
+        public void before(boolean allSheets) {
+            dataHost.before(allSheets);
+        }
+
+        @Override
+        public void changed(boolean layout) {
+            dataHost.changed(layout);
+        }
+
+        @Override
+        public void toast(String s) {
+            dataHost.toast(s);
+        }
+
+        @Override
+        public void select(int r0, int c0, int r1, int c1) {
+            dataHost.select(r0, c0, r1, c1);
+        }
+
+        @Override
+        public void circles(List<int[]> cells) {
+            dataHost.circles(cells);
+        }
+
+        @Override
+        public void goTo(Sheet s, int r, int c) {
+            errorHost.goTo(s, r, c);
+        }
+
+        @Override
+        public void addSheet(Sheet s) {
+            workbook.sheets.add(s);
+            markDirty();
+            grid.setData(workbook, s);
+            rebuildTabs();
         }
     };
 
@@ -2639,11 +2860,11 @@ public class SheetActivity extends AppCompatActivity {
             case "Data":
                 if (l.startsWith("Sort")) need = SheetProtection.SORT;
                 else if (l.equals("Filter") || l.equals("Clear filter") || l.equals("Reapply") || l.equals("Advanced filter")) need = SheetProtection.FILTER;
-                else if (l.equals("Fill down") || l.equals("Fill right") || l.equals("Clear") || l.startsWith("Circle") || l.equals("Clear circles") || l.equals("Functions")) need = -2;
+                else if (l.equals("Scenarios") || l.equals("Fill down") || l.equals("Fill right") || l.equals("Clear") || l.startsWith("Circle") || l.equals("Clear circles") || l.equals("Functions")) need = -2;
                 else need = -1;
                 break;
             case "Charts":
-                need = SheetProtection.OBJECTS;
+                need = l.equals("Open link") || l.equals("Hyperlink") || l.equals("Remove link") ? -2 : SheetProtection.OBJECTS;
                 break;
             case "Pivot":
                 need = l.equals("New pivot table") ? -1 : SheetProtection.PIVOT;

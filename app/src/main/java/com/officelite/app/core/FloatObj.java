@@ -14,7 +14,9 @@ import org.w3c.dom.NodeList;
 
 /** An object floating over the grid: a chart (of a pivot table or of a cell range), a slicer panel or a timeline panel. */
 public final class FloatObj {
-    public static final int CHART = 0, SLICER = 1, TIMELINE = 2;
+    public static final int CHART = 0, SLICER = 1, TIMELINE = 2, SHAPE = 3;
+    public static final int S_RECT = 0, S_ROUND = 1, S_ELLIPSE = 2, S_TRIANGLE = 3, S_LINE = 4, S_ARROW = 5, S_TEXTBOX = 6;
+    public static final String[] SHAPE_NAMES = {"Rectangle", "Rounded rectangle", "Oval", "Triangle", "Line", "Arrow", "Text box"};
     public static final int COLUMN = 0, STACKED = 1, BAR = 2, LINE = 3, PIE = 4, DOUGHNUT = 5, AREA = 6, SCATTER = 7, COMBO = 8;
     public static final String[] CHART_TYPES = {"Column", "Stacked column", "Bar", "Line", "Pie", "Doughnut", "Area", "Scatter", "Combo"};
     public static final String[] LEGEND_NAMES = {"None", "Bottom", "Right", "Top", "Left"};
@@ -50,6 +52,15 @@ public final class FloatObj {
     }
 
     public int kind;
+    // ---- shapes and text boxes (kind == SHAPE) ----
+    public int shape;
+    public String text = "";
+    /** ARGB, 0 = none. */
+    public int fill = 0xFF4285F4, stroke = 0xFF1A56B8;
+    public int strokeW = 2, textSize = 14, textColor = 0xFFFFFFFF;
+    public boolean textBold;
+    /** 0 left, 1 centre, 2 right. */
+    public int textAlign = 1;
     public String name = "";
     /** Name of the pivot table this object belongs to (pivot charts, slicers, timelines). */
     public String pivot = "";
@@ -110,6 +121,15 @@ public final class FloatObj {
     public FloatObj copy() {
         FloatObj o = new FloatObj();
         o.kind = kind;
+        o.shape = shape;
+        o.text = text;
+        o.fill = fill;
+        o.stroke = stroke;
+        o.strokeW = strokeW;
+        o.textSize = textSize;
+        o.textColor = textColor;
+        o.textBold = textBold;
+        o.textAlign = textAlign;
         o.name = name;
         o.pivot = pivot;
         o.srcCol = srcCol;
@@ -152,6 +172,7 @@ public final class FloatObj {
     /** Everything an undo step has to restore (cached data is rebuilt from the cells / the pivot). */
     public String sig() {
         StringBuilder sb = new StringBuilder();
+        sb.append(shape).append(text).append(fill).append(stroke).append(strokeW).append(textSize).append(textColor).append(textBold).append(textAlign);
         sb.append(kind).append(',').append(name).append(',').append(pivot).append(',').append(srcCol).append(',').append(ctype).append(',')
                 .append(row).append(',').append(col).append(',').append(offX).append(',').append(offY).append(',').append(w).append(',').append(h)
                 .append(',').append(srcSheet).append(range == null ? "" : java.util.Arrays.toString(range)).append(byRows).append(hdrRow).append(hdrCol)
@@ -381,6 +402,9 @@ public final class FloatObj {
                         .append("\" range=\"").append(rangeText(o.range)).append("\" byrows=\"").append(o.byRows ? 1 : 0).append("\" hrow=\"").append(o.hdrRow ? 1 : 0)
                         .append("\" hcol=\"").append(o.hdrCol ? 1 : 0).append("\" legend=\"").append(o.legend).append("\" labels=\"").append(o.dataLabels ? 1 : 0)
                         .append("\" grid=\"").append(o.gridlines ? 1 : 0).append("\" xt=\"").append(esc(o.xTitle)).append("\" yt=\"").append(esc(o.yTitle))
+                        .append("\" shape=\"").append(o.shape).append("\" text=\"").append(esc(o.text)).append("\" fill=\"").append(o.fill)
+                        .append("\" stroke=\"").append(o.stroke).append("\" sw=\"").append(o.strokeW).append("\" tsize=\"").append(o.textSize)
+                        .append("\" tcolor=\"").append(o.textColor).append("\" tbold=\"").append(o.textBold ? 1 : 0).append("\" talign=\"").append(o.textAlign)
                         .append("\" ymin=\"").append(o.yMin).append("\" ymax=\"").append(o.yMax).append("\" xs=\"").append(nums(o.xs)).append("\">");
                 for (int i = 0; i < o.data.size(); i++) {
                     int[] vr = i < o.valRanges.size() ? o.valRanges.get(i) : null;
@@ -431,6 +455,15 @@ public final class FloatObj {
                 }
                 FloatObj o = new FloatObj();
                 o.kind = iv(e, "kind", CHART);
+                o.shape = iv(e, "shape", 0);
+                o.text = e.getAttribute("text");
+                o.fill = iv(e, "fill", 0xFF4285F4);
+                o.stroke = iv(e, "stroke", 0xFF1A56B8);
+                o.strokeW = iv(e, "sw", 2);
+                o.textSize = iv(e, "tsize", 14);
+                o.textColor = iv(e, "tcolor", 0xFFFFFFFF);
+                o.textBold = iv(e, "tbold", 0) == 1;
+                o.textAlign = iv(e, "talign", 1);
                 o.name = e.getAttribute("name");
                 o.pivot = e.getAttribute("pivot");
                 o.srcCol = iv(e, "src", 0);
