@@ -42,7 +42,12 @@ public class XlsxWriter {
         write(wb, out, valuesOnly);
     }
 
+    /** xlsx (default), xlsm, xltx or xltm: the kind of file written (macros are kept for xlsm/xltm when the file had them). */
+    public String variant = "xlsx";
+    private boolean withVba;
+
     public void write(Workbook wb, OutputStream out, boolean valuesOnly) throws IOException {
+        withVba = wb.vbaProject != null && (variant.equals("xlsm") || variant.equals("xltm"));
         for (Sheet s : wb.sheets) s.ensureLoaded(); // lazily read sheets are read now (row sizes etc. come with the cells)
         xfKeys.clear();
         xfs.clear();
@@ -72,6 +77,11 @@ public class XlsxWriter {
         put(zip, "_rels/.rels", ROOT_RELS);
         put(zip, "xl/workbook.xml", workbookXml(names, wb));
         put(zip, "xl/_rels/workbook.xml.rels", workbookRels(wb.sheets.size()));
+        if (withVba) {
+            zip.putNextEntry(new ZipEntry("xl/vbaProject.bin"));
+            zip.write(wb.vbaProject);
+            zip.closeEntry();
+        }
         for (java.util.Map.Entry<String, String> en : parts.files.entrySet()) put(zip, en.getKey(), en.getValue());
         for (java.util.Map.Entry<Integer, List<String[]>> en : parts.sheetRels().entrySet()) {
             put(zip, "xl/worksheets/_rels/sheet" + (en.getKey() + 1) + ".xml.rels", XlsxParts.relsXml(en.getValue()));
@@ -1013,6 +1023,9 @@ public class XlsxWriter {
         sb.append("<Relationship Id=\"rId").append(n + 1).append("\" ")
                 .append("Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" ")
                 .append("Target=\"styles.xml\"/>");
+        if (withVba) {
+            sb.append("<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>");
+        }
         for (String[] r : parts.workbookRels) {
             sb.append("<Relationship Id=\"").append(r[0]).append("\" Type=\"").append(r[1]).append("\" Target=\"").append(r[2]).append("\"/>");
         }
@@ -1020,12 +1033,22 @@ public class XlsxWriter {
         return sb.toString();
     }
 
+    private String mainType() {
+        switch (variant) {
+            case "xlsm": return "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
+            case "xltx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml";
+            case "xltm": return "application/vnd.ms-excel.template.macroEnabled.main+xml";
+            default: return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+        }
+    }
+
     private String contentTypes(int n) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
                 .append("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
                 .append("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
-                .append("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+                .append(withVba ? "<Default Extension=\"bin\" ContentType=\"application/vnd.ms-office.vbaProject\"/>" : "")
+                .append("<Override PartName=\"/xl/workbook.xml\" ContentType=\"").append(mainType()).append("\"/>")
                 .append("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>");
         for (int i = 1; i <= n; i++) {
             sb.append("<Override PartName=\"/xl/worksheets/sheet").append(i)

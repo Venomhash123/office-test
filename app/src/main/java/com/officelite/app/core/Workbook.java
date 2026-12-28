@@ -20,6 +20,10 @@ public class Workbook {
 
     /** Workbook protection: no adding, deleting, renaming, moving, hiding or unhiding of sheets while set. */
     public boolean lockStructure;
+    /** The VBA project of an .xlsm file, kept so that saving as .xlsm does not lose the macros (they are never run here). */
+    public byte[] vbaProject;
+    /** The format this workbook was opened from (see SheetFormats). */
+    public SheetFormats.Type sourceType = SheetFormats.Type.XLSX;
     /** Excel hash of the workbook password ("" = none). */
     public String structureHash = "";
 

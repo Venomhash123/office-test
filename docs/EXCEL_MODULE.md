@@ -40,3 +40,8 @@ startActivity(new Intent(this, SheetActivity.class).putExtra(SheetActivity.EXTRA
 ```
 5. Use the engine without UI: `Workbook wb = new XlsxReader().read(inputStream); new FormulaEngine().recalculate(wb); new XlsxWriter().write(wb, out, false);`
 6. Not included: .xls (old binary) files - re-save as .xlsx first.
+
+
+## File formats
+
+`core/SheetFormats` is the single entry point: `SheetFormats.read(in, total, name, xlsxReader)` sniffs the content (OLE = .xls, zip with `xl/workbook.xml` = xlsx family, `xl/workbook.bin` = .xlsb, `content.xml` = .ods, else csv/tsv) and `SheetFormats.write(workbook, type, activeSheet, out)` writes any of xlsx, xlsm, xltx, xltm, xls, xlsb, ods, csv, tsv. Integration: call these two instead of `XlsxReader.read`/`XlsxWriter.write` (see `SheetActivity.loadUri` and `startSave`). Limits: .xls is 65536x256; .xlsb is experimental; csv/tsv keep the active sheet only; macros are preserved for .xlsm but never run.

@@ -247,3 +247,19 @@ Note: the Android UI code is syntax-checked only (no Android SDK here); build on
 
 - Protect sheet with optional password (Excel-compatible hash, so a password set in Excel is checked here and the other way round) and per-action permissions; Protect workbook (structure) with password; Lock/Unlock cells; Hide formulas (hidden formulas are not shown in the formula bar, and Find, Replace, Trace precedents and error messages do not reveal them). Review tab. Tested by T42.
 - The password is a deterrent against accidental edits, not encryption (the Excel hash is weak by design).
+
+## All Excel file types: open and save
+
+OfficeLite Sheets now opens and writes every common spreadsheet type. Things a format cannot hold are skipped, never fatal.
+
+| Type | Open | Save | Notes |
+|---|---|---|---|
+| .xlsx .xltx | yes | yes | full feature set |
+| .xlsm .xltm | yes | yes | macros are kept byte-for-byte but never run |
+| .xls (BIFF8, BIFF5 text) | yes | yes | 65536 rows x 256 columns; formulas, styles, merges, widths; no charts/pivots/pictures |
+| .xlsb | yes | yes | experimental: tested against LibreOffice and the app's own reader only |
+| .ods | yes | yes | values, formulas, styles, merges, widths |
+| .csv .tsv | yes | yes | active sheet only, delimiter auto-detected on open |
+
+The file type is detected from the content, not the extension. "Save as" asks for the type and shows a note after saving when something was skipped.
+Core: `SheetFormats`, `OleReader/OleWriter`, `XlsReader/XlsWriter`, `PtgCompiler`, `XlsbReader/XlsbWriter`, `OdsReader/OdsWriter`.

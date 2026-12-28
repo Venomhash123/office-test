@@ -37,10 +37,19 @@ public final class FileUtil {
 
     public static Kind kindOf(String name, String mime) {
         String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        if (n.endsWith(".xlsx") || n.endsWith(".xlsm") || XLSX_MIME.equals(mime)) return Kind.SHEET;
+        if (com.officelite.app.core.SheetFormats.isSpreadsheetName(n) || XLSX_MIME.equals(mime) || isSheetMime(mime)) return Kind.SHEET;
         if (n.endsWith(".docx") || DOCX_MIME.equals(mime)) return Kind.DOC;
         if (n.endsWith(".pptx") || PPTX_MIME.equals(mime)) return Kind.SLIDES;
         return Kind.UNKNOWN;
+    }
+
+    /** MIME types of the other spreadsheet formats (xls, xlsb, xlsm, templates, ods, csv, tsv). */
+    private static boolean isSheetMime(String m) {
+        if (m == null) return false;
+        return m.equals("application/vnd.ms-excel") || m.startsWith("application/vnd.ms-excel.")
+                || m.equals("application/vnd.oasis.opendocument.spreadsheet")
+                || m.equals("application/vnd.openxmlformats-officedocument.spreadsheetml.template")
+                || m.equals("text/csv") || m.equals("text/comma-separated-values") || m.equals("text/tab-separated-values");
     }
 
     /** File name without its extension. */

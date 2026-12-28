@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity {
                 break;
             default:
                 Toast.makeText(this,
-                        "Unsupported file. Open .xlsx, .docx or .pptx files (older .xls/.doc/.ppt: re-save in the new format first).",
+                        "Unsupported file. Open spreadsheets (.xlsx .xlsm .xls .xlsb .ods .csv .tsv ...), .docx or .pptx files (older .doc/.ppt: re-save in the new format first).",
                         Toast.LENGTH_LONG).show();
                 return;
         }

@@ -76,6 +76,24 @@ public class XlsxReader {
 
     /** Same, with the stream length (when known) so the copy step can report progress. */
     public Workbook read(InputStream in, long totalBytes) throws IOException {
+        return readOwned(spool(in, totalBytes));
+    }
+
+    /** Reads a spooled temp file (made by spool) and deletes it unless sheets are still loaded from it lazily. */
+    public Workbook readOwned(File tmp) throws IOException {
+        boolean ok = false;
+        try {
+            ownedFile = tmp;
+            Workbook wb = read(tmp);
+            ok = true;
+            return wb;
+        } finally {
+            if (!ok || lazyPending == 0) tmp.delete();
+        }
+    }
+
+    /** Copies the stream into a temp file (old temp files are cleaned up), reporting progress. */
+    public File spool(InputStream in, long totalBytes) throws IOException {
         File dir = new File(System.getProperty("java.io.tmpdir", "."));
         long now = System.currentTimeMillis();
         File[] old = dir.listFiles();
@@ -97,12 +115,10 @@ public class XlsxReader {
                     if (totalBytes > 0) report(20.0 * done / totalBytes, "Copying file");
                 }
             }
-            ownedFile = tmp;
-            Workbook wb = read(tmp);
             ok = true;
-            return wb;
+            return tmp;
         } finally {
-            if (!ok || lazyPending == 0) tmp.delete();
+            if (!ok) tmp.delete();
         }
     }
 
@@ -114,6 +130,11 @@ public class XlsxReader {
     }
 
     public volatile Progress progress;
+
+    /** Reports progress from outside (format dispatcher). */
+    public void progress(int pct, String stage) {
+        report(pct, stage);
+    }
     private double progBase, progSpan = 100;
     private String progStage = "";
     private int lastPct = -1;
@@ -200,6 +221,8 @@ public class XlsxReader {
             byte[] b = entryBytes(zf, n);
             if (b != null) files.put(n, b);
         }
+        ZipEntry vba = zf.getEntry("xl/vbaProject.bin");
+        byte[] vbaBytes = vba != null && vba.getSize() < 32L * 1024 * 1024 ? entryBytes(zf, "xl/vbaProject.bin") : null;
         if (!files.containsKey("xl/workbook.xml")) {
             throw new IOException("Not a valid .xlsx file (xl/workbook.xml missing)");
         }
@@ -216,6 +239,7 @@ public class XlsxReader {
         boolean firstShown = false;
         Workbook wb = new Workbook(true);
         wb.needsRecalc = false;
+        wb.vbaProject = vbaBytes;
         for (int i = 0; i < sheetNodes.getLength(); i++) {
             Element se = (Element) sheetNodes.item(i);
             String name = se.getAttribute("name");

@@ -119,8 +119,25 @@ public class SheetActivity extends AppCompatActivity {
     private PrintDialogs.CsvOptions pendingCsv;
     private PrintDialogs.ImageOptions pendingImage;
 
+    /** File type chosen for "Save as"; starts as the type of the opened file. */
+    private com.officelite.app.core.SheetFormats.Type saveType = com.officelite.app.core.SheetFormats.Type.XLSX;
+    private String createMime = FileUtil.XLSX_MIME;
+
+    /** CREATE_DOCUMENT whose MIME type is chosen per call, so the system keeps the extension we pick. */
     private final ActivityResultLauncher<String> createLauncher =
-            registerForActivityResult(new ActivityResultContracts.CreateDocument(FileUtil.XLSX_MIME), this::onCreatePicked);
+            registerForActivityResult(new androidx.activity.result.contract.ActivityResultContract<String, Uri>() {
+                @Override
+                public android.content.Intent createIntent(android.content.Context c, String name) {
+                    return new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                            .setType(createMime).putExtra(android.content.Intent.EXTRA_TITLE, name);
+                }
+
+                @Override
+                public Uri parseResult(int code, @Nullable android.content.Intent i) {
+                    return code == RESULT_OK && i != null ? i.getData() : null;
+                }
+            }, this::onCreatePicked);
 
     private final ActivityResultLauncher<String> pdfLauncher =
             registerForActivityResult(new ActivityResultContracts.CreateDocument("application/pdf"), this::exportPdf);
@@ -2774,7 +2791,7 @@ public class SheetActivity extends AppCompatActivity {
             final long t0 = System.currentTimeMillis();
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("Cannot open file");
-                wb = rd.read(in, total);
+                wb = com.officelite.app.core.SheetFormats.read(in, total, shownName, rd);
             } catch (Throwable e) {
                 err = e;
             }
@@ -2794,6 +2811,7 @@ public class SheetActivity extends AppCompatActivity {
                     wait.indeterminate("Drawing the sheet");
                     reader = rd;
                     workbook = fw;
+                    saveType = fw.sourceType;
                     um.clear();
                     grid.setData(workbook, workbook.firstVisible());
                     grid.runAfterNextDraw(wait::dismiss);
@@ -2812,13 +2830,64 @@ public class SheetActivity extends AppCompatActivity {
         }, "open-file").start();
     }
 
+    private static String mimeOf(com.officelite.app.core.SheetFormats.Type t) {
+        switch (t) {
+            case XLSX: return FileUtil.XLSX_MIME;
+            case XLTX: return "application/vnd.openxmlformats-officedocument.spreadsheetml.template";
+            case XLSM: return "application/vnd.ms-excel.sheet.macroEnabled.12";
+            case XLTM: return "application/vnd.ms-excel.template.macroEnabled.12";
+            case XLS: return "application/vnd.ms-excel";
+            case XLSB: return "application/vnd.ms-excel.sheet.binary.macroEnabled.12";
+            case ODS: return "application/vnd.oasis.opendocument.spreadsheet";
+            case CSV: return "text/csv";
+            case TSV: return "text/tab-separated-values";
+            default: return "application/octet-stream";
+        }
+    }
+
+    /** What is lost when saving in each format (shown after the save, never blocks it). */
+    private static String lossNote(com.officelite.app.core.SheetFormats.Type t, Workbook wb) {
+        switch (t) {
+            case XLS: return "Saved as .xls: limited to 65536 rows x 256 columns; charts, pivots, pictures and newer features are skipped.";
+            case XLSB: return "Saved as .xlsb (experimental): charts, pivots and pictures are skipped.";
+            case ODS: return "Saved as .ods: charts, pivots and some Excel-only features are skipped.";
+            case CSV: case TSV: return "Saved as text: only the current sheet, values only, no formatting.";
+            case XLSM: case XLTM:
+                return wb.vbaProject == null ? "Saved as macro-enabled file without macros (macros are never run in this app)."
+                        : "Macros are kept in the file but this app does not run them.";
+            default: return null;
+        }
+    }
+
     private void startSave(Pending mode) {
         pending = mode;
+        if (mode != Pending.SAVE) { launchCreate(mode, com.officelite.app.core.SheetFormats.Type.XLSX); return; }
+        final com.officelite.app.core.SheetFormats.Type[] all = com.officelite.app.core.SheetFormats.Type.values();
+        final java.util.List<com.officelite.app.core.SheetFormats.Type> opts = new java.util.ArrayList<>();
+        for (com.officelite.app.core.SheetFormats.Type t : all) if (t != com.officelite.app.core.SheetFormats.Type.UNKNOWN) opts.add(t);
+        String[] labels = new String[opts.size()];
+        int sel = 0;
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = opts.get(i).label;
+            if (opts.get(i) == saveType) sel = i;
+        }
+        final int[] pick = {sel};
+        new AlertDialog.Builder(this).setTitle("Save as type")
+                .setSingleChoiceItems(labels, sel, (d, w) -> pick[0] = w)
+                .setPositiveButton("Next", (d, w) -> {
+                    saveType = opts.get(pick[0]);
+                    launchCreate(Pending.SAVE, saveType);
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void launchCreate(Pending mode, com.officelite.app.core.SheetFormats.Type t) {
         String base = FileUtil.baseName(currentName);
         String name;
         if (mode == Pending.EXPORT_SHEET_VALUES) name = base + "_" + grid.getSheet().name + "_values.xlsx";
         else if (mode == Pending.EXPORT_BOOK_VALUES) name = base + "_values.xlsx";
-        else name = base + ".xlsx";
+        else name = base + "." + t.ext;
+        createMime = mode == Pending.SAVE ? mimeOf(t) : FileUtil.XLSX_MIME;
         createLauncher.launch(name);
     }
 
@@ -2839,10 +2908,12 @@ public class SheetActivity extends AppCompatActivity {
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Cannot open file for writing");
             XlsxWriter w = new XlsxWriter();
-            if (mode == Pending.SAVE) w.write(workbook, out, false);
+            if (mode == Pending.SAVE) com.officelite.app.core.SheetFormats.write(workbook, saveType, grid.getSheet(), out);
             else if (mode == Pending.EXPORT_SHEET_VALUES) w.write(grid.getSheet(), out, true);
             else w.write(workbook, out, true);
-            toast("Saved");
+            String note = mode == Pending.SAVE ? lossNote(saveType, workbook) : null;
+            if (note != null) Toast.makeText(this, note, Toast.LENGTH_LONG).show();
+            else toast("Saved");
             return true;
         } catch (Exception e) {
             Toast.makeText(this, "Could not save: " + e.getMessage(), Toast.LENGTH_LONG).show();
