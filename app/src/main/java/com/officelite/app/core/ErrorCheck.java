@@ -21,7 +21,7 @@ public final class ErrorCheck {
         public final Sheet sheet;
         public final int row, col, rule;
 
-        Issue(Sheet s, int r, int c, int rule) {
+        public Issue(Sheet s, int r, int c, int rule) {
             sheet = s;
             row = r;
             col = c;
