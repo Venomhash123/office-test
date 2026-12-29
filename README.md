@@ -274,3 +274,7 @@ Core: `SheetFormats`, `OleReader/OleWriter`, `XlsReader/XlsWriter`, `PtgCompiler
 - **Hyperlinks** (Charts tab, or long-press menu): web, mail, phone and "Sheet2!B5" links, drawn blue and underlined, saved in .xlsx. `HYPERLINK()` formula works. Only http, https, mailto and tel links are opened.
 - **Shapes and text boxes** (Charts tab): rectangle, rounded, oval, triangle, line, arrow, text box; move, resize, long-press for text and colours. Saved in .xlsx as real drawing shapes.
 - **Spelling** (Home): uses the phone's own spell checker (offline when the phone has the dictionary).
+
+## Word: modern formats (step 1)
+
+Word now opens and saves .docx, .docm, .dotx and .dotm. The type is read from the file; "Save as" asks for the type. Macros of .docm/.dotm are kept byte for byte but never run; saving a macro file as .docx/.dotx removes them (a message says so).

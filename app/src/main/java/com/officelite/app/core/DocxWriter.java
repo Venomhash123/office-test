@@ -12,13 +12,29 @@ public class DocxWriter {
     private static final String W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     private static final String HEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 
+    /** docx, docm, dotx or dotm. */
+    public String variant = "docx";
+
+    static String mainType(String variant) {
+        String o = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
+        switch (variant) {
+            case "docm": return "application/vnd.ms-word.document.macroEnabled.main+xml";
+            case "dotx": return o + "template.main+xml";
+            case "dotm": return "application/vnd.ms-word.template.macroEnabledTemplate.main+xml";
+            default: return o + "document.main+xml";
+        }
+    }
+
     public void write(DocModel doc, OutputStream out) throws IOException {
+        boolean macro = (variant.equals("docm") || variant.equals("dotm")) && doc.vba != null;
+        String vbaRel = macro ? "<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>" : "";
         ZipOutputStream zip = new ZipOutputStream(out);
         put(zip, "[Content_Types].xml", HEAD
                 + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
                 + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
                 + "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
-                + "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+                + (macro ? "<Default Extension=\"bin\" ContentType=\"application/vnd.ms-office.vbaProject\"/>" : "")
+                + "<Override PartName=\"/word/document.xml\" ContentType=\"" + mainType(variant) + "\"/>"
                 + "<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>"
                 + "</Types>");
         put(zip, "_rels/.rels", HEAD
@@ -28,7 +44,13 @@ public class DocxWriter {
         put(zip, "word/_rels/document.xml.rels", HEAD
                 + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
                 + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
+                + vbaRel
                 + "</Relationships>");
+        if (macro) {
+            zip.putNextEntry(new ZipEntry("word/vbaProject.bin"));
+            zip.write(doc.vba);
+            zip.closeEntry();
+        }
         put(zip, "word/styles.xml", HEAD
                 + "<w:styles xmlns:w=\"" + W + "\"><w:docDefaults><w:rPrDefault><w:rPr>"
                 + "<w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:cs=\"Calibri\"/><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault>"

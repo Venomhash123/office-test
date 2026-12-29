@@ -38,9 +38,15 @@ public final class FileUtil {
     public static Kind kindOf(String name, String mime) {
         String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
         if (com.officelite.app.core.SheetFormats.isSpreadsheetName(n) || XLSX_MIME.equals(mime) || isSheetMime(mime)) return Kind.SHEET;
-        if (n.endsWith(".docx") || DOCX_MIME.equals(mime)) return Kind.DOC;
+        if (n.endsWith(".docx") || n.endsWith(".docm") || n.endsWith(".dotx") || n.endsWith(".dotm") || DOCX_MIME.equals(mime) || isDocMime(mime)) return Kind.DOC;
         if (n.endsWith(".pptx") || PPTX_MIME.equals(mime)) return Kind.SLIDES;
         return Kind.UNKNOWN;
+    }
+
+    /** MIME types of the other Word package formats (docm, dotx, dotm). */
+    private static boolean isDocMime(String m) {
+        return m != null && (m.equals("application/vnd.ms-word.document.macroEnabled.12") || m.equals("application/vnd.ms-word.template.macroEnabled.12")
+                || m.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.template"));
     }
 
     /** MIME types of the other spreadsheet formats (xls, xlsb, xlsm, templates, ods, csv, tsv). */

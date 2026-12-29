@@ -103,10 +103,54 @@ public class WordActivity extends AppCompatActivity {
 
     private Pending pending = Pending.SAVE;
 
+    /** Type of the opened file (docx, docm, dotx, dotm); "Save as" offers all four. */
+    private String docVariant = "docx";
+    private byte[] docVba;
+    private String createMime = FileUtil.DOCX_MIME;
+
+    private static String mimeOf(String v) {
+        switch (v) {
+            case "docm": return "application/vnd.ms-word.document.macroEnabled.12";
+            case "dotx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.template";
+            case "dotm": return "application/vnd.ms-word.template.macroEnabled.12";
+            default: return FileUtil.DOCX_MIME;
+        }
+    }
+
+    /** Asks for the file type, then opens the system "save as" screen. */
+    private void askSaveAs() {
+        final String[] ids = {"docx", "docm", "dotx", "dotm"};
+        final String[] labels = {"Word document (.docx)", "Word macro-enabled document (.docm)", "Word template (.dotx)", "Word macro-enabled template (.dotm)"};
+        int sel = 0;
+        for (int i = 0; i < ids.length; i++) if (ids[i].equals(docVariant)) sel = i;
+        final int[] pick = {sel};
+        new AlertDialog.Builder(this).setTitle("Save as type")
+                .setSingleChoiceItems(labels, sel, (d, w) -> pick[0] = w)
+                .setPositiveButton("Next", (d, w) -> {
+                    docVariant = ids[pick[0]];
+                    pending = Pending.SAVE;
+                    createMime = mimeOf(docVariant);
+                    createDocxLauncher.launch(docName + "." + docVariant);
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
     private final ActivityResultLauncher<String[]> openLauncher =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onOpenPicked);
     private final ActivityResultLauncher<String> createDocxLauncher =
-            registerForActivityResult(new ActivityResultContracts.CreateDocument(FileUtil.DOCX_MIME), this::onCreatePicked);
+            registerForActivityResult(new androidx.activity.result.contract.ActivityResultContract<String, Uri>() {
+                @Override
+                public android.content.Intent createIntent(android.content.Context c, String name) {
+                    return new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                            .setType(createMime).putExtra(android.content.Intent.EXTRA_TITLE, name);
+                }
+
+                @Override
+                public Uri parseResult(int code, @Nullable android.content.Intent i) {
+                    return code == RESULT_OK && i != null ? i.getData() : null;
+                }
+            }, this::onCreatePicked);
     private final ActivityResultLauncher<String> createPdfLauncher =
             registerForActivityResult(new ActivityResultContracts.CreateDocument("application/pdf"), this::onCreatePicked);
 
@@ -190,8 +234,7 @@ public class WordActivity extends AppCompatActivity {
         } else if (id == R.id.action_save) {
             save();
         } else if (id == R.id.action_save_as) {
-            pending = Pending.SAVE;
-            createDocxLauncher.launch(docName + ".docx");
+            askSaveAs();
         } else if (id == R.id.action_pdf) {
             pending = Pending.PDF;
             createPdfLauncher.launch(docName + ".pdf");
@@ -212,6 +255,8 @@ public class WordActivity extends AppCompatActivity {
         undoStack.clear();
         redoStack.clear();
         currentUri = null;
+        docVariant = "docx";
+        docVba = null;
         docName = "Untitled";
         dirty = false;
         updateTitle();
@@ -225,6 +270,8 @@ public class WordActivity extends AppCompatActivity {
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("Cannot open file");
             DocModel m = new DocxReader().read(in);
+            docVariant = m.variant;
+            docVba = m.vba;
             loading = true;
             editor.setText(DocBridge.toSpannable(m));
             loading = false;
@@ -244,15 +291,11 @@ public class WordActivity extends AppCompatActivity {
 
     private void save() {
         if (currentUri == null) {
-            pending = Pending.SAVE;
-            createDocxLauncher.launch(docName + ".docx");
+            askSaveAs();
             return;
         }
-        if (!writeDocx(currentUri)) {
-            // The opened file may be read-only: offer Save As instead.
-            pending = Pending.SAVE;
-            createDocxLauncher.launch(docName + ".docx");
-        }
+        // The opened file may be read-only: offer Save As instead.
+        if (!writeDocx(currentUri)) askSaveAs();
     }
 
     private void onCreatePicked(@Nullable Uri uri) {
@@ -270,10 +313,15 @@ public class WordActivity extends AppCompatActivity {
     private boolean writeDocx(Uri uri) {
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Cannot write file");
-            new DocxWriter().write(DocBridge.fromEditable(editor.getText()), out);
+            DocModel dm = DocBridge.fromEditable(editor.getText());
+            dm.vba = docVba;
+            DocxWriter w = new DocxWriter();
+            w.variant = docVariant;
+            w.write(dm, out);
             dirty = false;
             updateTitle();
-            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+            boolean lost = docVba != null && !(docVariant.equals("docm") || docVariant.equals("dotm"));
+            Toast.makeText(this, lost ? "Saved (macros removed: this type cannot hold macros)" : "Saved", lost ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
             return true;
         } catch (Exception ex) {
             Toast.makeText(this, "Could not save: " + ex.getMessage(), Toast.LENGTH_LONG).show();
@@ -936,7 +984,7 @@ public class WordActivity extends AppCompatActivity {
     // ---------------------------------------------------------------- misc
 
     private void updateTitle() {
-        if (getSupportActionBar() != null) getSupportActionBar().setTitle(docName + ".docx");
+        if (getSupportActionBar() != null) getSupportActionBar().setTitle(docName + "." + docVariant);
     }
 
     private void updateStatus() {

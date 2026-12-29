@@ -40,12 +40,14 @@ public class DocxReader {
     public DocModel read(InputStream in) throws IOException {
         Map<String, byte[]> files = unzip(in);
         byte[] docXml = files.get("word/document.xml");
-        if (docXml == null) throw new IOException("Not a valid .docx file (word/document.xml missing)");
+        if (docXml == null) throw new IOException("Not a valid Word file (word/document.xml missing)");
         if (files.containsKey("word/styles.xml")) parseStyles(parse(files.get("word/styles.xml")));
 
         Document d = parse(docXml);
         NodeList bodies = d.getElementsByTagName("w:body");
         DocModel model = new DocModel();
+        model.variant = variantOf(files.get("[Content_Types].xml"));
+        model.vba = files.get("word/vbaProject.bin");
         model.paras.clear();
         if (bodies.getLength() > 0) {
             for (Node n = bodies.item(0).getFirstChild(); n != null; n = n.getNextSibling()) {
@@ -62,6 +64,16 @@ public class DocxReader {
         return model;
     }
 
+    /** docx / docm / dotx / dotm from the content type of the main document part. */
+    static String variantOf(byte[] contentTypes) {
+        if (contentTypes == null) return "docx";
+        String t = new String(contentTypes, java.nio.charset.StandardCharsets.UTF_8);
+        if (t.contains("document.macroEnabled.main")) return "docm";
+        if (t.contains("template.macroEnabledTemplate") || t.contains("macroEnabledTemplate.main")) return "dotm";
+        if (t.contains("wordprocessingml.template.main")) return "dotx";
+        return "docx";
+    }
+
     // ---- package / xml ----
 
     private Map<String, byte[]> unzip(InputStream in) throws IOException {
@@ -70,7 +82,8 @@ public class DocxReader {
         ZipEntry e;
         while ((e = zip.getNextEntry()) != null) {
             String name = e.getName();
-            if (e.isDirectory() || !(name.equals("word/document.xml") || name.equals("word/styles.xml"))) continue;
+            if (e.isDirectory() || !(name.equals("word/document.xml") || name.equals("word/styles.xml")
+                    || name.equals("word/vbaProject.bin") || name.equals("[Content_Types].xml"))) continue;
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int n;

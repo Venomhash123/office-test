@@ -59,6 +59,11 @@ public class DocModel {
 
     public final List<Para> paras = new ArrayList<>();
 
+    /** Which Word package type the document came from / is saved as: docx, docm, dotx or dotm. */
+    public String variant = "docx";
+    /** Macro project of a .docm/.dotm, kept byte for byte so saving does not destroy it (never run). */
+    public byte[] vba;
+
     public DocModel() {
         paras.add(new Para());
     }
