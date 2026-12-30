@@ -79,7 +79,18 @@ public class DocxWriter {
                 case DocModel.JUSTIFY: jc = "both"; break;
                 default:
             }
-            if (jc != null) sb.append("<w:pPr><w:jc w:val=\"").append(jc).append("\"/></w:pPr>");
+            StringBuilder pp = new StringBuilder();
+            if (p.border) {
+                pp.append("<w:pBdr>");
+                for (String side : new String[]{"top", "left", "bottom", "right"})
+                    pp.append("<w:").append(side).append(" w:val=\"single\" w:sz=\"4\" w:space=\"1\" w:color=\"auto\"/>");
+                pp.append("</w:pBdr>");
+            }
+            if (p.shade != 0) pp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"").append(String.format("%06X", p.shade & 0xFFFFFF)).append("\"/>");
+            if (p.spacingPct > 0 && p.spacingPct != 100) pp.append("<w:spacing w:line=\"").append(p.spacingPct * 240 / 100).append("\" w:lineRule=\"auto\"/>");
+            if (p.indentPt > 0) pp.append("<w:ind w:left=\"").append(p.indentPt * 20).append("\"/>");
+            if (jc != null) pp.append("<w:jc w:val=\"").append(jc).append("\"/>");
+            if (pp.length() > 0) sb.append("<w:pPr>").append(pp).append("</w:pPr>");
             for (DocModel.Run r : p.runs) {
                 if (r.text.isEmpty()) continue;
                 sb.append("<w:r>");
@@ -91,6 +102,7 @@ public class DocxWriter {
                 }
                 if (r.bold) rp.append("<w:b/>");
                 if (r.italic) rp.append("<w:i/>");
+                if (r.strike) rp.append("<w:strike/>");
                 if (r.color != 0) rp.append("<w:color w:val=\"").append(String.format("%06X", r.color & 0xFFFFFF)).append("\"/>");
                 if (r.sizePt > 0) rp.append("<w:sz w:val=\"").append(r.sizePt * 2).append("\"/>");
                 if (r.underline) rp.append("<w:u w:val=\"single\"/>");
@@ -98,6 +110,7 @@ public class DocxWriter {
                     rp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"")
                             .append(String.format("%06X", r.highlight & 0xFFFFFF)).append("\"/>");
                 }
+                if (r.script != 0) rp.append("<w:vertAlign w:val=\"").append(r.script > 0 ? "superscript" : "subscript").append("\"/>");
                 if (rp.length() > 0) sb.append("<w:rPr>").append(rp).append("</w:rPr>");
                 appendText(sb, r.text);
                 sb.append("</w:r>");

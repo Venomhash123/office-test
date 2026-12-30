@@ -10,7 +10,10 @@ import android.text.style.AlignmentSpan;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.CharacterStyle;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.StrikethroughSpan;
 import android.text.style.StyleSpan;
+import android.text.style.SubscriptSpan;
+import android.text.style.SuperscriptSpan;
 import android.text.style.UnderlineSpan;
 
 import com.officelite.app.core.DocModel;
@@ -42,6 +45,9 @@ public final class DocBridge {
                 if (r.bold) sb.setSpan(new StyleSpan(Typeface.BOLD), s, e, FLAGS);
                 if (r.italic) sb.setSpan(new StyleSpan(Typeface.ITALIC), s, e, FLAGS);
                 if (r.underline) sb.setSpan(new UnderlineSpan(), s, e, FLAGS);
+                if (r.strike) sb.setSpan(new StrikethroughSpan(), s, e, FLAGS);
+                if (r.script > 0) sb.setSpan(new SuperscriptSpan(), s, e, FLAGS);
+                if (r.script < 0) sb.setSpan(new SubscriptSpan(), s, e, FLAGS);
                 if (r.sizePt > 0 && r.sizePt != DEFAULT_PT) {
                     sb.setSpan(new AbsoluteSizeSpan(Math.round(r.sizePt * SCALE), true), s, e, FLAGS);
                 }
@@ -57,6 +63,13 @@ public final class DocBridge {
             int align = m.paras.get(i).align;
             int ps = paraStart[i];
             int pe = i < n - 1 ? paraStart[i + 1] : sb.length();
+            DocModel.Para dp = m.paras.get(i);
+            if (pe > ps) {
+                if (dp.indentPt > 0) sb.setSpan(new ParaSpans.Indent(dp.indentPt), ps, pe, Spanned.SPAN_PARAGRAPH);
+                if (dp.spacingPct > 0 && dp.spacingPct != 100) sb.setSpan(new ParaSpans.Spacing(dp.spacingPct), ps, pe, Spanned.SPAN_PARAGRAPH);
+                if (dp.shade != 0 || dp.border) sb.setSpan(new ParaSpans.Box(dp.shade, dp.border), ps, pe, Spanned.SPAN_PARAGRAPH);
+            }
+            if (align == DocModel.JUSTIFY && pe > ps) sb.setSpan(new ParaSpans.Justify(), ps, pe, Spanned.SPAN_PARAGRAPH);
             if (pe <= ps || align == DocModel.LEFT || align == DocModel.JUSTIFY) continue;
             Layout.Alignment a = align == DocModel.CENTER ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_OPPOSITE;
             sb.setSpan(new AlignmentSpan.Standard(a), ps, pe, Spanned.SPAN_PARAGRAPH);
@@ -86,6 +99,32 @@ public final class DocBridge {
                 }
             }
 
+            for (ParaSpans.Justify a : e.getSpans(ps, spanLimit, ParaSpans.Justify.class)) {
+                if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
+                    p.align = DocModel.JUSTIFY;
+                    break;
+                }
+            }
+            for (ParaSpans.Indent a : e.getSpans(ps, spanLimit, ParaSpans.Indent.class)) {
+                if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
+                    p.indentPt = a.pt;
+                    break;
+                }
+            }
+            for (ParaSpans.Spacing a : e.getSpans(ps, spanLimit, ParaSpans.Spacing.class)) {
+                if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
+                    p.spacingPct = a.pct;
+                    break;
+                }
+            }
+            for (ParaSpans.Box a : e.getSpans(ps, spanLimit, ParaSpans.Box.class)) {
+                if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
+                    p.shade = a.shade;
+                    p.border = a.border;
+                    break;
+                }
+            }
+
             int i = ps;
             while (i < pe) {
                 int next = e.nextSpanTransition(i, pe, CharacterStyle.class);
@@ -99,6 +138,12 @@ public final class DocBridge {
                         if ((st & Typeface.ITALIC) != 0) r.italic = true;
                     } else if (cs instanceof UnderlineSpan) {
                         r.underline = true;
+                    } else if (cs instanceof StrikethroughSpan) {
+                        r.strike = true;
+                    } else if (cs instanceof SuperscriptSpan) {
+                        r.script = 1;
+                    } else if (cs instanceof SubscriptSpan) {
+                        r.script = -1;
                     } else if (cs instanceof AbsoluteSizeSpan) {
                         r.sizePt = Math.round(((AbsoluteSizeSpan) cs).getSize() / SCALE);
                     } else if (cs instanceof ForegroundColorSpan) {

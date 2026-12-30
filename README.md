@@ -286,3 +286,7 @@ Open and save (Save as type): .docx .docm .dotx .dotm, .doc .dot (Word 97-2003 b
 The type is detected from the content, not only the extension. Macros are kept in docm/dotm and never run.
 Checked here with LibreOffice and round-trip tests; Microsoft Word itself was not available, so binary .doc output is not confirmed in Word.
 The Word model is still flat: pictures, headers/footers, real tables and page layout are not yet kept.
+
+### Word: Home tab
+Strikethrough, subscript, superscript, format painter, paste special (keep formatting / unformatted), indent in/out, multilevel lists (leading tabs become levels), sort paragraphs, show/hide paragraph marks, line spacing, paragraph shading and border, justify, styles gallery (Normal, Title, Subtitle, Heading 1-9, Quote, Intense Quote, List Paragraph), sentence/toggle case, select similar formatting.
+Saved in .docx: strike, sub/superscript, indent, line spacing, shading, border, justify. Other formats keep what they can hold.

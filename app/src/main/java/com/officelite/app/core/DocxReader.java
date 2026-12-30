@@ -27,7 +27,8 @@ public class DocxReader {
     private static final long MAX_BYTES = 80L * 1024 * 1024;
 
     private static final class Style {
-        Boolean bold, italic, underline;
+        Boolean bold, italic, underline, strike;
+        int script;
         int size, color, highlight;
         String font;
         boolean bullet;
@@ -167,6 +168,10 @@ public class DocxReader {
         if (i != null) st.italic = on(i);
         Element u = child(rpr, "w:u");
         if (u != null) st.underline = !u.getAttribute("w:val").equals("none");
+        Element stk = child(rpr, "w:strike");
+        if (stk != null) st.strike = on(stk);
+        Element va = child(rpr, "w:vertAlign");
+        if (va != null) st.script = va.getAttribute("w:val").equals("superscript") ? 1 : va.getAttribute("w:val").equals("subscript") ? -1 : 0;
         Element sz = child(rpr, "w:sz");
         if (sz != null) st.size = halfPoints(sz.getAttribute("w:val"));
         Element col = child(rpr, "w:color");
@@ -206,6 +211,8 @@ public class DocxReader {
         out.bold = st.bold != null ? st.bold : base.bold;
         out.italic = st.italic != null ? st.italic : base.italic;
         out.underline = st.underline != null ? st.underline : base.underline;
+        out.strike = st.strike != null ? st.strike : base.strike;
+        out.script = st.script != 0 ? st.script : base.script;
         out.size = st.size != 0 ? st.size : base.size;
         out.color = st.color != 0 ? st.color : base.color;
         out.font = st.font != null ? st.font : base.font;
@@ -256,6 +263,26 @@ public class DocxReader {
                 else if (v.equals("right") || v.equals("end")) para.align = DocModel.RIGHT;
                 else if (v.equals("both") || v.equals("distribute")) para.align = DocModel.JUSTIFY;
             }
+            Element ind = child(ppr, "w:ind");
+            if (ind != null) {
+                String l = ind.getAttribute("w:left").isEmpty() ? ind.getAttribute("w:start") : ind.getAttribute("w:left");
+                try {
+                    if (!l.isEmpty()) para.indentPt = Math.max(0, Math.min(500, Integer.parseInt(l.trim()) / 20));
+                } catch (NumberFormatException ignored) {
+                    // keep 0
+                }
+            }
+            Element spc = child(ppr, "w:spacing");
+            if (spc != null && !spc.getAttribute("w:line").isEmpty() && (spc.getAttribute("w:lineRule").isEmpty() || spc.getAttribute("w:lineRule").equals("auto"))) {
+                try {
+                    para.spacingPct = Math.max(50, Math.min(400, Integer.parseInt(spc.getAttribute("w:line").trim()) * 100 / 240));
+                } catch (NumberFormatException ignored) {
+                    // keep default
+                }
+            }
+            Element pshd = child(ppr, "w:shd");
+            if (pshd != null && !pshd.getAttribute("w:fill").isEmpty() && !pshd.getAttribute("w:fill").equals("auto")) para.shade = parseColor(pshd.getAttribute("w:fill"));
+            if (child(ppr, "w:pBdr") != null) para.border = true;
             Element ps = child(ppr, "w:pStyle");
             if (ps != null) {
                 String id = ps.getAttribute("w:val");
@@ -279,6 +306,8 @@ public class DocxReader {
             base.bold = Boolean.TRUE.equals(pstyle.bold);
             base.italic = Boolean.TRUE.equals(pstyle.italic);
             base.underline = Boolean.TRUE.equals(pstyle.underline);
+            base.strike = Boolean.TRUE.equals(pstyle.strike);
+            base.script = pstyle.script;
             base.sizePt = pstyle.size;
             base.color = pstyle.color;
             base.font = pstyle.font;
@@ -292,6 +321,8 @@ public class DocxReader {
                 if (rs.bold != null) base.bold = rs.bold;
                 if (rs.italic != null) base.italic = rs.italic;
                 if (rs.underline != null) base.underline = rs.underline;
+                if (rs.strike != null) base.strike = rs.strike;
+                if (rs.script != 0) base.script = rs.script;
                 if (rs.size != 0) base.sizePt = rs.size;
                 if (rs.color != 0) base.color = rs.color;
                 if (rs.font != null) base.font = rs.font;

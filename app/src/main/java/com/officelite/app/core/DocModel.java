@@ -19,6 +19,9 @@ public class DocModel {
         public String font;
         /** RGB highlight (background) colour; 0 means none. */
         public int highlight;
+        public boolean strike;
+        /** 1 superscript, -1 subscript, 0 normal. */
+        public int script;
 
         public Run() {
         }
@@ -29,6 +32,7 @@ public class DocModel {
 
         public boolean sameStyle(Run o) {
             return bold == o.bold && italic == o.italic && underline == o.underline
+                    && strike == o.strike && script == o.script
                     && sizePt == o.sizePt && color == o.color && highlight == o.highlight
                     && (font == null ? o.font == null : font.equals(o.font));
         }
@@ -42,12 +46,21 @@ public class DocModel {
             r.color = color;
             r.font = font;
             r.highlight = highlight;
+            r.strike = strike;
+            r.script = script;
             return r;
         }
     }
 
     public static class Para {
         public int align = LEFT;
+        /** Left indent in points. */
+        public int indentPt;
+        /** Line spacing in percent (100 = single); 0 means default. */
+        public int spacingPct;
+        /** Paragraph shading RGB; 0 means none. */
+        public int shade;
+        public boolean border;
         public final List<Run> runs = new ArrayList<>();
 
         public String text() {

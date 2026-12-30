@@ -20,7 +20,10 @@ import android.text.style.AbsoluteSizeSpan;
 import android.text.style.AlignmentSpan;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.StrikethroughSpan;
 import android.text.style.StyleSpan;
+import android.text.style.SubscriptSpan;
+import android.text.style.SuperscriptSpan;
 import android.text.style.UnderlineSpan;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -352,7 +355,7 @@ public class WordActivity extends AppCompatActivity {
                 String t = p.text().trim();
                 if (t.isEmpty() || t.length() > 90 || p.runs.isEmpty()) continue;
                 boolean head = true;
-                for (DocModel.Run r : p.runs) if (!(r.bold && r.sizePt >= 13)) head = false;
+                for (DocModel.Run r : p.runs) if (!((r.bold && r.sizePt >= 13) || r.sizePt >= 14)) head = false;
                 if (head) {
                     headingParas.add(i);
                     headingTitles.add(t);
@@ -557,6 +560,374 @@ public class WordActivity extends AppCompatActivity {
         lastUndoPush = 0;
     }
 
+    // ------------------------------------------------------- Home tab extras
+
+    private interface SpanMaker {
+        Object make();
+    }
+
+    private void toggleChar(Class<?> cls, SpanMaker maker) {
+        pushUndo(true);
+        int[] r = formatRange();
+        if (covered(cls, r[0], r[1], null)) clearSpans(cls, r[0], r[1], null);
+        else applySpan(maker.make(), r[0], r[1]);
+        afterFormat(r);
+    }
+
+    private void toggleScript(boolean sup) {
+        pushUndo(true);
+        int[] r = formatRange();
+        Class<?> want = sup ? SuperscriptSpan.class : SubscriptSpan.class;
+        boolean had = covered(want, r[0], r[1], null);
+        clearSpans(SuperscriptSpan.class, r[0], r[1], null);
+        clearSpans(SubscriptSpan.class, r[0], r[1], null);
+        if (!had) applySpan(sup ? new SuperscriptSpan() : new SubscriptSpan(), r[0], r[1]);
+        afterFormat(r);
+    }
+
+    // Format painter
+    private List<Object> painter;
+
+    private static final Class<?>[] CHAR_CLASSES = {StyleSpan.class, UnderlineSpan.class, StrikethroughSpan.class, SuperscriptSpan.class,
+            SubscriptSpan.class, AbsoluteSizeSpan.class, ForegroundColorSpan.class, BackgroundColorSpan.class, DocFontSpan.class};
+
+    /** Marks paragraphs as justified; the file keeps it, the editor itself still draws them left-aligned. */
+    private void justify() {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        boolean all = true;
+        List<Integer> starts = paragraphStarts();
+        for (int st : starts) {
+            boolean has = ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Justify.class).length > 0;
+            if (!has) all = false;
+        }
+        for (int st : starts) {
+            int pe = Math.min(ed.length(), paraEnd(st) + 1);
+            for (ParaSpans.Justify j : ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Justify.class)) ed.removeSpan(j);
+            for (AlignmentSpan.Standard a : ed.getSpans(st, pe, AlignmentSpan.Standard.class)) ed.removeSpan(a);
+            if (!all && pe > st) ed.setSpan(new ParaSpans.Justify(), st, pe, Spanned.SPAN_PARAGRAPH);
+        }
+        dirty = true;
+        Toast.makeText(this, all ? "Justify off" : "Justify on (shown left-aligned here, saved in the file)", Toast.LENGTH_SHORT).show();
+    }
+
+    private void formatPainter() {
+        int[] r = formatRange();
+        if (painter == null) {
+            Editable ed = editor.getText();
+            int pos = r[0] == r[1] ? Math.max(0, r[0] - 1) : r[0];
+            painter = new ArrayList<>();
+            for (Class<?> c : CHAR_CLASSES) {
+                for (Object sp : ed.getSpans(pos, Math.min(ed.length(), pos + 1), c)) {
+                    if (ed.getSpanStart(sp) <= pos && ed.getSpanEnd(sp) > pos) {
+                        Object cp = copyOf(sp);
+                        if (cp != null) painter.add(cp);
+                    }
+                }
+            }
+            Toast.makeText(this, "Format copied. Select the text to format and tap Painter again", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (r[0] == r[1]) {
+            Toast.makeText(this, "Select the text first (tap Painter again to cancel)", Toast.LENGTH_SHORT).show();
+            if (painterTaps++ > 0) {
+                painter = null;
+                painterTaps = 0;
+            }
+            return;
+        }
+        pushUndo(true);
+        for (Class<?> c : CHAR_CLASSES) clearSpans(c, r[0], r[1], null);
+        for (Object sp : painter) {
+            Object cp = copyOf(sp);
+            if (cp != null) applySpan(cp, r[0], r[1]);
+        }
+        painter = null;
+        painterTaps = 0;
+        afterFormat(r);
+    }
+
+    private int painterTaps;
+
+    private void pasteSpecial() {
+        final String[] items = {"Keep source formatting", "Unformatted text"};
+        new AlertDialog.Builder(this).setTitle("Paste special")
+                .setItems(items, (d, w) -> {
+                    pushUndo(true);
+                    editor.onTextContextMenuItem(w == 0 ? android.R.id.paste : android.R.id.pasteAsPlainText);
+                    dirty = true;
+                }).show();
+    }
+
+    // Indent, lists
+    private static final String[] BULLETS = {"• ", "◦ ", "▪ "};
+
+    private int indentOf(int ps) {
+        Editable ed = editor.getText();
+        for (ParaSpans.Indent a : ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Indent.class)) {
+            if (ed.getSpanStart(a) <= ps) return a.pt;
+        }
+        return 0;
+    }
+
+    private void setIndent(int ps, int pt) {
+        Editable ed = editor.getText();
+        int pe = Math.min(ed.length(), paraEnd(ps) + 1);
+        for (ParaSpans.Indent a : ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Indent.class)) ed.removeSpan(a);
+        if (pt > 0 && pe > ps) ed.setSpan(new ParaSpans.Indent(pt), ps, pe, Spanned.SPAN_PARAGRAPH);
+    }
+
+    private void changeIndent(int delta) {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        List<Integer> starts = paragraphStarts();
+        for (int i = starts.size() - 1; i >= 0; i--) {
+            int st = starts.get(i);
+            int level = Math.max(0, Math.min(8, indentOf(st) / 36 + (delta > 0 ? 1 : -1)));
+            setIndent(st, level * 36);
+            for (String b : BULLETS) {
+                if (startsWith(ed, st, b)) {
+                    String want = BULLETS[level % BULLETS.length];
+                    if (!want.equals(b)) ed.replace(st, st + b.length(), want);
+                    break;
+                }
+            }
+        }
+        dirty = true;
+        editor.invalidate();
+    }
+
+    /** Leading tabs become indent levels with a bullet per level. */
+    private void multilevelList() {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        List<Integer> starts = paragraphStarts();
+        for (int i = starts.size() - 1; i >= 0; i--) {
+            int st = starts.get(i);
+            int tabs = 0;
+            while (st + tabs < ed.length() && ed.charAt(st + tabs) == '\t') tabs++;
+            if (tabs > 0) ed.delete(st, st + tabs);
+            int level = Math.max(0, Math.min(8, tabs > 0 ? tabs : indentOf(st) / 36));
+            int num = numberPrefixLength(ed, st);
+            boolean has = false;
+            for (String b : BULLETS) if (startsWith(ed, st, b)) {
+                ed.delete(st, st + b.length());
+                break;
+            }
+            if (num > 0) ed.delete(st, st + num);
+            ed.insert(st, BULLETS[level % BULLETS.length]);
+            setIndent(st, level * 36);
+        }
+        dirty = true;
+        editor.invalidate();
+        Toast.makeText(this, "Tip: type Tab at the start of a line, then tap Multilevel to nest it", Toast.LENGTH_LONG).show();
+    }
+
+    private void showMarksToggle() {
+        editor.showMarks = !editor.showMarks;
+        editor.invalidate();
+    }
+
+    private void lineSpacing() {
+        final String[] names = {"1.0", "1.15", "1.5", "2.0", "2.5", "3.0"};
+        final int[] pct = {100, 115, 150, 200, 250, 300};
+        new AlertDialog.Builder(this).setTitle("Line spacing").setItems(names, (d, w) -> {
+            pushUndo(true);
+            Editable ed = editor.getText();
+            for (int st : paragraphStarts()) {
+                int pe = Math.min(ed.length(), paraEnd(st) + 1);
+                for (ParaSpans.Spacing a : ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Spacing.class)) ed.removeSpan(a);
+                if (pct[w] != 100 && pe > st) ed.setSpan(new ParaSpans.Spacing(pct[w]), st, pe, Spanned.SPAN_PARAGRAPH);
+            }
+            dirty = true;
+            editor.invalidate();
+        }).show();
+    }
+
+    private void setBox(Integer shade, Boolean border) {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        for (int st : paragraphStarts()) {
+            int pe = Math.min(ed.length(), paraEnd(st) + 1);
+            int curShade = 0;
+            boolean curBorder = false;
+            for (ParaSpans.Box a : ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Box.class)) {
+                curShade = a.shade;
+                curBorder = a.border;
+                ed.removeSpan(a);
+            }
+            int ns = shade != null ? shade : curShade;
+            boolean nb = border != null ? border : curBorder;
+            if ((ns != 0 || nb) && pe > st) ed.setSpan(new ParaSpans.Box(ns, nb), st, pe, Spanned.SPAN_PARAGRAPH);
+        }
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private void chooseShading() {
+        new AlertDialog.Builder(this).setTitle("Paragraph shading")
+                .setItems(HL_NAMES, (d, w) -> setBox(HL_COLORS[w] == 0 ? 0 : HL_COLORS[w], null)).show();
+    }
+
+    private void toggleBorder() {
+        Editable ed = editor.getText();
+        int st = paraStart(selStart());
+        boolean has = false;
+        for (ParaSpans.Box a : ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Box.class)) has = a.border;
+        setBox(null, !has);
+    }
+
+    private void sortParagraphs() {
+        final int s = paraStart(selStart()), e = paraEnd(selEnd());
+        if (paragraphStarts().size() < 2) {
+            Toast.makeText(this, "Select two or more paragraphs to sort", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Sort paragraphs")
+                .setItems(new String[]{"A to Z", "Z to A"}, (d, w) -> {
+                    pushUndo(true);
+                    Editable ed = editor.getText();
+                    List<SpannableStringBuilder> parts = new ArrayList<>();
+                    for (int st : paragraphStarts()) parts.add(new SpannableStringBuilder(ed.subSequence(st, paraEnd(st))));
+                    java.util.Collections.sort(parts, (a, b) -> a.toString().compareToIgnoreCase(b.toString()));
+                    if (w == 1) java.util.Collections.reverse(parts);
+                    SpannableStringBuilder joined = new SpannableStringBuilder();
+                    for (int i = 0; i < parts.size(); i++) {
+                        joined.append(parts.get(i));
+                        if (i < parts.size() - 1) joined.append('\n');
+                    }
+                    ed.replace(s, e, joined);
+                    dirty = true;
+                }).show();
+    }
+
+    // Styles
+    private static final class StyleDef {
+        final String name;
+        final int pt;
+        final boolean bold, italic;
+        final int color, align, indent;
+        final boolean box;
+
+        StyleDef(String name, int pt, boolean bold, boolean italic, int color, int align, int indent, boolean box) {
+            this.name = name;
+            this.pt = pt;
+            this.bold = bold;
+            this.italic = italic;
+            this.color = color;
+            this.align = align;
+            this.indent = indent;
+            this.box = box;
+        }
+    }
+
+    private static final StyleDef[] STYLES = {
+            new StyleDef("Normal", 11, false, false, 0, 0, 0, false),
+            new StyleDef("No Spacing", 11, false, false, 0, 0, 0, false),
+            new StyleDef("Title", 26, true, false, 0x1F3864, 0, 0, false),
+            new StyleDef("Subtitle", 15, false, true, 0x595959, 0, 0, false),
+            new StyleDef("Heading 1", 16, true, false, 0x2F5496, 0, 0, false),
+            new StyleDef("Heading 2", 13, true, false, 0x2F5496, 0, 0, false),
+            new StyleDef("Heading 3", 12, true, false, 0x1F3763, 0, 0, false),
+            new StyleDef("Heading 4", 11, true, true, 0x2F5496, 0, 0, false),
+            new StyleDef("Heading 5", 11, true, false, 0x2F5496, 0, 0, false),
+            new StyleDef("Heading 6", 11, true, false, 0x1F3763, 0, 0, false),
+            new StyleDef("Heading 7", 11, true, true, 0x1F3763, 0, 0, false),
+            new StyleDef("Heading 8", 10, true, true, 0x272727, 0, 0, false),
+            new StyleDef("Heading 9", 10, true, true, 0x272727, 0, 0, false),
+            new StyleDef("Quote", 11, false, true, 0x404040, 1, 36, false),
+            new StyleDef("Intense Quote", 11, true, true, 0x2F5496, 1, 36, true),
+            new StyleDef("List Paragraph", 11, false, false, 0, 0, 36, false),
+    };
+
+    private void stylesGallery() {
+        final String[] names = new String[STYLES.length];
+        final CharSequence[] shown = new CharSequence[STYLES.length];
+        for (int i = 0; i < STYLES.length; i++) {
+            StyleDef d = STYLES[i];
+            names[i] = d.name;
+            SpannableStringBuilder sb = new SpannableStringBuilder(d.name);
+            sb.setSpan(new AbsoluteSizeSpan(Math.min(24, Math.max(13, d.pt)), true), 0, sb.length(), 0);
+            if (d.bold) sb.setSpan(new StyleSpan(Typeface.BOLD), 0, sb.length(), 0);
+            if (d.italic) sb.setSpan(new StyleSpan(Typeface.ITALIC), 0, sb.length(), 0);
+            if (d.color != 0) sb.setSpan(new ForegroundColorSpan(0xFF000000 | d.color), 0, sb.length(), 0);
+            shown[i] = sb;
+        }
+        android.widget.ArrayAdapter<CharSequence> ad = new android.widget.ArrayAdapter<>(this, android.R.layout.simple_list_item_1, shown);
+        new AlertDialog.Builder(this).setTitle("Styles").setAdapter(ad, (d, w) -> applyStyle(STYLES[w])).show();
+    }
+
+    private void applyStyle(StyleDef d) {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        int s = paraStart(selStart()), e = paraEnd(selEnd());
+        for (Class<?> c : CHAR_CLASSES) clearSpans(c, s, e, null);
+        if (e > s) {
+            applySize(s, e, d.pt);
+            if (d.bold) applySpan(new StyleSpan(Typeface.BOLD), s, e);
+            if (d.italic) applySpan(new StyleSpan(Typeface.ITALIC), s, e);
+            if (d.color != 0) applySpan(new ForegroundColorSpan(0xFF000000 | d.color), s, e);
+        }
+        int eInc = Math.min(ed.length(), e + 1);
+        for (AlignmentSpan.Standard a : ed.getSpans(s, eInc, AlignmentSpan.Standard.class)) ed.removeSpan(a);
+        if (d.align == 1 && eInc > s) ed.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), s, eInc, Spanned.SPAN_PARAGRAPH);
+        for (int st : paragraphStarts()) {
+            setIndent(st, d.indent);
+            int pe = Math.min(ed.length(), paraEnd(st) + 1);
+            for (ParaSpans.Box a : ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Box.class)) ed.removeSpan(a);
+            if (d.box && pe > st) ed.setSpan(new ParaSpans.Box(0, true), st, pe, Spanned.SPAN_PARAGRAPH);
+        }
+        afterFormat(new int[]{s, e});
+    }
+
+    // Select similar formatting
+    private String sigAt(Editable ed, int i) {
+        StringBuilder sb = new StringBuilder();
+        for (Object sp : ed.getSpans(i, i + 1, Object.class)) {
+            if (ed.getSpanStart(sp) > i || ed.getSpanEnd(sp) <= i) continue;
+            if (sp instanceof StyleSpan) sb.append("S").append(((StyleSpan) sp).getStyle());
+            else if (sp instanceof UnderlineSpan) sb.append("U");
+            else if (sp instanceof StrikethroughSpan) sb.append("X");
+            else if (sp instanceof SuperscriptSpan) sb.append("^");
+            else if (sp instanceof SubscriptSpan) sb.append("_");
+            else if (sp instanceof AbsoluteSizeSpan) sb.append("Z").append(((AbsoluteSizeSpan) sp).getSize());
+            else if (sp instanceof ForegroundColorSpan) sb.append("C").append(((ForegroundColorSpan) sp).getForegroundColor());
+            else if (sp instanceof BackgroundColorSpan) sb.append("H").append(((BackgroundColorSpan) sp).getBackgroundColor());
+            else if (sp instanceof DocFontSpan) sb.append("F").append(((DocFontSpan) sp).name);
+            sb.append(';');
+        }
+        char[] cs = sb.toString().toCharArray();
+        // order of getSpans is not stable: sort the pieces
+        String[] parts = sb.toString().split(";");
+        java.util.Arrays.sort(parts);
+        return java.util.Arrays.toString(parts);
+    }
+
+    /** Android allows a single selection, so each tap jumps to the next piece of text that looks the same. */
+    private void selectSimilar() {
+        Editable ed = editor.getText();
+        int len = ed.length();
+        if (len == 0) return;
+        int base = selStart() == selEnd() ? Math.max(0, Math.min(len - 1, selStart() - 1)) : selStart();
+        String sig = sigAt(ed, base);
+        int from = selStart() == selEnd() ? selEnd() : selEnd();
+        for (int pass = 0; pass < 2; pass++) {
+            int i = pass == 0 ? from : 0;
+            int limit = pass == 0 ? len : Math.min(len, from);
+            while (i < limit) {
+                if (ed.charAt(i) != '\n' && sigAt(ed, i).equals(sig) && !(i >= selStart() && i < selEnd())) {
+                    int j = i;
+                    while (j < len && ed.charAt(j) != '\n' && sigAt(ed, j).equals(sig)) j++;
+                    editor.requestFocus();
+                    editor.setSelection(i, j);
+                    return;
+                }
+                i++;
+            }
+        }
+        Toast.makeText(this, "No other text with the same formatting", Toast.LENGTH_SHORT).show();
+    }
+
     // ----------------------------------------------------------------- ribbon
 
     private void buildRibbon() {
@@ -575,15 +946,31 @@ public class WordActivity extends AppCompatActivity {
         home.styledButton("B", Typeface.BOLD, () -> toggleStyle(Typeface.BOLD));
         home.styledButton("I", Typeface.ITALIC, () -> toggleStyle(Typeface.ITALIC));
         home.button("U", this::toggleUnderline);
+        home.button("S\u0336", () -> toggleChar(StrikethroughSpan.class, StrikethroughSpan::new));
+        home.button("x\u2082", () -> toggleScript(false));
+        home.button("x\u00B2", () -> toggleScript(true));
         home.button("Colour", this::chooseColor);
         home.button("Highlight", this::chooseHighlight);
         home.separator();
         home.button("Left", () -> setAlign(Layout.Alignment.ALIGN_NORMAL));
         home.button("Centre", () -> setAlign(Layout.Alignment.ALIGN_CENTER));
         home.button("Right", () -> setAlign(Layout.Alignment.ALIGN_OPPOSITE));
+        home.button("Justify", this::justify);
         home.separator();
         home.button("Bullets", this::toggleBullets);
         home.button("Numbering", this::toggleNumbering);
+        home.button("Multilevel", this::multilevelList);
+        home.button("\u2190 Indent", () -> changeIndent(-1));
+        home.button("Indent \u2192", () -> changeIndent(1));
+        home.button("Sort", this::sortParagraphs);
+        home.button("\u00B6", this::showMarksToggle);
+        home.button("Line spacing", this::lineSpacing);
+        home.button("Shading", this::chooseShading);
+        home.button("Border", this::toggleBorder);
+        home.separator();
+        home.button("Painter", this::formatPainter);
+        home.button("Paste special", this::pasteSpecial);
+        home.button("Styles", this::stylesGallery);
         home.separator();
         home.button("Title", () -> applyHeading(20, true));
         home.button("Heading", () -> applyHeading(16, true));
@@ -608,6 +995,9 @@ public class WordActivity extends AppCompatActivity {
         edit.button("UPPERCASE", () -> changeCase(0));
         edit.button("lowercase", () -> changeCase(1));
         edit.button("Capitalise", () -> changeCase(2));
+        edit.button("Sentence case", () -> changeCase(3));
+        edit.button("tOGGLE cASE", () -> changeCase(4));
+        edit.button("Select similar", this::selectSimilar);
 
         Ribbon.Page view = ribbon.page("View");
         view.button("Word count", this::showWordCount);
@@ -691,6 +1081,9 @@ public class WordActivity extends AppCompatActivity {
     private static Object copyOf(Object span) {
         if (span instanceof StyleSpan) return new StyleSpan(((StyleSpan) span).getStyle());
         if (span instanceof UnderlineSpan) return new UnderlineSpan();
+        if (span instanceof StrikethroughSpan) return new StrikethroughSpan();
+        if (span instanceof SuperscriptSpan) return new SuperscriptSpan();
+        if (span instanceof SubscriptSpan) return new SubscriptSpan();
         if (span instanceof AbsoluteSizeSpan) {
             AbsoluteSizeSpan a = (AbsoluteSizeSpan) span;
             return new AbsoluteSizeSpan(a.getSize(), a.getDip());
@@ -844,7 +1237,8 @@ public class WordActivity extends AppCompatActivity {
         int[] r = formatRange();
         if (r[0] == r[1]) return;
         for (Class<?> c : new Class<?>[]{StyleSpan.class, UnderlineSpan.class, AbsoluteSizeSpan.class,
-                ForegroundColorSpan.class, BackgroundColorSpan.class, DocFontSpan.class}) {
+                ForegroundColorSpan.class, BackgroundColorSpan.class, DocFontSpan.class,
+                StrikethroughSpan.class, SuperscriptSpan.class, SubscriptSpan.class}) {
             clearSpans(c, r[0], r[1], null);
         }
         afterFormat(r);
@@ -873,6 +1267,7 @@ public class WordActivity extends AppCompatActivity {
         Editable ed = editor.getText();
         int eInc = Math.min(ed.length(), e + 1);
         clearSpans(AlignmentSpan.Standard.class, s, eInc, null);
+        for (ParaSpans.Justify j : ed.getSpans(s, eInc, ParaSpans.Justify.class)) ed.removeSpan(j);
         if (a != Layout.Alignment.ALIGN_NORMAL && eInc > s) {
             ed.setSpan(new AlignmentSpan.Standard(a), s, eInc, Spanned.SPAN_PARAGRAPH);
         }
@@ -983,7 +1378,24 @@ public class WordActivity extends AppCompatActivity {
         String out;
         if (mode == 0) out = src.toUpperCase();
         else if (mode == 1) out = src.toLowerCase();
-        else {
+        else if (mode == 3) {
+            StringBuilder sb = new StringBuilder();
+            boolean start = true;
+            for (int i = 0; i < src.length(); i++) {
+                char ch = src.charAt(i);
+                sb.append(start && Character.isLetter(ch) ? Character.toUpperCase(ch) : Character.toLowerCase(ch));
+                if (Character.isLetter(ch)) start = false;
+                if (ch == '.' || ch == '!' || ch == '?' || ch == '\n') start = true;
+            }
+            out = sb.toString();
+        } else if (mode == 4) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < src.length(); i++) {
+                char ch = src.charAt(i);
+                sb.append(Character.isUpperCase(ch) ? Character.toLowerCase(ch) : Character.toUpperCase(ch));
+            }
+            out = sb.toString();
+        } else {
             StringBuilder sb = new StringBuilder();
             boolean start = true;
             for (int i = 0; i < src.length(); i++) {
