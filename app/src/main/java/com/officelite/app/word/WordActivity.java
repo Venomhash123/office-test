@@ -277,6 +277,22 @@ public class WordActivity extends AppCompatActivity {
 
     /** Opens the file on a background thread behind a small "Opening" dialog, so big files do not freeze the screen. */
     private void loadUri(final Uri uri) {
+        long size = -1;
+        try (android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.SIZE}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) size = c.getLong(0);
+        } catch (Exception ignored) {
+            // size unknown
+        }
+        if (size > 50L * 1024 * 1024) {
+            new AlertDialog.Builder(this).setTitle("Large file")
+                    .setMessage("This file is " + (size / (1024 * 1024)) + " MB. Opening it may be slow or run out of memory on this phone. Open anyway?")
+                    .setPositiveButton("Open", (d, w) -> loadNow(uri)).setNegativeButton("Cancel", null).show();
+            return;
+        }
+        loadNow(uri);
+    }
+
+    private void loadNow(final Uri uri) {
         final String shownName = FileUtil.displayName(this, uri);
         final AlertDialog wait = new AlertDialog.Builder(this).setMessage("Opening " + shownName + " …").setCancelable(false).create();
         wait.show();

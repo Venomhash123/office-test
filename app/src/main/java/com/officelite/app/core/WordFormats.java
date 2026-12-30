@@ -153,6 +153,13 @@ public final class WordFormats {
     public static Loaded read(InputStream in, String name) throws IOException {
         byte[] b = readAll(in, LIMIT);
         Loaded l = new Loaded();
+        if (OleReader.isOle(b)) {
+            try {
+                if (new OleReader(b).stream("EncryptedPackage") != null) throw new IOException("This document is password protected. Remove the password first.");
+            } catch (IOException e) {
+                if (e.getMessage() != null && e.getMessage().contains("password")) throw e;
+            }
+        }
         l.type = sniff(b, name);
         if (l.type == Type.TXT && name != null && name.toLowerCase(Locale.ROOT).endsWith(".wps"))
             throw new IOException("This .wps file is not in a format OfficeLite can read (Microsoft Works). Open it in WPS/Word and save as .docx.");

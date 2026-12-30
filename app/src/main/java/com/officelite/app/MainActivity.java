@@ -116,7 +116,7 @@ public class MainActivity extends AppCompatActivity {
             TextView t = new TextView(this);
             CharSequence when = DateUtils.getRelativeTimeSpanString(it.time,
                     System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS);
-            t.setText(it.name + "\n" + when);
+            t.setText(typeIcon(it.name) + " " + it.name + "\n" + when);
             t.setTextColor(0xFF202124);
             t.setTextSize(15);
             t.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -127,6 +127,17 @@ public class MainActivity extends AppCompatActivity {
             t.setLayoutParams(lp);
             t.setOnClickListener(v -> openRecent(it));
             recentList.addView(t);
+        }
+    }
+
+    /** Small icon per file family, so recent files can be told apart at a glance. */
+    private static String typeIcon(String name) {
+        switch (FileUtil.kindOf(name, null)) {
+            case SHEET: return "\uD83D\uDCCA";
+            case DOC: return name != null && name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf") ? "\uD83D\uDCD5"
+                    : name != null && name.toLowerCase(java.util.Locale.ROOT).endsWith(".epub") ? "\uD83D\uDCD6" : "\uD83D\uDCC4";
+            case SLIDES: return "\uD83D\uDCFD";
+            default: return "\uD83D\uDCC1";
         }
     }
 
