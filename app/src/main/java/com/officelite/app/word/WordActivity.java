@@ -237,6 +237,11 @@ public class WordActivity extends AppCompatActivity {
         } else if (id == R.id.action_pdf) {
             pending = Pending.PDF;
             createPdfLauncher.launch(docName + ".pdf");
+        } else if (id == R.id.action_headings) {
+            showHeadings();
+        } else if (id == R.id.action_mono) {
+            mono = !mono;
+            applyMono();
         } else if (id == R.id.action_find) {
             showFind();
         } else {
@@ -266,15 +271,55 @@ public class WordActivity extends AppCompatActivity {
         if (uri != null) loadUri(uri);
     }
 
-    private void loadUri(Uri uri) {
-        try (InputStream in = getContentResolver().openInputStream(uri)) {
-            if (in == null) throw new IOException("Cannot open file");
-            String shownName = FileUtil.displayName(this, uri);
-            WordFormats.Loaded ld = WordFormats.read(in, shownName);
-            if (ld.type == WordFormats.Type.PDF) {
-                openPdf(uri);
-                return;
+    private java.util.List<Integer> headingParas = new java.util.ArrayList<>();
+    private java.util.List<String> headingTitles = new java.util.ArrayList<>();
+    private boolean mono;
+
+    /** Opens the file on a background thread behind a small "Opening" dialog, so big files do not freeze the screen. */
+    private void loadUri(final Uri uri) {
+        final String shownName = FileUtil.displayName(this, uri);
+        final AlertDialog wait = new AlertDialog.Builder(this).setMessage("Opening " + shownName + " …").setCancelable(false).create();
+        wait.show();
+        new Thread(() -> {
+            WordFormats.Loaded ld = null;
+            String err = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("Cannot open file");
+                ld = WordFormats.read(in, shownName);
+            } catch (OutOfMemoryError oom) {
+                err = "The file is too big for this phone's memory.";
+            } catch (Exception ex) {
+                err = friendly(ex);
             }
+            final WordFormats.Loaded fl = ld;
+            final String fe = err;
+            runOnUiThread(() -> {
+                try {
+                    wait.dismiss();
+                } catch (Exception ignored) {
+                    // activity may be gone
+                }
+                if (fe != null) {
+                    Toast.makeText(this, fe, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (fl.type == WordFormats.Type.PDF) {
+                    openPdf(uri);
+                    return;
+                }
+                showLoaded(fl, uri, shownName);
+            });
+        }).start();
+    }
+
+    private static String friendly(Exception ex) {
+        String m = ex.getMessage() == null ? "" : ex.getMessage();
+        if (m.toLowerCase(java.util.Locale.ROOT).contains("password")) return "This file is password protected. Remove the password first.";
+        return "Could not open file: " + (m.isEmpty() ? ex.getClass().getSimpleName() : m);
+    }
+
+    private void showLoaded(WordFormats.Loaded ld, Uri uri, String shownName) {
+        try {
             DocModel m = ld.doc;
             docType = ld.type;
             docVariant = ld.type.ext;
@@ -282,18 +327,56 @@ public class WordActivity extends AppCompatActivity {
             loading = true;
             editor.setText(DocBridge.toSpannable(m));
             loading = false;
+            mono = ld.type == WordFormats.Type.TXT;
+            applyMono();
+            headingParas.clear();
+            headingTitles.clear();
+            for (int i = 0; i < m.paras.size(); i++) {
+                DocModel.Para p = m.paras.get(i);
+                String t = p.text().trim();
+                if (t.isEmpty() || t.length() > 90 || p.runs.isEmpty()) continue;
+                boolean head = true;
+                for (DocModel.Run r : p.runs) if (!(r.bold && r.sizePt >= 13)) head = false;
+                if (head) {
+                    headingParas.add(i);
+                    headingTitles.add(t);
+                }
+            }
             undoStack.clear();
             redoStack.clear();
             currentUri = uri;
-            docName = FileUtil.baseName(FileUtil.displayName(this, uri));
-            RecentFiles.add(this, uri, FileUtil.displayName(this, uri));
+            docName = FileUtil.baseName(shownName);
+            RecentFiles.add(this, uri, shownName);
             dirty = false;
             updateTitle();
             updateStatus();
         } catch (Exception ex) {
             loading = false;
-            Toast.makeText(this, "Could not open file: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, friendly(ex), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void applyMono() {
+        editor.setTypeface(mono ? Typeface.MONOSPACE : Typeface.DEFAULT);
+    }
+
+    private void showHeadings() {
+        if (headingTitles.isEmpty()) {
+            Toast.makeText(this, "No headings found in this document", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Go to heading")
+                .setItems(headingTitles.toArray(new String[0]), (d, w) -> {
+                    String all = editor.getText().toString();
+                    int line = headingParas.get(w), pos = 0;
+                    for (int i = 0; i < line; i++) {
+                        int nl = all.indexOf('\n', pos);
+                        if (nl < 0) break;
+                        pos = nl + 1;
+                    }
+                    editor.requestFocus();
+                    editor.setSelection(Math.min(pos, editor.length()));
+                }).show();
     }
 
     private void save() {

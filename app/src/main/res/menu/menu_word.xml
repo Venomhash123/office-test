@@ -2,9 +2,11 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item android:id="@+id/action_new" android:title="New document" app:showAsAction="never" />
-    <item android:id="@+id/action_open" android:title="Open .docx…" app:showAsAction="never" />
+    <item android:id="@+id/action_open" android:title="Open…" app:showAsAction="never" />
     <item android:id="@+id/action_save" android:title="Save" app:showAsAction="never" />
-    <item android:id="@+id/action_save_as" android:title="Save as .docx…" app:showAsAction="never" />
+    <item android:id="@+id/action_save_as" android:title="Save as…" app:showAsAction="never" />
     <item android:id="@+id/action_pdf" android:title="Export as PDF…" app:showAsAction="never" />
+    <item android:id="@+id/action_headings" android:title="Go to heading…" app:showAsAction="never" />
+    <item android:id="@+id/action_mono" android:title="Monospace font on/off" app:showAsAction="never" />
     <item android:id="@+id/action_find" android:title="Find and replace" app:showAsAction="never" />
 </menu>
