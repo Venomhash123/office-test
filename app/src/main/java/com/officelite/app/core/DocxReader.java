@@ -28,6 +28,7 @@ public class DocxReader {
 
     private static final class Style {
         Boolean bold, italic, underline, strike;
+        int ul;
         int script;
         int size, color, highlight;
         String font;
@@ -167,7 +168,10 @@ public class DocxReader {
         Element i = child(rpr, "w:i");
         if (i != null) st.italic = on(i);
         Element u = child(rpr, "w:u");
-        if (u != null) st.underline = !u.getAttribute("w:val").equals("none");
+        if (u != null) {
+            st.underline = !u.getAttribute("w:val").equals("none");
+            st.ul = ulKind(u.getAttribute("w:val"));
+        }
         Element stk = child(rpr, "w:strike");
         if (stk != null) st.strike = on(stk);
         Element va = child(rpr, "w:vertAlign");
@@ -186,6 +190,20 @@ public class DocxReader {
         if (hl != null) {
             int hc = namedHighlight(hl.getAttribute("w:val"));
             if (hc != 0) st.highlight = hc;
+        }
+    }
+
+    static final java.util.Set<String> KNOWN_STYLES = new java.util.HashSet<>(java.util.Arrays.asList("Title", "Subtitle", "Heading1", "Heading2", "Heading3",
+            "Heading4", "Heading5", "Heading6", "Heading7", "Heading8", "Heading9", "Quote", "IntenseQuote", "ListParagraph", "NoSpacing"));
+
+    private static int ulKind(String v) {
+        switch (v) {
+            case "double": return 1;
+            case "dotted": case "dottedHeavy": return 2;
+            case "dash": case "dashed": case "dashLong": case "dotDash": case "dotDotDash": return 3;
+            case "wave": case "wavyHeavy": case "wavyDouble": return 4;
+            case "thick": return 5;
+            default: return 0;
         }
     }
 
@@ -211,6 +229,7 @@ public class DocxReader {
         out.bold = st.bold != null ? st.bold : base.bold;
         out.italic = st.italic != null ? st.italic : base.italic;
         out.underline = st.underline != null ? st.underline : base.underline;
+        out.ul = st.ul != 0 ? st.ul : base.ul;
         out.strike = st.strike != null ? st.strike : base.strike;
         out.script = st.script != 0 ? st.script : base.script;
         out.size = st.size != 0 ? st.size : base.size;
@@ -286,6 +305,7 @@ public class DocxReader {
             Element ps = child(ppr, "w:pStyle");
             if (ps != null) {
                 String id = ps.getAttribute("w:val");
+                if (KNOWN_STYLES.contains(id)) para.style = id;
                 pstyle = resolved(id, 0);
                 applyHeadingFallback(id, pstyle);
                 if (pstyle.bullet) bullet = true;
@@ -307,6 +327,7 @@ public class DocxReader {
             base.italic = Boolean.TRUE.equals(pstyle.italic);
             base.underline = Boolean.TRUE.equals(pstyle.underline);
             base.strike = Boolean.TRUE.equals(pstyle.strike);
+            base.ulStyle = pstyle.ul;
             base.script = pstyle.script;
             base.sizePt = pstyle.size;
             base.color = pstyle.color;
@@ -322,6 +343,7 @@ public class DocxReader {
                 if (rs.italic != null) base.italic = rs.italic;
                 if (rs.underline != null) base.underline = rs.underline;
                 if (rs.strike != null) base.strike = rs.strike;
+                if (rs.underline != null && rs.underline) base.ulStyle = rs.ul;
                 if (rs.script != 0) base.script = rs.script;
                 if (rs.size != 0) base.sizePt = rs.size;
                 if (rs.color != 0) base.color = rs.color;

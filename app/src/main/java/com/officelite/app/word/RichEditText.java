@@ -43,6 +43,7 @@ public class RichEditText extends AppCompatEditText {
     @Override
     protected void onDraw(android.graphics.Canvas c) {
         super.onDraw(c);
+        drawUnderlines(c);
         if (!showMarks || getLayout() == null) return;
         android.text.Layout l = getLayout();
         CharSequence t = getText();
@@ -56,6 +57,80 @@ public class RichEditText extends AppCompatEditText {
             if (paraEnd) c.drawText("\u00B6", x, y, markPaint);
             for (int k = l.getLineStart(i); k < end && k < t.length(); k++) {
                 if (t.charAt(k) == '\t') c.drawText("\u2192", getCompoundPaddingLeft() - getScrollX() + l.getPrimaryHorizontal(k), y, markPaint);
+            }
+        }
+    }
+
+    /** Draws double, dotted, dashed, wavy and thick underlines (Android's own underline is single only). */
+    private void drawUnderlines(android.graphics.Canvas c) {
+        android.text.Layout l = getLayout();
+        CharSequence t = getText();
+        if (l == null || !(t instanceof android.text.Spanned)) return;
+        android.text.Spanned sp = (android.text.Spanned) t;
+        android.graphics.Rect clip = new android.graphics.Rect();
+        if (!c.getClipBounds(clip)) return;
+        int top = getCompoundPaddingTop(), left = getCompoundPaddingLeft();
+        int firstLine = l.getLineForVertical(Math.max(0, clip.top - top));
+        int lastLine = l.getLineForVertical(Math.max(0, clip.bottom - top));
+        int from = l.getLineStart(firstLine), to = l.getLineEnd(lastLine);
+        ParaSpans.UlKind[] spans = sp.getSpans(from, to, ParaSpans.UlKind.class);
+        if (spans.length == 0) return;
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(android.graphics.Paint.Style.STROKE);
+        float unit = getTextSize() / 15f;
+        for (ParaSpans.UlKind u : spans) {
+            int a = Math.max(from, sp.getSpanStart(u)), b = Math.min(to, sp.getSpanEnd(u));
+            int color = getCurrentTextColor();
+            for (android.text.style.ForegroundColorSpan f : sp.getSpans(a, Math.max(a + 1, b), android.text.style.ForegroundColorSpan.class)) {
+                if (sp.getSpanStart(f) <= a && sp.getSpanEnd(f) > a) color = f.getForegroundColor();
+            }
+            p.setColor(color);
+            for (int line = l.getLineForOffset(a); line <= l.getLineForOffset(Math.max(a, b - (b > a && t.charAt(b - 1) == '\n' ? 1 : 0))) && line <= lastLine; line++) {
+                int ls = Math.max(a, l.getLineStart(line));
+                int le = Math.min(b, l.getLineEnd(line));
+                if (le > ls && t.charAt(le - 1) == '\n') le--;
+                if (le <= ls) continue;
+                float x1 = left - getScrollX() + l.getPrimaryHorizontal(ls);
+                float x2 = left - getScrollX() + (le >= l.getLineEnd(line) - 1 ? l.getLineRight(line) : l.getPrimaryHorizontal(le));
+                if (x2 < x1) {
+                    float tmp = x1;
+                    x1 = x2;
+                    x2 = tmp;
+                }
+                float y = top - getScrollY() + l.getLineBaseline(line) + 2.5f * unit;
+                p.setPathEffect(null);
+                p.setStrokeWidth(Math.max(1f, 1f * unit));
+                switch (u.kind) {
+                    case 1:
+                        c.drawLine(x1, y - unit, x2, y - unit, p);
+                        c.drawLine(x1, y + 1.5f * unit, x2, y + 1.5f * unit, p);
+                        break;
+                    case 2:
+                        p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                        p.setStrokeWidth(Math.max(1.5f, 1.4f * unit));
+                        p.setPathEffect(new android.graphics.DashPathEffect(new float[]{0.1f, 3.5f * unit}, 0));
+                        c.drawLine(x1, y, x2, y, p);
+                        break;
+                    case 3:
+                        p.setPathEffect(new android.graphics.DashPathEffect(new float[]{5f * unit, 3f * unit}, 0));
+                        c.drawLine(x1, y, x2, y, p);
+                        break;
+                    case 4: {
+                        android.graphics.Path w = new android.graphics.Path();
+                        float step = 3f * unit;
+                        w.moveTo(x1, y);
+                        boolean up = true;
+                        for (float x = x1 + step; x <= x2 + step; x += step) {
+                            w.lineTo(Math.min(x, x2), y + (up ? -1.5f : 1.5f) * unit);
+                            up = !up;
+                        }
+                        c.drawPath(w, p);
+                        break;
+                    }
+                    default:
+                        p.setStrokeWidth(Math.max(2f, 2.2f * unit));
+                        c.drawLine(x1, y, x2, y, p);
+                }
             }
         }
     }

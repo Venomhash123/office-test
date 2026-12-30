@@ -20,6 +20,8 @@ public class DocModel {
         /** RGB highlight (background) colour; 0 means none. */
         public int highlight;
         public boolean strike;
+        /** Underline kind when underline is set: 0 single, 1 double, 2 dotted, 3 dashed, 4 wavy, 5 thick. */
+        public int ulStyle;
         /** 1 superscript, -1 subscript, 0 normal. */
         public int script;
 
@@ -32,7 +34,7 @@ public class DocModel {
 
         public boolean sameStyle(Run o) {
             return bold == o.bold && italic == o.italic && underline == o.underline
-                    && strike == o.strike && script == o.script
+                    && ulStyle == o.ulStyle && strike == o.strike && script == o.script
                     && sizePt == o.sizePt && color == o.color && highlight == o.highlight
                     && (font == null ? o.font == null : font.equals(o.font));
         }
@@ -47,6 +49,7 @@ public class DocModel {
             r.font = font;
             r.highlight = highlight;
             r.strike = strike;
+            r.ulStyle = ulStyle;
             r.script = script;
             return r;
         }
@@ -61,6 +64,8 @@ public class DocModel {
         /** Paragraph shading RGB; 0 means none. */
         public int shade;
         public boolean border;
+        /** Built-in style id such as Heading1, Title, Quote; null for Normal. */
+        public String style;
         public final List<Run> runs = new ArrayList<>();
 
         public String text() {

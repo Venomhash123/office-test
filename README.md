@@ -290,3 +290,4 @@ The Word model is still flat: pictures, headers/footers, real tables and page la
 ### Word: Home tab
 Strikethrough, subscript, superscript, format painter, paste special (keep formatting / unformatted), indent in/out, multilevel lists (leading tabs become levels), sort paragraphs, show/hide paragraph marks, line spacing, paragraph shading and border, justify, styles gallery (Normal, Title, Subtitle, Heading 1-9, Quote, Intense Quote, List Paragraph), sentence/toggle case, select similar formatting.
 Saved in .docx: strike, sub/superscript, indent, line spacing, shading, border, justify. Other formats keep what they can hold.
+Underline styles (double, dotted, dashed, wavy, thick) are drawn by the editor and saved in .docx. Style names (Heading 1-9, Title, Quote ...) are saved as real Word styles with outline levels, so Word's navigation pane shows the headings.

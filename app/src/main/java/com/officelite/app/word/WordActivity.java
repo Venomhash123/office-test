@@ -589,7 +589,8 @@ public class WordActivity extends AppCompatActivity {
     private List<Object> painter;
 
     private static final Class<?>[] CHAR_CLASSES = {StyleSpan.class, UnderlineSpan.class, StrikethroughSpan.class, SuperscriptSpan.class,
-            SubscriptSpan.class, AbsoluteSizeSpan.class, ForegroundColorSpan.class, BackgroundColorSpan.class, DocFontSpan.class};
+            SubscriptSpan.class, AbsoluteSizeSpan.class, ForegroundColorSpan.class, BackgroundColorSpan.class, DocFontSpan.class,
+            ParaSpans.UlKind.class};
 
     /** Marks paragraphs as justified; the file keeps it, the editor itself still draws them left-aligned. */
     private void justify() {
@@ -857,6 +858,19 @@ public class WordActivity extends AppCompatActivity {
         new AlertDialog.Builder(this).setTitle("Styles").setAdapter(ad, (d, w) -> applyStyle(STYLES[w])).show();
     }
 
+    private void underlineStyle() {
+        final String[] names = {"None", "Single", "Double", "Dotted", "Dashed", "Wavy", "Thick"};
+        new AlertDialog.Builder(this).setTitle("Underline style").setItems(names, (d, w) -> {
+            pushUndo(true);
+            int[] r = formatRange();
+            clearSpans(UnderlineSpan.class, r[0], r[1], null);
+            clearSpans(ParaSpans.UlKind.class, r[0], r[1], null);
+            if (w == 1) applySpan(new UnderlineSpan(), r[0], r[1]);
+            else if (w > 1) applySpan(new ParaSpans.UlKind(w - 1), r[0], r[1]);
+            afterFormat(r);
+        }).show();
+    }
+
     private void applyStyle(StyleDef d) {
         pushUndo(true);
         Editable ed = editor.getText();
@@ -872,6 +886,9 @@ public class WordActivity extends AppCompatActivity {
         for (AlignmentSpan.Standard a : ed.getSpans(s, eInc, AlignmentSpan.Standard.class)) ed.removeSpan(a);
         if (d.align == 1 && eInc > s) ed.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), s, eInc, Spanned.SPAN_PARAGRAPH);
         for (int st : paragraphStarts()) {
+            for (ParaSpans.Named nm : ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Named.class)) ed.removeSpan(nm);
+            int npe = Math.min(ed.length(), paraEnd(st) + 1);
+            if (!d.name.equals("Normal") && npe > st) ed.setSpan(new ParaSpans.Named(d.name.replace(" ", "")), st, npe, Spanned.SPAN_PARAGRAPH);
             setIndent(st, d.indent);
             int pe = Math.min(ed.length(), paraEnd(st) + 1);
             for (ParaSpans.Box a : ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Box.class)) ed.removeSpan(a);
@@ -887,6 +904,7 @@ public class WordActivity extends AppCompatActivity {
             if (ed.getSpanStart(sp) > i || ed.getSpanEnd(sp) <= i) continue;
             if (sp instanceof StyleSpan) sb.append("S").append(((StyleSpan) sp).getStyle());
             else if (sp instanceof UnderlineSpan) sb.append("U");
+            else if (sp instanceof ParaSpans.UlKind) sb.append("U").append(((ParaSpans.UlKind) sp).kind);
             else if (sp instanceof StrikethroughSpan) sb.append("X");
             else if (sp instanceof SuperscriptSpan) sb.append("^");
             else if (sp instanceof SubscriptSpan) sb.append("_");
@@ -946,6 +964,7 @@ public class WordActivity extends AppCompatActivity {
         home.styledButton("B", Typeface.BOLD, () -> toggleStyle(Typeface.BOLD));
         home.styledButton("I", Typeface.ITALIC, () -> toggleStyle(Typeface.ITALIC));
         home.button("U", this::toggleUnderline);
+        home.button("U style", this::underlineStyle);
         home.button("S\u0336", () -> toggleChar(StrikethroughSpan.class, StrikethroughSpan::new));
         home.button("x\u2082", () -> toggleScript(false));
         home.button("x\u00B2", () -> toggleScript(true));
@@ -1082,6 +1101,7 @@ public class WordActivity extends AppCompatActivity {
         if (span instanceof StyleSpan) return new StyleSpan(((StyleSpan) span).getStyle());
         if (span instanceof UnderlineSpan) return new UnderlineSpan();
         if (span instanceof StrikethroughSpan) return new StrikethroughSpan();
+        if (span instanceof ParaSpans.UlKind) return new ParaSpans.UlKind(((ParaSpans.UlKind) span).kind);
         if (span instanceof SuperscriptSpan) return new SuperscriptSpan();
         if (span instanceof SubscriptSpan) return new SubscriptSpan();
         if (span instanceof AbsoluteSizeSpan) {
@@ -1142,8 +1162,9 @@ public class WordActivity extends AppCompatActivity {
     private void toggleUnderline() {
         pushUndo(true);
         int[] r = formatRange();
-        if (covered(UnderlineSpan.class, r[0], r[1], null)) {
+        if (covered(UnderlineSpan.class, r[0], r[1], null) || covered(ParaSpans.UlKind.class, r[0], r[1], null)) {
             clearSpans(UnderlineSpan.class, r[0], r[1], null);
+            clearSpans(ParaSpans.UlKind.class, r[0], r[1], null);
         } else {
             applySpan(new UnderlineSpan(), r[0], r[1]);
         }
@@ -1238,7 +1259,7 @@ public class WordActivity extends AppCompatActivity {
         if (r[0] == r[1]) return;
         for (Class<?> c : new Class<?>[]{StyleSpan.class, UnderlineSpan.class, AbsoluteSizeSpan.class,
                 ForegroundColorSpan.class, BackgroundColorSpan.class, DocFontSpan.class,
-                StrikethroughSpan.class, SuperscriptSpan.class, SubscriptSpan.class}) {
+                StrikethroughSpan.class, SuperscriptSpan.class, SubscriptSpan.class, ParaSpans.UlKind.class}) {
             clearSpans(c, r[0], r[1], null);
         }
         afterFormat(r);

@@ -44,7 +44,8 @@ public final class DocBridge {
                 if (e <= s) continue;
                 if (r.bold) sb.setSpan(new StyleSpan(Typeface.BOLD), s, e, FLAGS);
                 if (r.italic) sb.setSpan(new StyleSpan(Typeface.ITALIC), s, e, FLAGS);
-                if (r.underline) sb.setSpan(new UnderlineSpan(), s, e, FLAGS);
+                if (r.underline && r.ulStyle == 0) sb.setSpan(new UnderlineSpan(), s, e, FLAGS);
+                if (r.underline && r.ulStyle != 0) sb.setSpan(new ParaSpans.UlKind(r.ulStyle), s, e, FLAGS);
                 if (r.strike) sb.setSpan(new StrikethroughSpan(), s, e, FLAGS);
                 if (r.script > 0) sb.setSpan(new SuperscriptSpan(), s, e, FLAGS);
                 if (r.script < 0) sb.setSpan(new SubscriptSpan(), s, e, FLAGS);
@@ -65,6 +66,7 @@ public final class DocBridge {
             int pe = i < n - 1 ? paraStart[i + 1] : sb.length();
             DocModel.Para dp = m.paras.get(i);
             if (pe > ps) {
+                if (dp.style != null) sb.setSpan(new ParaSpans.Named(dp.style), ps, pe, Spanned.SPAN_PARAGRAPH);
                 if (dp.indentPt > 0) sb.setSpan(new ParaSpans.Indent(dp.indentPt), ps, pe, Spanned.SPAN_PARAGRAPH);
                 if (dp.spacingPct > 0 && dp.spacingPct != 100) sb.setSpan(new ParaSpans.Spacing(dp.spacingPct), ps, pe, Spanned.SPAN_PARAGRAPH);
                 if (dp.shade != 0 || dp.border) sb.setSpan(new ParaSpans.Box(dp.shade, dp.border), ps, pe, Spanned.SPAN_PARAGRAPH);
@@ -99,6 +101,12 @@ public final class DocBridge {
                 }
             }
 
+            for (ParaSpans.Named a : e.getSpans(ps, spanLimit, ParaSpans.Named.class)) {
+                if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
+                    p.style = a.id;
+                    break;
+                }
+            }
             for (ParaSpans.Justify a : e.getSpans(ps, spanLimit, ParaSpans.Justify.class)) {
                 if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
                     p.align = DocModel.JUSTIFY;
@@ -138,6 +146,9 @@ public final class DocBridge {
                         if ((st & Typeface.ITALIC) != 0) r.italic = true;
                     } else if (cs instanceof UnderlineSpan) {
                         r.underline = true;
+                    } else if (cs instanceof ParaSpans.UlKind) {
+                        r.underline = true;
+                        r.ulStyle = ((ParaSpans.UlKind) cs).kind;
                     } else if (cs instanceof StrikethroughSpan) {
                         r.strike = true;
                     } else if (cs instanceof SuperscriptSpan) {

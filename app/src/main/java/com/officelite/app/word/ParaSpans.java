@@ -86,6 +86,29 @@ final class ParaSpans {
         }
     }
 
+    /** Paragraph style name (Heading1, Title, ...), kept for the file. */
+    static final class Named implements android.text.style.ParagraphStyle {
+        final String id;
+
+        Named(String id) {
+            this.id = id;
+        }
+    }
+
+    /** Underline kind other than single (double, dotted, dashed, wavy, thick); drawn by RichEditText. */
+    static final class UlKind extends android.text.style.CharacterStyle {
+        final int kind;
+
+        UlKind(int kind) {
+            this.kind = kind;
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint tp) {
+            // drawn in RichEditText.onDraw
+        }
+    }
+
     /** Marker for justified paragraphs (kept in the file; the editor draws them left-aligned). */
     static final class Justify implements android.text.style.ParagraphStyle {
     }

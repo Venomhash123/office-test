@@ -56,9 +56,42 @@ public class DocxWriter {
                 + "<w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:cs=\"Calibri\"/><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault>"
                 + "<w:pPrDefault><w:pPr><w:spacing w:after=\"120\" w:line=\"264\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
                 + "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
-                + "</w:styles>");
+                + styleDefs() + "</w:styles>");
         put(zip, "word/document.xml", documentXml(doc));
         zip.finish();
+    }
+
+    /** id -> {name, outline level or -1, size half-points, colour, bold, italic, centred}. */
+    private static final java.util.Map<String, String[]> STYLE_DEFS = new java.util.LinkedHashMap<>();
+
+    static {
+        STYLE_DEFS.put("Title", new String[]{"Title", "-1", "52", "1F3864", "1", "0", "0"});
+        STYLE_DEFS.put("Subtitle", new String[]{"Subtitle", "-1", "30", "595959", "0", "1", "0"});
+        String[][] h = {{"32", "2F5496", "0"}, {"26", "2F5496", "0"}, {"24", "1F3763", "0"}, {"22", "2F5496", "1"}, {"22", "2F5496", "0"},
+                {"22", "1F3763", "0"}, {"22", "1F3763", "1"}, {"20", "272727", "1"}, {"20", "272727", "1"}};
+        for (int i = 0; i < 9; i++)
+            STYLE_DEFS.put("Heading" + (i + 1), new String[]{"heading " + (i + 1), String.valueOf(i), h[i][0], h[i][1], "1", h[i][2], "0"});
+        STYLE_DEFS.put("Quote", new String[]{"Quote", "-1", "22", "404040", "0", "1", "1"});
+        STYLE_DEFS.put("IntenseQuote", new String[]{"Intense Quote", "-1", "22", "2F5496", "1", "1", "1"});
+        STYLE_DEFS.put("ListParagraph", new String[]{"List Paragraph", "-1", "22", "000000", "0", "0", "0"});
+        STYLE_DEFS.put("NoSpacing", new String[]{"No Spacing", "-1", "22", "000000", "0", "0", "0"});
+    }
+
+    private static String styleDefs() {
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String[]> e : STYLE_DEFS.entrySet()) {
+            String[] d = e.getValue();
+            sb.append("<w:style w:type=\"paragraph\" w:styleId=\"").append(e.getKey()).append("\"><w:name w:val=\"").append(d[0])
+                    .append("\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr>");
+            if (d[6].equals("1")) sb.append("<w:jc w:val=\"center\"/>");
+            if (!d[1].equals("-1")) sb.append("<w:keepNext/><w:outlineLvl w:val=\"").append(d[1]).append("\"/>");
+            sb.append("</w:pPr><w:rPr>");
+            if (d[4].equals("1")) sb.append("<w:b/>");
+            if (d[5].equals("1")) sb.append("<w:i/>");
+            if (!d[3].equals("000000")) sb.append("<w:color w:val=\"").append(d[3]).append("\"/>");
+            sb.append("<w:sz w:val=\"").append(d[2]).append("\"/></w:rPr></w:style>");
+        }
+        return sb.toString();
     }
 
     private void put(ZipOutputStream zip, String name, String content) throws IOException {
@@ -80,6 +113,7 @@ public class DocxWriter {
                 default:
             }
             StringBuilder pp = new StringBuilder();
+            if (p.style != null && STYLE_DEFS.containsKey(p.style)) pp.append("<w:pStyle w:val=\"").append(p.style).append("\"/>");
             if (p.border) {
                 pp.append("<w:pBdr>");
                 for (String side : new String[]{"top", "left", "bottom", "right"})
@@ -105,7 +139,7 @@ public class DocxWriter {
                 if (r.strike) rp.append("<w:strike/>");
                 if (r.color != 0) rp.append("<w:color w:val=\"").append(String.format("%06X", r.color & 0xFFFFFF)).append("\"/>");
                 if (r.sizePt > 0) rp.append("<w:sz w:val=\"").append(r.sizePt * 2).append("\"/>");
-                if (r.underline) rp.append("<w:u w:val=\"single\"/>");
+                if (r.underline) rp.append("<w:u w:val=\"").append(new String[]{"single", "double", "dotted", "dash", "wave", "thick"}[Math.max(0, Math.min(5, r.ulStyle))]).append("\"/>");
                 if (r.highlight != 0) {
                     rp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"")
                             .append(String.format("%06X", r.highlight & 0xFFFFFF)).append("\"/>");
