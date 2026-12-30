@@ -37,7 +37,20 @@ public final class DocBridge {
         int[] paraStart = new int[n];
         for (int i = 0; i < n; i++) {
             paraStart[i] = sb.length();
-            for (DocModel.Run r : m.paras.get(i).runs) {
+            DocModel.Para src = m.paras.get(i);
+            java.util.List<DocModel.Run> runList = src.runs;
+            if (src.image != null && src.image.data != null) {
+                int is = sb.length();
+                sb.append('\uFFFC');
+                sb.setSpan(new ParaSpans.Img(src.image.data, src.image.ext, src.image.wPt, src.image.hPt), is, is + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                runList = java.util.Collections.emptyList();
+            } else if (src.pageBreak) {
+                int is = sb.length();
+                sb.append('\f');
+                sb.setSpan(new ParaSpans.PageBreak(), is, is + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                runList = java.util.Collections.emptyList();
+            }
+            for (DocModel.Run r : runList) {
                 int s = sb.length();
                 sb.append(r.text.replace('\n', ' '));
                 int e = sb.length();
@@ -47,6 +60,7 @@ public final class DocBridge {
                 if (r.underline && r.ulStyle == 0) sb.setSpan(new UnderlineSpan(), s, e, FLAGS);
                 if (r.underline && r.ulStyle != 0) sb.setSpan(new ParaSpans.UlKind(r.ulStyle), s, e, FLAGS);
                 if (r.strike) sb.setSpan(new StrikethroughSpan(), s, e, FLAGS);
+                if (r.link != null && !r.link.isEmpty()) sb.setSpan(new ParaSpans.Link(r.link), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (r.script > 0) sb.setSpan(new SuperscriptSpan(), s, e, FLAGS);
                 if (r.script < 0) sb.setSpan(new SubscriptSpan(), s, e, FLAGS);
                 if (r.sizePt > 0 && r.sizePt != DEFAULT_PT) {
@@ -69,6 +83,14 @@ public final class DocBridge {
                 if (dp.style != null) sb.setSpan(new ParaSpans.Named(dp.style), ps, pe, Spanned.SPAN_PARAGRAPH);
                 if (dp.indentPt > 0) sb.setSpan(new ParaSpans.Indent(dp.indentPt), ps, pe, Spanned.SPAN_PARAGRAPH);
                 if (dp.spacingPct > 0 && dp.spacingPct != 100) sb.setSpan(new ParaSpans.Spacing(dp.spacingPct), ps, pe, Spanned.SPAN_PARAGRAPH);
+                if (dp.tableId > 0) {
+                    int cols = 1;
+                    for (int q = ps; q < pe; q++) if (sb.charAt(q) == '\t') cols++;
+                    int[] w = new int[cols];
+                    int[] def = ParaSpans.Row.defaults(cols);
+                    for (int q = 0; q < cols; q++) w[q] = dp.colWidths != null && q < dp.colWidths.length && dp.colWidths[q] > 0 ? dp.colWidths[q] : def[q];
+                    applyRow(sb, ps, pe, dp.tableId, w);
+                }
                 if (dp.shade != 0 || dp.border) sb.setSpan(new ParaSpans.Box(dp.shade, dp.border), ps, pe, Spanned.SPAN_PARAGRAPH);
             }
             if (align == DocModel.JUSTIFY && pe > ps) sb.setSpan(new ParaSpans.Justify(), ps, pe, Spanned.SPAN_PARAGRAPH);
@@ -77,6 +99,21 @@ public final class DocBridge {
             sb.setSpan(new AlignmentSpan.Standard(a), ps, pe, Spanned.SPAN_PARAGRAPH);
         }
         return sb;
+    }
+
+    /** Marks the paragraph [ps, pe) as a table row: border span plus one tab stop per column. */
+    public static void applyRow(android.text.Spannable sb, int ps, int pe, int id, int[] widths) {
+        ParaSpans.Row row = new ParaSpans.Row(id, widths);
+        sb.setSpan(row, ps, pe, Spanned.SPAN_PARAGRAPH);
+        for (int c = 1; c < widths.length; c++) {
+            sb.setSpan(new android.text.style.TabStopSpan.Standard(Math.round(row.stop(c))), ps, pe, Spanned.SPAN_PARAGRAPH);
+        }
+    }
+
+    /** Removes the table row marks (border and tab stops) from the paragraph at ps. */
+    public static void clearRow(Editable e, int ps, int pe) {
+        for (ParaSpans.Row r : e.getSpans(ps, Math.min(e.length(), ps + 1), ParaSpans.Row.class)) e.removeSpan(r);
+        for (android.text.style.TabStopSpan t : e.getSpans(ps, Math.min(e.length(), ps + 1), android.text.style.TabStopSpan.class)) e.removeSpan(t);
     }
 
     public static DocModel fromEditable(Editable e) {
@@ -133,7 +170,30 @@ public final class DocBridge {
                 }
             }
 
-            int i = ps;
+            String ptext = text.substring(ps, pe);
+            boolean special = false;
+            if (ptext.equals("\uFFFC")) {
+                for (ParaSpans.Img im : e.getSpans(ps, pe, ParaSpans.Img.class)) {
+                    p.image = new DocModel.Image();
+                    p.image.data = im.data;
+                    p.image.ext = im.ext;
+                    p.image.wPt = im.wPt;
+                    p.image.hPt = im.hPt;
+                    special = true;
+                    break;
+                }
+            } else if (ptext.equals("\f")) {
+                p.pageBreak = true;
+                special = true;
+            }
+            for (ParaSpans.Row row : e.getSpans(ps, spanLimit, ParaSpans.Row.class)) {
+                if (e.getSpanStart(row) <= ps && e.getSpanEnd(row) > ps) {
+                    p.tableId = row.id;
+                    p.colWidths = row.widths;
+                    break;
+                }
+            }
+            int i = special ? pe : ps;
             while (i < pe) {
                 int next = e.nextSpanTransition(i, pe, CharacterStyle.class);
                 if (next <= i) next = pe;
@@ -146,6 +206,8 @@ public final class DocBridge {
                         if ((st & Typeface.ITALIC) != 0) r.italic = true;
                     } else if (cs instanceof UnderlineSpan) {
                         r.underline = true;
+                    } else if (cs instanceof ParaSpans.Link) {
+                        r.link = ((ParaSpans.Link) cs).getURL();
                     } else if (cs instanceof ParaSpans.UlKind) {
                         r.underline = true;
                         r.ulStyle = ((ParaSpans.UlKind) cs).kind;

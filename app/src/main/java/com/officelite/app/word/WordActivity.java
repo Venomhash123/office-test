@@ -265,6 +265,9 @@ public class WordActivity extends AppCompatActivity {
         docVariant = "docx";
         docType = WordFormats.Type.DOCX;
         docVba = null;
+        docHeader = null;
+        docFooter = null;
+        docPageNum = 0;
         docName = "Untitled";
         dirty = false;
         updateTitle();
@@ -343,6 +346,9 @@ public class WordActivity extends AppCompatActivity {
             docType = ld.type;
             docVariant = ld.type.ext;
             docVba = m.vba;
+            docHeader = m.header;
+            docFooter = m.footer;
+            docPageNum = m.pageNumber;
             loading = true;
             editor.setText(DocBridge.toSpannable(m));
             loading = false;
@@ -424,6 +430,9 @@ public class WordActivity extends AppCompatActivity {
             if (out == null) throw new IOException("Cannot write file");
             DocModel dm = DocBridge.fromEditable(editor.getText());
             dm.vba = docVba;
+            dm.header = docHeader;
+            dm.footer = docFooter;
+            dm.pageNumber = docPageNum;
             WordFormats.write(dm, docType, docName, out);
             dirty = false;
             updateTitle();
@@ -467,6 +476,16 @@ public class WordActivity extends AppCompatActivity {
                 text.removeSpan(s);
                 text.setSpan(new AbsoluteSizeSpan(pt, false), st, en, fl);
             }
+            // tables, indents and pictures are sized in editor pixels: switch them to points for the page
+            ParaSpans.unit = 1f;
+            ParaSpans.maxWidth = contentW;
+            for (ParaSpans.Row row : text.getSpans(0, text.length(), ParaSpans.Row.class)) {
+                int rs = text.getSpanStart(row), re = text.getSpanEnd(row);
+                for (android.text.style.TabStopSpan t : text.getSpans(rs, re, android.text.style.TabStopSpan.class)) text.removeSpan(t);
+                for (int cIdx = 1; cIdx < row.widths.length; cIdx++) {
+                    text.setSpan(new android.text.style.TabStopSpan.Standard(Math.round(row.stop(cIdx))), rs, re, Spanned.SPAN_PARAGRAPH);
+                }
+            }
             TextPaint paint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
             paint.setColor(Color.BLACK);
             paint.setTextSize(DocBridge.DEFAULT_PT);
@@ -477,7 +496,13 @@ public class WordActivity extends AppCompatActivity {
             do {
                 int top = layout.getLineTop(line);
                 int end = line;
-                while (end < lines && layout.getLineBottom(end) - top <= contentH) end++;
+                while (end < lines && layout.getLineBottom(end) - top <= contentH) {
+                    if (text.length() > layout.getLineStart(end) && text.charAt(layout.getLineStart(end)) == '\f') {
+                        end++;
+                        break; // a page break ends the page
+                    }
+                    end++;
+                }
                 if (end == line) end++;
                 int height = layout.getLineBottom(end - 1) - top;
 
@@ -490,6 +515,7 @@ public class WordActivity extends AppCompatActivity {
                 c.translate(0, -top);
                 layout.draw(c);
                 c.restore();
+                drawHeaderFooter(c, pageW, pageH, margin, pageNo - 1);
                 pdf.finishPage(page);
                 line = end;
             } while (line < lines);
@@ -499,7 +525,27 @@ public class WordActivity extends AppCompatActivity {
         } catch (Exception ex) {
             Toast.makeText(this, "PDF export failed: " + ex.getMessage(), Toast.LENGTH_LONG).show();
         } finally {
+            ParaSpans.unit = Float.NaN;
+            ParaSpans.maxWidth = Float.NaN;
             pdf.close();
+        }
+    }
+
+    private void drawHeaderFooter(Canvas c, int pageW, int pageH, int margin, int pageNo) {
+        TextPaint p = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFF555555);
+        p.setTextSize(9);
+        String num = String.valueOf(pageNo);
+        float hy = margin / 2f + 4, fy = pageH - margin / 2f + 4;
+        if (docHeader != null) c.drawText(docHeader.replace('\n', ' '), margin, hy, p);
+        if (docFooter != null) c.drawText(docFooter.replace('\n', ' '), margin, fy, p);
+        float nw = p.measureText(num);
+        switch (docPageNum) {
+            case 1: c.drawText(num, (pageW - nw) / 2f, fy + (docFooter != null ? 12 : 0), p); break;
+            case 2: c.drawText(num, pageW - margin - nw, fy + (docFooter != null ? 12 : 0), p); break;
+            case 4: c.drawText(num, margin, fy + (docFooter != null ? 12 : 0), p); break;
+            case 3: c.drawText(num, pageW - margin - nw, hy, p); break;
+            default:
         }
     }
 
@@ -946,6 +992,726 @@ public class WordActivity extends AppCompatActivity {
         Toast.makeText(this, "No other text with the same formatting", Toast.LENGTH_SHORT).show();
     }
 
+    // ------------------------------------------------------- Insert tab
+
+    private String docHeader, docFooter;
+    private int docPageNum;
+
+    private final ActivityResultLauncher<String> pickImageLauncher =
+            registerForActivityResult(new ActivityResultContracts.GetContent(), this::onImagePicked);
+
+    /** Inserts paragraphs (separated by newlines, no trailing newline) after the cursor paragraph, or into it when it is empty. */
+    private int insertParagraphs(CharSequence blocks) {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        int ps = paraStart(selStart()), pe = paraEnd(selStart());
+        int at;
+        if (pe > ps) {
+            ed.insert(pe, "\n");
+            at = pe + 1;
+        } else {
+            at = ps;
+        }
+        ed.insert(at, blocks);
+        int endPos = at + blocks.length();
+        if (endPos >= ed.length()) ed.insert(ed.length(), "\n");
+        dirty = true;
+        editor.setSelection(Math.min(ed.length(), endPos + 1));
+        editor.invalidate();
+        return at;
+    }
+
+    private int nextTableId() {
+        Editable ed = editor.getText();
+        int max = 0;
+        for (ParaSpans.Row r : ed.getSpans(0, ed.length(), ParaSpans.Row.class)) max = Math.max(max, r.id);
+        return max + 1;
+    }
+
+    private SpannableStringBuilder rowsText(String[][] cells, int id, int[] widths) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        for (int r = 0; r < cells.length; r++) {
+            int s = sb.length();
+            for (int c = 0; c < cells[r].length; c++) {
+                if (c > 0) sb.append('\t');
+                sb.append(cells[r][c].replace('\t', ' ').replace('\n', ' '));
+            }
+            if (r < cells.length - 1) sb.append('\n');
+            DocBridge.applyRow(sb, s, sb.length(), id, widths);
+            if (r == 0 && cells.length > 0) sb.setSpan(new StyleSpan(Typeface.BOLD), s, Math.max(s, sb.length() - (cells.length > 1 ? 1 : 0)), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+
+    private void insertTableDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(40, 20, 40, 0);
+        final EditText rows = new EditText(this), cols = new EditText(this);
+        rows.setHint("Rows (1-60)");
+        cols.setHint("Columns (1-8)");
+        rows.setText("3");
+        cols.setText("3");
+        rows.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        cols.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        box.addView(rows);
+        box.addView(cols);
+        new AlertDialog.Builder(this).setTitle("Insert table").setView(box)
+                .setPositiveButton("Insert", (d, w) -> {
+                    int r = parseInt(rows.getText().toString(), 3), c = parseInt(cols.getText().toString(), 3);
+                    r = Math.max(1, Math.min(60, r));
+                    c = Math.max(1, Math.min(8, c));
+                    String[][] cells = new String[r][c];
+                    for (String[] row : cells) java.util.Arrays.fill(row, "");
+                    insertTable(cells);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private static int parseInt(String s, int def) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private void insertTable(String[][] cells) {
+        int cols = cells[0].length;
+        insertParagraphs(rowsText(cells, nextTableId(), ParaSpans.Row.defaults(cols)));
+        Toast.makeText(this, "Table inserted. Use Table tools to add or delete rows and columns", Toast.LENGTH_SHORT).show();
+    }
+
+    private void quickTables() {
+        final String[] names = {"Feeder report (15 feeders)", "Two-column list", "Schedule (Time, Task, Done)", "Shift log (Time, Event, Remarks)"};
+        new AlertDialog.Builder(this).setTitle("Quick tables").setItems(names, (d, w) -> {
+            String[][] cells;
+            if (w == 0) {
+                cells = new String[16][6];
+                for (String[] r : cells) java.util.Arrays.fill(r, "");
+                cells[0] = new String[]{"Feeder", "Tripping", "Breakdown", "Shutdown", "Supply hrs", "Remarks"};
+                for (int i = 1; i <= 15; i++) cells[i][0] = "F" + i;
+            } else if (w == 1) {
+                cells = new String[][]{{"Item", "Details"}, {"", ""}, {"", ""}, {"", ""}};
+            } else if (w == 2) {
+                cells = new String[][]{{"Time", "Task", "Done"}, {"", "", ""}, {"", "", ""}, {"", "", ""}, {"", "", ""}};
+            } else {
+                cells = new String[][]{{"Time", "Event", "Remarks"}, {"", "", ""}, {"", "", ""}, {"", "", ""}, {"", "", ""}};
+            }
+            insertTable(cells);
+        }).show();
+    }
+
+    /** Selected paragraphs become table rows; cells are split at tabs, otherwise at commas or semicolons. */
+    private void convertToTable() {
+        final List<Integer> starts = paragraphStarts();
+        Editable ed = editor.getText();
+        if (ed.length() == 0) return;
+        for (int st : starts) {
+            if (ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Row.class).length > 0) {
+                Toast.makeText(this, "Part of the selection is already in a table", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
+        pushUndo(true);
+        List<String[]> rows = new ArrayList<>();
+        int cols = 1;
+        for (int st : starts) {
+            String line = ed.subSequence(st, paraEnd(st)).toString();
+            String[] parts = line.indexOf('\t') >= 0 ? line.split("\t", -1) : line.indexOf(',') >= 0 ? line.split(",", -1) : line.indexOf(';') >= 0 ? line.split(";", -1) : new String[]{line};
+            for (int i = 0; i < parts.length; i++) parts[i] = parts[i].trim();
+            rows.add(parts);
+            cols = Math.max(cols, parts.length);
+        }
+        cols = Math.min(cols, 8);
+        String[][] cells = new String[rows.size()][cols];
+        for (int r = 0; r < cells.length; r++) {
+            java.util.Arrays.fill(cells[r], "");
+            for (int c = 0; c < cols && c < rows.get(r).length; c++) cells[r][c] = rows.get(r)[c];
+        }
+        int s = starts.get(0), e = paraEnd(starts.get(starts.size() - 1));
+        SpannableStringBuilder t = rowsText(cells, nextTableId(), ParaSpans.Row.defaults(cols));
+        ed.replace(s, e, t);
+        dirty = true;
+        editor.invalidate();
+    }
+
+    /** Finds the table row paragraph holding the cursor: {start, tableId} or null. */
+    private ParaSpans.Row rowAtCursor() {
+        Editable ed = editor.getText();
+        int ps = paraStart(selStart());
+        for (ParaSpans.Row r : ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Row.class)) {
+            if (ed.getSpanStart(r) <= ps) return r;
+        }
+        return null;
+    }
+
+    private int rowIdAt(int ps) {
+        Editable ed = editor.getText();
+        if (ps < 0 || ps > ed.length()) return -1;
+        for (ParaSpans.Row r : ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Row.class)) {
+            if (ed.getSpanStart(r) <= ps) return r.id;
+        }
+        return -1;
+    }
+
+    /** Start offset of the first row of the table that the paragraph at ps belongs to. */
+    private int tableStart(int ps, int id) {
+        while (ps > 0) {
+            int prev = paraStart(ps - 1);
+            if (rowIdAt(prev) != id) break;
+            ps = prev;
+        }
+        return ps;
+    }
+
+    private int tableRows(int start, int id) {
+        int n = 0, ps = start;
+        Editable ed = editor.getText();
+        while (ps <= ed.length() && rowIdAt(ps) == id) {
+            n++;
+            int pe = paraEnd(ps);
+            if (pe >= ed.length()) break;
+            ps = pe + 1;
+        }
+        return n;
+    }
+
+    private void retable(int start, int nRows, int id, int[] widths) {
+        Editable ed = editor.getText();
+        int ps = start;
+        int endAll = start;
+        for (int i = 0; i < nRows && ps <= ed.length(); i++) {
+            int pe = paraEnd(ps);
+            endAll = Math.min(ed.length(), pe + 1);
+            ps = pe + 1;
+        }
+        for (ParaSpans.Row r : ed.getSpans(start, endAll, ParaSpans.Row.class)) ed.removeSpan(r);
+        for (android.text.style.TabStopSpan t : ed.getSpans(start, endAll, android.text.style.TabStopSpan.class)) ed.removeSpan(t);
+        ps = start;
+        for (int i = 0; i < nRows && ps <= ed.length(); i++) {
+            int pe = paraEnd(ps);
+            int cols = 1;
+            for (int q = ps; q < pe; q++) if (ed.charAt(q) == '\t') cols++;
+            int[] w = new int[cols];
+            int[] def = ParaSpans.Row.defaults(cols);
+            for (int q = 0; q < cols; q++) w[q] = q < widths.length && widths[q] > 0 ? widths[q] : def[q];
+            int spanEnd = Math.min(ed.length(), pe + 1);
+            if (spanEnd > ps) DocBridge.applyRow(ed, ps, spanEnd, id, w);
+            ps = pe + 1;
+        }
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private interface TableOp {
+        void run(int start, int rows, int id, int[] widths, int cursorRow, int cursorCol);
+    }
+
+    private void tableOp(TableOp op) {
+        ParaSpans.Row row = rowAtCursor();
+        if (row == null) {
+            Toast.makeText(this, "Place the cursor inside a table first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pushUndo(true);
+        Editable ed = editor.getText();
+        int cur = paraStart(selStart());
+        int start = tableStart(cur, row.id);
+        int rows = tableRows(start, row.id);
+        int cr = 0;
+        for (int ps = start; ps < cur; ps = paraEnd(ps) + 1) cr++;
+        int cc = 0;
+        for (int q = cur; q < selStart() && q < ed.length(); q++) if (ed.charAt(q) == '\t') cc++;
+        op.run(start, rows, row.id, row.widths.clone(), cr, cc);
+    }
+
+    private void addRow(final boolean below) {
+        tableOp((start, rows, id, widths, cr, cc) -> {
+            Editable ed = editor.getText();
+            int ps = start;
+            for (int i = 0; i < cr; i++) ps = paraEnd(ps) + 1;
+            int pe = paraEnd(ps);
+            StringBuilder tabs = new StringBuilder();
+            for (int i = 1; i < widths.length; i++) tabs.append('\t');
+            if (below) ed.insert(pe, "\n" + tabs);
+            else ed.insert(ps, tabs + "\n");
+            retable(start, rows + 1, id, widths);
+        });
+    }
+
+    private void addColumn(final boolean right) {
+        tableOp((start, rows, id, widths, cr, cc) -> {
+            Editable ed = editor.getText();
+            int[] nw = new int[widths.length + 1];
+            int def = ParaSpans.Row.defaults(nw.length)[0];
+            if (right) {
+                System.arraycopy(widths, 0, nw, 0, widths.length);
+                nw[widths.length] = def;
+            } else {
+                System.arraycopy(widths, 0, nw, 1, widths.length);
+                nw[0] = def;
+            }
+            List<Integer> ps = new ArrayList<>();
+            int p = start;
+            for (int i = 0; i < rows; i++) {
+                ps.add(p);
+                p = paraEnd(p) + 1;
+            }
+            for (int i = rows - 1; i >= 0; i--) {
+                int st = ps.get(i);
+                ed.insert(right ? paraEnd(st) : st, "\t");
+            }
+            retable(start, rows, id, nw);
+        });
+    }
+
+    private void deleteColumn() {
+        tableOp((start, rows, id, widths, cr, cc) -> {
+            if (widths.length <= 1) {
+                deleteTable();
+                return;
+            }
+            Editable ed = editor.getText();
+            List<Integer> ps = new ArrayList<>();
+            int p = start;
+            for (int i = 0; i < rows; i++) {
+                ps.add(p);
+                p = paraEnd(p) + 1;
+            }
+            for (int i = rows - 1; i >= 0; i--) {
+                int st = ps.get(i), pe = paraEnd(st);
+                int cell = 0, cs = st;
+                int a = st, b = pe;
+                for (int q = st; q <= pe; q++) {
+                    if (q == pe || ed.charAt(q) == '\t') {
+                        if (cell == cc) {
+                            a = cs;
+                            b = q;
+                            break;
+                        }
+                        cell++;
+                        cs = q + 1;
+                    }
+                }
+                if (b < pe) b++;             // take the tab after the cell
+                else if (a > st) a--;        // last cell: take the tab before it
+                ed.delete(a, b);
+            }
+            int[] nw = new int[widths.length - 1];
+            for (int i = 0, k = 0; i < widths.length; i++) if (i != cc) nw[k++] = widths[i];
+            retable(start, rows, id, nw);
+        });
+    }
+
+    private void deleteRow() {
+        tableOp((start, rows, id, widths, cr, cc) -> {
+            Editable ed = editor.getText();
+            int ps = start;
+            for (int i = 0; i < cr; i++) ps = paraEnd(ps) + 1;
+            int pe = paraEnd(ps);
+            if (rows == 1) {
+                deleteTable();
+                return;
+            }
+            if (pe < ed.length()) ed.delete(ps, pe + 1);
+            else ed.delete(Math.max(0, ps - 1), pe);
+            retable(start, rows - 1, id, widths);
+        });
+    }
+
+    private void deleteTable() {
+        ParaSpans.Row row = rowAtCursor();
+        if (row == null) return;
+        pushUndo(true);
+        Editable ed = editor.getText();
+        int start = tableStart(paraStart(selStart()), row.id);
+        int rows = tableRows(start, row.id);
+        int ps = start;
+        for (int i = 0; i < rows; i++) ps = paraEnd(ps) + 1;
+        int end = Math.min(ps, ed.length());
+        for (ParaSpans.Row r : ed.getSpans(start, end, ParaSpans.Row.class)) ed.removeSpan(r);
+        for (android.text.style.TabStopSpan t : ed.getSpans(start, end, android.text.style.TabStopSpan.class)) ed.removeSpan(t);
+        if (end >= ed.length()) ed.delete(Math.max(0, start - (start > 0 ? 1 : 0)), ed.length());
+        else ed.delete(start, end);
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private void columnWidth() {
+        tableOp((start, rows, id, widths, cr, cc) -> {
+            final EditText et = new EditText(this);
+            et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            et.setText(String.valueOf(widths[Math.min(cc, widths.length - 1)]));
+            final int col = Math.min(cc, widths.length - 1);
+            new AlertDialog.Builder(this).setTitle("Column " + (col + 1) + " width (points)").setView(et)
+                    .setPositiveButton("OK", (d, w) -> {
+                        widths[col] = Math.max(20, Math.min(400, parseInt(et.getText().toString(), widths[col])));
+                        retable(start, rows, id, widths);
+                    }).setNegativeButton("Cancel", null).show();
+        });
+    }
+
+    private void tableTools() {
+        final String[] names = {"Insert row above", "Insert row below", "Insert column left", "Insert column right", "Delete row", "Delete column", "Delete table", "Column width…"};
+        new AlertDialog.Builder(this).setTitle("Table tools").setItems(names, (d, w) -> {
+            switch (w) {
+                case 0: addRow(false); break;
+                case 1: addRow(true); break;
+                case 2: addColumn(false); break;
+                case 3: addColumn(true); break;
+                case 4: deleteRow(); break;
+                case 5: deleteColumn(); break;
+                case 6: deleteTable(); break;
+                default: columnWidth();
+            }
+        }).show();
+    }
+
+    // pages
+    private SpannableStringBuilder pageBreakText() {
+        SpannableStringBuilder sb = new SpannableStringBuilder("\f");
+        sb.setSpan(new ParaSpans.PageBreak(), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
+    }
+
+    private void insertPageBreak() {
+        insertParagraphs(pageBreakText());
+    }
+
+    private void blankPage() {
+        SpannableStringBuilder sb = pageBreakText();
+        sb.append('\n').append(pageBreakText());
+        insertParagraphs(sb);
+    }
+
+    private void coverPage() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(40, 20, 40, 0);
+        final EditText title = new EditText(this), sub = new EditText(this), author = new EditText(this);
+        title.setHint("Title");
+        sub.setHint("Subtitle");
+        author.setHint("Author / department");
+        title.setText(docName.equals("Untitled") ? "" : docName);
+        box.addView(title);
+        box.addView(sub);
+        box.addView(author);
+        new AlertDialog.Builder(this).setTitle("Cover page").setView(box)
+                .setPositiveButton("Insert", (d, w) -> {
+                    pushUndo(true);
+                    SpannableStringBuilder sb = new SpannableStringBuilder();
+                    for (int i = 0; i < 5; i++) sb.append('\n');
+                    addCoverLine(sb, title.getText().toString(), 32, true, false, 0x1F3864);
+                    addCoverLine(sb, sub.getText().toString(), 18, false, true, 0x595959);
+                    sb.append('\n');
+                    addCoverLine(sb, author.getText().toString(), 13, false, false, 0);
+                    addCoverLine(sb, DateFormat.getDateInstance(DateFormat.LONG).format(new Date()), 12, false, false, 0x595959);
+                    sb.append(pageBreakText());
+                    sb.append('\n');
+                    editor.getText().insert(0, sb);
+                    dirty = true;
+                    editor.setSelection(0);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void addCoverLine(SpannableStringBuilder sb, String text, int pt, boolean bold, boolean italic, int color) {
+        if (text.trim().isEmpty()) return;
+        int s = sb.length();
+        sb.append(text.trim());
+        int e = sb.length();
+        sb.setSpan(new AbsoluteSizeSpan(Math.round(pt * DocBridge.SCALE), true), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (bold) sb.setSpan(new StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (italic) sb.setSpan(new StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (color != 0) sb.setSpan(new ForegroundColorSpan(0xFF000000 | color), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append('\n');
+        sb.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), s, sb.length(), Spanned.SPAN_PARAGRAPH);
+    }
+
+    // pictures
+    private void onImagePicked(@Nullable final Uri uri) {
+        if (uri == null) return;
+        Toast.makeText(this, "Adding picture…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                byte[] raw;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException("Cannot open picture");
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        bo.write(buf, 0, n);
+                        if (bo.size() > 30 * 1024 * 1024) throw new IOException("Picture is larger than 30 MB");
+                    }
+                    raw = bo.toByteArray();
+                }
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
+                if (o.outWidth <= 0 || o.outHeight <= 0) throw new IOException("This is not a picture Android can read");
+                String mime = o.outMimeType == null ? "" : o.outMimeType;
+                String ext = mime.contains("png") ? "png" : mime.contains("gif") ? "gif" : "jpg";
+                int w = o.outWidth, h = o.outHeight;
+                byte[] data = raw;
+                if (w > 1600 || raw.length > 1500000 || (!ext.equals("png") && !ext.equals("jpg") && !ext.equals("gif"))) {
+                    int sample = 1;
+                    while (w / sample > 1600) sample *= 2;
+                    android.graphics.BitmapFactory.Options o2 = new android.graphics.BitmapFactory.Options();
+                    o2.inSampleSize = sample;
+                    android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.length, o2);
+                    if (b == null) throw new IOException("Could not read the picture");
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    if (ext.equals("png") && b.hasAlpha()) {
+                        b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bo);
+                    } else {
+                        b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, bo);
+                        ext = "jpg";
+                    }
+                    data = bo.toByteArray();
+                    w = b.getWidth();
+                    h = b.getHeight();
+                    b.recycle();
+                }
+                final int wPt = Math.max(20, Math.min(400, Math.round(w * 0.75f)));
+                final int hPt = Math.max(10, Math.round(wPt * h / (float) w));
+                final byte[] fd = data;
+                final String fe = ext;
+                runOnUiThread(() -> insertImage(fd, fe, wPt, hPt));
+            } catch (final Exception | OutOfMemoryError ex) {
+                runOnUiThread(() -> Toast.makeText(this, "Could not add picture: " + ex.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    private void insertImage(byte[] data, String ext, int wPt, int hPt) {
+        SpannableStringBuilder sb = new SpannableStringBuilder("\uFFFC");
+        sb.setSpan(new ParaSpans.Img(data, ext, wPt, hPt), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        insertParagraphs(sb);
+    }
+
+    private void pictureSize() {
+        Editable ed = editor.getText();
+        int ps = paraStart(selStart());
+        final ParaSpans.Img[] im = ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Img.class);
+        if (im.length == 0) {
+            Toast.makeText(this, "Place the cursor on a picture first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] names = {"Small (120 pt)", "Medium (240 pt)", "Large (360 pt)", "Full width (450 pt)"};
+        final int[] w = {120, 240, 360, 450};
+        new AlertDialog.Builder(this).setTitle("Picture size").setItems(names, (d, k) -> {
+            pushUndo(true);
+            ParaSpans.Img i = im[0];
+            int s = ed.getSpanStart(i), e = ed.getSpanEnd(i);
+            i.hPt = Math.max(5, Math.round(i.hPt * w[k] / (float) i.wPt));
+            i.wPt = w[k];
+            ed.removeSpan(i);
+            ed.setSpan(i, s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            dirty = true;
+            editor.requestLayout();
+            editor.invalidate();
+        }).show();
+    }
+
+    // shapes drawn as pictures
+    private void chooseShape() {
+        final String[] names = {"Rectangle", "Rounded rectangle", "Oval", "Triangle", "Diamond", "Right arrow", "Star", "Line"};
+        new AlertDialog.Builder(this).setTitle("Shapes").setItems(names, (d, w) ->
+                new AlertDialog.Builder(this).setTitle("Colour").setItems(COLOR_NAMES, (d2, c) -> {
+                    int col = COLORS[c] == 0 ? 0x4472C4 : COLORS[c];
+                    insertShape(w, col);
+                }).show()).show();
+    }
+
+    private void insertShape(int kind, int rgb) {
+        int W = 600, H = kind == 7 ? 60 : 400, m = 12;
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(W, H, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        fill.setColor(0xFF000000 | rgb);
+        android.graphics.Paint line = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        line.setStyle(android.graphics.Paint.Style.STROKE);
+        line.setStrokeWidth(6);
+        line.setColor(0xFF000000 | (((rgb >> 16 & 255) * 6 / 10) << 16 | ((rgb >> 8 & 255) * 6 / 10) << 8 | ((rgb & 255) * 6 / 10)));
+        android.graphics.Path p = new android.graphics.Path();
+        android.graphics.RectF r = new android.graphics.RectF(m, m, W - m, H - m);
+        switch (kind) {
+            case 0: p.addRect(r, android.graphics.Path.Direction.CW); break;
+            case 1: p.addRoundRect(r, 60, 60, android.graphics.Path.Direction.CW); break;
+            case 2: p.addOval(r, android.graphics.Path.Direction.CW); break;
+            case 3: p.moveTo(W / 2f, m); p.lineTo(W - m, H - m); p.lineTo(m, H - m); p.close(); break;
+            case 4: p.moveTo(W / 2f, m); p.lineTo(W - m, H / 2f); p.lineTo(W / 2f, H - m); p.lineTo(m, H / 2f); p.close(); break;
+            case 5:
+                p.moveTo(m, H * 0.3f); p.lineTo(W * 0.6f, H * 0.3f); p.lineTo(W * 0.6f, m); p.lineTo(W - m, H / 2f);
+                p.lineTo(W * 0.6f, H - m); p.lineTo(W * 0.6f, H * 0.7f); p.lineTo(m, H * 0.7f); p.close();
+                break;
+            case 6:
+                for (int i = 0; i < 10; i++) {
+                    double a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 == 0 ? Math.min(W, H) / 2f - m : Math.min(W, H) / 5f;
+                    float x = (float) (W / 2f + Math.cos(a) * rad), y = (float) (H / 2f + Math.sin(a) * rad);
+                    if (i == 0) p.moveTo(x, y); else p.lineTo(x, y);
+                }
+                p.close();
+                break;
+            default:
+                line.setStrokeWidth(10);
+                c.drawLine(m, H / 2f, W - m, H / 2f, line);
+        }
+        if (kind != 7) {
+            c.drawPath(p, fill);
+            c.drawPath(p, line);
+        }
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bo);
+        b.recycle();
+        insertImage(bo.toByteArray(), "png", 150, kind == 7 ? 15 : 100);
+    }
+
+    // links
+    private void hyperlinkDialog() {
+        final int[] r = formatRange();
+        final EditText et = new EditText(this);
+        et.setHint("https://example.com  or  mailto:name@example.com");
+        Editable ed0 = editor.getText();
+        for (ParaSpans.Link l : ed0.getSpans(r[0], Math.max(r[0] + 1, r[1]), ParaSpans.Link.class)) et.setText(l.getURL());
+        new AlertDialog.Builder(this).setTitle("Hyperlink").setView(et)
+                .setPositiveButton("OK", (d, w) -> {
+                    String url = et.getText().toString().trim();
+                    if (url.isEmpty()) return;
+                    String low = url.toLowerCase(java.util.Locale.ROOT);
+                    if (!(low.startsWith("http://") || low.startsWith("https://") || low.startsWith("mailto:") || low.startsWith("tel:") || low.startsWith("#"))) {
+                        url = low.contains("@") && !low.contains("/") ? "mailto:" + url : "https://" + url;
+                    }
+                    pushUndo(true);
+                    Editable ed = editor.getText();
+                    int s = r[0], e = r[1];
+                    if (s == e) {
+                        ed.insert(s, url);
+                        e = s + url.length();
+                    }
+                    for (ParaSpans.Link l : ed.getSpans(s, e, ParaSpans.Link.class)) ed.removeSpan(l);
+                    ed.setSpan(new ParaSpans.Link(url), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    dirty = true;
+                    editor.invalidate();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private ParaSpans.Link linkAtCursor() {
+        Editable ed = editor.getText();
+        int p = selStart();
+        for (ParaSpans.Link l : ed.getSpans(Math.max(0, p - 1), Math.min(ed.length(), p + 1), ParaSpans.Link.class)) return l;
+        return null;
+    }
+
+    private void openLink() {
+        ParaSpans.Link l = linkAtCursor();
+        if (l == null) {
+            Toast.makeText(this, "Place the cursor on a link", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String url = l.getURL();
+        String low = url.toLowerCase(java.util.Locale.ROOT);
+        if (!(low.startsWith("http://") || low.startsWith("https://") || low.startsWith("mailto:") || low.startsWith("tel:"))) {
+            Toast.makeText(this, "Only web, mail and phone links are opened", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception ex) {
+            Toast.makeText(this, "No app can open this link", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void removeLink() {
+        ParaSpans.Link l = linkAtCursor();
+        if (l == null) return;
+        pushUndo(true);
+        editor.getText().removeSpan(l);
+        dirty = true;
+        editor.invalidate();
+    }
+
+    // header / footer / page number
+    private void headerFooterDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(40, 20, 40, 0);
+        final EditText hd = new EditText(this), ft = new EditText(this);
+        hd.setHint("Header text");
+        ft.setHint("Footer text");
+        hd.setText(docHeader == null ? "" : docHeader);
+        ft.setText(docFooter == null ? "" : docFooter);
+        final android.widget.Spinner sp = new android.widget.Spinner(this);
+        final String[] pos = {"No page number", "Footer, centre", "Footer, right", "Footer, left", "Header, right"};
+        final int[] codes = {0, 1, 2, 4, 3};
+        sp.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, pos));
+        for (int i = 0; i < codes.length; i++) if (codes[i] == docPageNum) sp.setSelection(i);
+        box.addView(hd);
+        box.addView(ft);
+        box.addView(sp);
+        new AlertDialog.Builder(this).setTitle("Header, footer and page number").setView(box)
+                .setPositiveButton("OK", (d, w) -> {
+                    docHeader = hd.getText().toString().trim().isEmpty() ? null : hd.getText().toString().trim();
+                    docFooter = ft.getText().toString().trim().isEmpty() ? null : ft.getText().toString().trim();
+                    docPageNum = codes[sp.getSelectedItemPosition()];
+                    dirty = true;
+                    Toast.makeText(this, "Saved in the file and printed in the PDF; not shown while editing", Toast.LENGTH_LONG).show();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void quickPageNumber() {
+        docPageNum = docPageNum == 1 ? 0 : 1;
+        dirty = true;
+        Toast.makeText(this, docPageNum == 1 ? "Page numbers on (footer, centre)" : "Page numbers off", Toast.LENGTH_SHORT).show();
+    }
+
+    // text box, drop cap, equation, symbols
+    private void insertTextBox() {
+        SpannableStringBuilder sb = new SpannableStringBuilder("Text box");
+        sb.setSpan(new ParaSpans.Box(0xF2F2F2, true), 0, sb.length(), Spanned.SPAN_PARAGRAPH);
+        sb.setSpan(new ParaSpans.Indent(8), 0, sb.length(), Spanned.SPAN_PARAGRAPH);
+        int at = insertParagraphs(sb);
+        editor.setSelection(at, at + 8);
+    }
+
+    private void dropCap() {
+        int ps = paraStart(selStart());
+        Editable ed = editor.getText();
+        if (ps >= ed.length() || ed.charAt(ps) == '\n') {
+            Toast.makeText(this, "Type some text on the line first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pushUndo(true);
+        clearSpans(AbsoluteSizeSpan.class, ps, ps + 1, null);
+        applySpan(new AbsoluteSizeSpan(Math.round(40 * DocBridge.SCALE), true), ps, ps + 1);
+        applySpan(new StyleSpan(Typeface.BOLD), ps, ps + 1);
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private void equationMenu() {
+        final String[] names = {"Fraction  a/b", "Power  x\u00B2", "Square root  \u221Ax", "Sum  \u03A3", "Integral  \u222B", "Area of circle  A = \u03C0r\u00B2",
+                "Quadratic formula", "Pythagoras  a\u00B2 + b\u00B2 = c\u00B2", "Ohm's law  V = I \u00D7 R", "Three-phase power  P = \u221A3 \u00D7 V \u00D7 I \u00D7 cos\u03C6",
+                "Power  P = V \u00D7 I", "Energy  E = P \u00D7 t"};
+        final String[] text = {"a/b", "x\u00B2", "\u221Ax", "\u03A3", "\u222B", "A = \u03C0r\u00B2", "x = (\u2212b \u00B1 \u221A(b\u00B2 \u2212 4ac)) / 2a", "a\u00B2 + b\u00B2 = c\u00B2",
+                "V = I \u00D7 R", "P = \u221A3 \u00D7 V \u00D7 I \u00D7 cos\u03C6", "P = V \u00D7 I", "E = P \u00D7 t"};
+        new AlertDialog.Builder(this).setTitle("Equation (inserted as text)").setItems(names, (d, w) -> insertText(text[w])).show();
+    }
+
+    private void iconsMenu() {
+        final String[] cats = {"Electrical and units", "Arrows", "Math", "Currency", "Shapes", "Icons"};
+        final String[][] sets = {
+                {"\u26A1", "\u03A9", "\u00B5", "\u00B0C", "\u2248", "\u223F", "\u23DA", "kV", "kW", "MW", "kVA", "MVA", "Hz", "A", "\u2300", "\u2264", "\u2265", "\u00B1"},
+                {"\u2190", "\u2191", "\u2192", "\u2193", "\u2194", "\u2195", "\u21D2", "\u21D0", "\u21D4", "\u21BB", "\u21BA", "\u27A4", "\u2B06", "\u2B07"},
+                {"\u00B1", "\u00D7", "\u00F7", "\u2260", "\u2264", "\u2265", "\u221E", "\u221A", "\u03C0", "\u03A3", "\u222B", "\u2202", "\u0394", "\u2211", "\u00BC", "\u00BD", "\u00BE", "\u2030", "\u2248", "\u2261"},
+                {"\u20B9", "$", "\u20AC", "\u00A3", "\u00A5", "\u00A2", "\u20A9", "\u20BD"},
+                {"\u25A0", "\u25A1", "\u25CF", "\u25CB", "\u25B2", "\u25B3", "\u25BC", "\u25C6", "\u25C7", "\u2605", "\u2606", "\u2665", "\u2660", "\u2663", "\u2666"},
+                {"\u2714", "\u2718", "\u2713", "\u2717", "\u26A0", "\u2699", "\u2709", "\u260E", "\u2602", "\u2600", "\u2601", "\u2702", "\u2708", "\u270F", "\u2753", "\u2757", "\uD83D\uDD0C", "\uD83D\uDCA1", "\uD83D\uDD27", "\uD83D\uDCDE", "\uD83D\uDCC5", "\uD83D\uDD52", "\uD83C\uDFED", "\uD83D\uDD25", "\uD83D\uDCA7", "\uD83D\uDEA7"}
+        };
+        new AlertDialog.Builder(this).setTitle("Symbols and icons").setItems(cats, (d, w) ->
+                new AlertDialog.Builder(this).setTitle(cats[w]).setItems(sets[w], (d2, k) -> insertText(sets[w][k])).show()).show();
+    }
+
     // ----------------------------------------------------------------- ribbon
 
     private void buildRibbon() {
@@ -997,12 +1763,36 @@ public class WordActivity extends AppCompatActivity {
         home.button("Clear format", this::clearFormatting);
 
         Ribbon.Page insert = ribbon.page("Insert");
+        insert.button("Cover page", this::coverPage);
+        insert.button("Blank page", this::blankPage);
+        insert.button("Page break", this::insertPageBreak);
+        insert.separator();
+        insert.button("Table…", this::insertTableDialog);
+        insert.button("Quick tables", this::quickTables);
+        insert.button("Text to table", this::convertToTable);
+        insert.button("Table tools", this::tableTools);
+        insert.separator();
+        insert.button("Picture", () -> pickImageLauncher.launch("image/*"));
+        insert.button("Picture size", this::pictureSize);
+        insert.button("Shapes", this::chooseShape);
+        insert.button("Icons", this::iconsMenu);
+        insert.separator();
+        insert.button("Hyperlink", this::hyperlinkDialog);
+        insert.button("Open link", this::openLink);
+        insert.button("Remove link", this::removeLink);
+        insert.separator();
+        insert.button("Header & footer", this::headerFooterDialog);
+        insert.button("Page number", this::quickPageNumber);
+        insert.separator();
+        insert.button("Text box", this::insertTextBox);
+        insert.button("Drop cap", this::dropCap);
+        insert.button("Equation", this::equationMenu);
+        insert.separator();
         insert.button("Date", () -> insertText(DateFormat.getDateInstance(DateFormat.LONG).format(new Date())));
         insert.button("Time", () -> insertText(DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date())));
         insert.button("Symbol", this::chooseSymbol);
         insert.button("Line", () -> insertText("\n──────────────────\n"));
         insert.button("Tab", () -> insertText("\t"));
-        insert.button("Table (3x3)", () -> insertText("\n\t\t\n\t\t\n\t\t\n"));
 
         Ribbon.Page edit = ribbon.page("Edit");
         edit.button("Select all", () -> editor.selectAll());

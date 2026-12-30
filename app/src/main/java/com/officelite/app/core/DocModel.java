@@ -20,6 +20,8 @@ public class DocModel {
         /** RGB highlight (background) colour; 0 means none. */
         public int highlight;
         public boolean strike;
+        /** Hyperlink target (http, https, mailto, tel or #bookmark); null for none. */
+        public String link;
         /** Underline kind when underline is set: 0 single, 1 double, 2 dotted, 3 dashed, 4 wavy, 5 thick. */
         public int ulStyle;
         /** 1 superscript, -1 subscript, 0 normal. */
@@ -34,7 +36,7 @@ public class DocModel {
 
         public boolean sameStyle(Run o) {
             return bold == o.bold && italic == o.italic && underline == o.underline
-                    && ulStyle == o.ulStyle && strike == o.strike && script == o.script
+                    && java.util.Objects.equals(link, o.link) && ulStyle == o.ulStyle && strike == o.strike && script == o.script
                     && sizePt == o.sizePt && color == o.color && highlight == o.highlight
                     && (font == null ? o.font == null : font.equals(o.font));
         }
@@ -50,6 +52,7 @@ public class DocModel {
             r.highlight = highlight;
             r.strike = strike;
             r.ulStyle = ulStyle;
+            r.link = link;
             r.script = script;
             return r;
         }
@@ -66,6 +69,14 @@ public class DocModel {
         public boolean border;
         /** Built-in style id such as Heading1, Title, Quote; null for Normal. */
         public String style;
+        /** Rows of one table are consecutive paragraphs with the same id (> 0); cells are separated by tab characters. */
+        public int tableId;
+        /** Column widths in points of the table this row belongs to. */
+        public int[] colWidths;
+        /** A page break (the paragraph holds no text). */
+        public boolean pageBreak;
+        /** A picture paragraph (the paragraph holds no text). */
+        public Image image;
         public final List<Run> runs = new ArrayList<>();
 
         public String text() {
@@ -75,7 +86,20 @@ public class DocModel {
         }
     }
 
+    /** Picture data in its original file format (png, jpeg, gif). */
+    public static class Image {
+        public byte[] data;
+        public String ext = "png";
+        /** Size in points. */
+        public int wPt, hPt;
+    }
+
     public final List<Para> paras = new ArrayList<>();
+
+    /** Page header and footer text (lines separated by \n); null for none. */
+    public String header, footer;
+    /** Page number: 0 none, 1 footer centre, 2 footer right, 3 header right, 4 footer left. */
+    public int pageNumber;
 
     /** Which Word package type the document came from / is saved as: docx, docm, dotx or dotm. */
     public String variant = "docx";

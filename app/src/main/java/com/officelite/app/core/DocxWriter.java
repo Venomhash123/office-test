@@ -25,31 +25,74 @@ public class DocxWriter {
         }
     }
 
+    // parts collected while the document body is generated
+    private final java.util.List<String[]> rels = new java.util.ArrayList<>();      // id, type, target, external("1")
+    private final java.util.List<byte[]> media = new java.util.ArrayList<>();
+    private final java.util.List<String> mediaNames = new java.util.ArrayList<>();
+    private final java.util.Set<String> mediaExts = new java.util.LinkedHashSet<>();
+    private int linkCount, imageCount;
+
+    private static final String REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+
     public void write(DocModel doc, OutputStream out) throws IOException {
+        rels.clear();
+        media.clear();
+        mediaNames.clear();
+        mediaExts.clear();
+        linkCount = 0;
+        imageCount = 0;
         boolean macro = (variant.equals("docm") || variant.equals("dotm")) && doc.vba != null;
-        String vbaRel = macro ? "<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>" : "";
+        String body = documentXml(doc);
+        boolean hasHeader = doc.header != null && !doc.header.isEmpty() || doc.pageNumber == 3;
+        boolean hasFooter = doc.footer != null && !doc.footer.isEmpty() || (doc.pageNumber >= 1 && doc.pageNumber != 3);
+        StringBuilder rl = new StringBuilder();
+        rl.append("<Relationship Id=\"rId1\" Type=\"").append(REL).append("styles\" Target=\"styles.xml\"/>");
+        if (macro) rl.append("<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>");
+        if (hasHeader) rl.append("<Relationship Id=\"rIdHdr\" Type=\"").append(REL).append("header\" Target=\"header1.xml\"/>");
+        if (hasFooter) rl.append("<Relationship Id=\"rIdFtr\" Type=\"").append(REL).append("footer\" Target=\"footer1.xml\"/>");
+        for (String[] r : rels) {
+            rl.append("<Relationship Id=\"").append(r[0]).append("\" Type=\"").append(r[1]).append("\" Target=\"").append(XlsxWriter.xml(r[2])).append("\"");
+            if (r[3].equals("1")) rl.append(" TargetMode=\"External\"");
+            rl.append("/>");
+        }
+        if (hasHeader || hasFooter) {
+            body = body.replace("<w:sectPr>", "<w:sectPr>" + (hasHeader ? "<w:headerReference w:type=\"default\" r:id=\"rIdHdr\"/>" : "")
+                    + (hasFooter ? "<w:footerReference w:type=\"default\" r:id=\"rIdFtr\"/>" : ""));
+        }
+        StringBuilder ct = new StringBuilder();
+        ct.append("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+                .append("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+                .append("<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
+        if (macro) ct.append("<Default Extension=\"bin\" ContentType=\"application/vnd.ms-office.vbaProject\"/>");
+        for (String e : mediaExts) ct.append("<Default Extension=\"").append(e).append("\" ContentType=\"image/").append(e.equals("jpg") ? "jpeg" : e).append("\"/>");
+        ct.append("<Override PartName=\"/word/document.xml\" ContentType=\"").append(mainType(variant)).append("\"/>")
+                .append("<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>");
+        if (hasHeader) ct.append("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>");
+        if (hasFooter) ct.append("<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>");
+        ct.append("</Types>");
+
         ZipOutputStream zip = new ZipOutputStream(out);
-        put(zip, "[Content_Types].xml", HEAD
-                + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
-                + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
-                + "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
-                + (macro ? "<Default Extension=\"bin\" ContentType=\"application/vnd.ms-office.vbaProject\"/>" : "")
-                + "<Override PartName=\"/word/document.xml\" ContentType=\"" + mainType(variant) + "\"/>"
-                + "<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>"
-                + "</Types>");
+        put(zip, "[Content_Types].xml", HEAD + ct);
         put(zip, "_rels/.rels", HEAD
                 + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
                 + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>"
                 + "</Relationships>");
         put(zip, "word/_rels/document.xml.rels", HEAD
-                + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
-                + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
-                + vbaRel
-                + "</Relationships>");
+                + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" + rl + "</Relationships>");
         if (macro) {
             zip.putNextEntry(new ZipEntry("word/vbaProject.bin"));
             zip.write(doc.vba);
             zip.closeEntry();
+        }
+        for (int i = 0; i < media.size(); i++) {
+            zip.putNextEntry(new ZipEntry("word/media/" + mediaNames.get(i)));
+            zip.write(media.get(i));
+            zip.closeEntry();
+        }
+        if (hasHeader) put(zip, "word/header1.xml", HEAD + "<w:hdr xmlns:w=\"" + W + "\">" + hfParas(doc.header, doc.pageNumber == 3 ? 2 : -1) + "</w:hdr>");
+        if (hasFooter) {
+            int pos = doc.pageNumber == 1 ? 1 : doc.pageNumber == 2 ? 2 : doc.pageNumber == 4 ? 0 : -1;
+            put(zip, "word/footer1.xml", HEAD + "<w:ftr xmlns:w=\"" + W + "\">" + hfParas(doc.footer, pos) + "</w:ftr>");
         }
         put(zip, "word/styles.xml", HEAD
                 + "<w:styles xmlns:w=\"" + W + "\"><w:docDefaults><w:rPrDefault><w:rPr>"
@@ -57,8 +100,25 @@ public class DocxWriter {
                 + "<w:pPrDefault><w:pPr><w:spacing w:after=\"120\" w:line=\"264\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
                 + "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
                 + styleDefs() + "</w:styles>");
-        put(zip, "word/document.xml", documentXml(doc));
+        put(zip, "word/document.xml", body);
         zip.finish();
+    }
+
+    /** Header/footer paragraphs; numberPos >= 0 adds a PAGE field paragraph (0 left, 1 centre, 2 right). */
+    private String hfParas(String text, int numberPos) {
+        StringBuilder sb = new StringBuilder();
+        if (text != null && !text.isEmpty()) {
+            for (String line : text.split("\n", -1)) {
+                sb.append("<w:p><w:r>");
+                appendText(sb, line);
+                sb.append("</w:r></w:p>");
+            }
+        }
+        if (numberPos >= 0) {
+            sb.append("<w:p><w:pPr><w:jc w:val=\"").append(numberPos == 0 ? "left" : numberPos == 1 ? "center" : "right")
+                    .append("\"/></w:pPr><w:fldSimple w:instr=\" PAGE \"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>");
+        }
+        return sb.toString();
     }
 
     /** id -> {name, outline level or -1, size half-points, colour, bold, italic, centred}. */
@@ -102,59 +162,166 @@ public class DocxWriter {
 
     private String documentXml(DocModel doc) {
         StringBuilder sb = new StringBuilder(HEAD);
-        sb.append("<w:document xmlns:w=\"").append(W).append("\"><w:body>");
-        for (DocModel.Para p : doc.paras) {
-            sb.append("<w:p>");
-            String jc = null;
-            switch (p.align) {
-                case DocModel.CENTER: jc = "center"; break;
-                case DocModel.RIGHT: jc = "right"; break;
-                case DocModel.JUSTIFY: jc = "both"; break;
-                default:
+        sb.append("<w:document xmlns:w=\"").append(W).append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"")
+                .append(" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><w:body>");
+        java.util.List<DocModel.Para> ps = doc.paras;
+        for (int i = 0; i < ps.size(); i++) {
+            DocModel.Para p = ps.get(i);
+            if (p.tableId > 0) {
+                int j = i;
+                while (j < ps.size() && ps.get(j).tableId == p.tableId) j++;
+                appendTable(sb, ps.subList(i, j));
+                i = j - 1;
+                continue;
             }
-            StringBuilder pp = new StringBuilder();
-            if (p.style != null && STYLE_DEFS.containsKey(p.style)) pp.append("<w:pStyle w:val=\"").append(p.style).append("\"/>");
-            if (p.border) {
-                pp.append("<w:pBdr>");
-                for (String side : new String[]{"top", "left", "bottom", "right"})
-                    pp.append("<w:").append(side).append(" w:val=\"single\" w:sz=\"4\" w:space=\"1\" w:color=\"auto\"/>");
-                pp.append("</w:pBdr>");
-            }
-            if (p.shade != 0) pp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"").append(String.format("%06X", p.shade & 0xFFFFFF)).append("\"/>");
-            if (p.spacingPct > 0 && p.spacingPct != 100) pp.append("<w:spacing w:line=\"").append(p.spacingPct * 240 / 100).append("\" w:lineRule=\"auto\"/>");
-            if (p.indentPt > 0) pp.append("<w:ind w:left=\"").append(p.indentPt * 20).append("\"/>");
-            if (jc != null) pp.append("<w:jc w:val=\"").append(jc).append("\"/>");
-            if (pp.length() > 0) sb.append("<w:pPr>").append(pp).append("</w:pPr>");
-            for (DocModel.Run r : p.runs) {
-                if (r.text.isEmpty()) continue;
-                sb.append("<w:r>");
-                StringBuilder rp = new StringBuilder();
-                if (r.font != null && !r.font.isEmpty()) {
-                    String fn = XlsxWriter.xml(r.font);
-                    rp.append("<w:rFonts w:ascii=\"").append(fn).append("\" w:hAnsi=\"").append(fn)
-                            .append("\" w:cs=\"").append(fn).append("\"/>");
-                }
-                if (r.bold) rp.append("<w:b/>");
-                if (r.italic) rp.append("<w:i/>");
-                if (r.strike) rp.append("<w:strike/>");
-                if (r.color != 0) rp.append("<w:color w:val=\"").append(String.format("%06X", r.color & 0xFFFFFF)).append("\"/>");
-                if (r.sizePt > 0) rp.append("<w:sz w:val=\"").append(r.sizePt * 2).append("\"/>");
-                if (r.underline) rp.append("<w:u w:val=\"").append(new String[]{"single", "double", "dotted", "dash", "wave", "thick"}[Math.max(0, Math.min(5, r.ulStyle))]).append("\"/>");
-                if (r.highlight != 0) {
-                    rp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"")
-                            .append(String.format("%06X", r.highlight & 0xFFFFFF)).append("\"/>");
-                }
-                if (r.script != 0) rp.append("<w:vertAlign w:val=\"").append(r.script > 0 ? "superscript" : "subscript").append("\"/>");
-                if (rp.length() > 0) sb.append("<w:rPr>").append(rp).append("</w:rPr>");
-                appendText(sb, r.text);
-                sb.append("</w:r>");
-            }
-            sb.append("</w:p>");
+            appendPara(sb, p, false);
         }
         sb.append("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>")
                 .append("<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>")
                 .append("</w:sectPr></w:body></w:document>");
         return sb.toString();
+    }
+
+    private void appendTable(StringBuilder sb, java.util.List<DocModel.Para> rows) {
+        int cols = 1;
+        for (DocModel.Para r : rows) cols = Math.max(cols, cells(r).size());
+        int[] widths = rows.get(0).colWidths;
+        sb.append("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>");
+        for (String side : new String[]{"top", "left", "bottom", "right", "insideH", "insideV"})
+            sb.append("<w:").append(side).append(" w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>");
+        sb.append("</w:tblBorders></w:tblPr><w:tblGrid>");
+        int[] w = new int[cols];
+        for (int c = 0; c < cols; c++) {
+            w[c] = widths != null && c < widths.length && widths[c] > 0 ? widths[c] : 90;
+            sb.append("<w:gridCol w:w=\"").append(w[c] * 20).append("\"/>");
+        }
+        sb.append("</w:tblGrid>");
+        for (DocModel.Para r : rows) {
+            sb.append("<w:tr>");
+            java.util.List<java.util.List<DocModel.Run>> cs = cells(r);
+            for (int c = 0; c < cols; c++) {
+                sb.append("<w:tc><w:tcPr><w:tcW w:w=\"").append(w[c] * 20).append("\" w:type=\"dxa\"/></w:tcPr>");
+                DocModel.Para cp = new DocModel.Para();
+                cp.align = r.align;
+                if (c < cs.size()) cp.runs.addAll(cs.get(c));
+                appendPara(sb, cp, true);
+                sb.append("</w:tc>");
+            }
+            sb.append("</w:tr>");
+        }
+        sb.append("</w:tbl><w:p/>");
+    }
+
+    /** Splits a table row paragraph into the runs of each cell (cells are separated by tab characters). */
+    static java.util.List<java.util.List<DocModel.Run>> cells(DocModel.Para row) {
+        java.util.List<java.util.List<DocModel.Run>> out = new java.util.ArrayList<>();
+        java.util.List<DocModel.Run> cur = new java.util.ArrayList<>();
+        for (DocModel.Run r : row.runs) {
+            String t = r.text;
+            int start = 0;
+            for (int i = 0; i <= t.length(); i++) {
+                if (i == t.length() || t.charAt(i) == '\t') {
+                    if (i > start) {
+                        DocModel.Run n = r.copyStyle();
+                        n.text = t.substring(start, i);
+                        cur.add(n);
+                    }
+                    if (i < t.length()) {
+                        out.add(cur);
+                        cur = new java.util.ArrayList<>();
+                    }
+                    start = i + 1;
+                }
+            }
+        }
+        out.add(cur);
+        return out;
+    }
+
+    private void appendPara(StringBuilder sb, DocModel.Para p, boolean inCell) {
+        if (p.pageBreak) {
+            sb.append("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+            return;
+        }
+        sb.append("<w:p>");
+        String jc = null;
+        switch (p.align) {
+            case DocModel.CENTER: jc = "center"; break;
+            case DocModel.RIGHT: jc = "right"; break;
+            case DocModel.JUSTIFY: jc = "both"; break;
+            default:
+        }
+        StringBuilder pp = new StringBuilder();
+        if (p.style != null && STYLE_DEFS.containsKey(p.style)) pp.append("<w:pStyle w:val=\"").append(p.style).append("\"/>");
+        if (p.border) {
+            pp.append("<w:pBdr>");
+            for (String side : new String[]{"top", "left", "bottom", "right"})
+                pp.append("<w:").append(side).append(" w:val=\"single\" w:sz=\"4\" w:space=\"1\" w:color=\"auto\"/>");
+            pp.append("</w:pBdr>");
+        }
+        if (p.shade != 0) pp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"").append(String.format("%06X", p.shade & 0xFFFFFF)).append("\"/>");
+        if (p.spacingPct > 0 && p.spacingPct != 100) pp.append("<w:spacing w:line=\"").append(p.spacingPct * 240 / 100).append("\" w:lineRule=\"auto\"/>");
+        if (p.indentPt > 0) pp.append("<w:ind w:left=\"").append(p.indentPt * 20).append("\"/>");
+        if (jc != null) pp.append("<w:jc w:val=\"").append(jc).append("\"/>");
+        if (pp.length() > 0) sb.append("<w:pPr>").append(pp).append("</w:pPr>");
+        if (p.image != null && p.image.data != null) appendImage(sb, p.image);
+        for (DocModel.Run r : p.runs) {
+            if (r.text.isEmpty()) continue;
+            String linkId = null;
+            if (r.link != null && !r.link.isEmpty()) {
+                if (r.link.startsWith("#")) {
+                    sb.append("<w:hyperlink w:anchor=\"").append(XlsxWriter.xml(r.link.substring(1))).append("\">");
+                } else {
+                    linkId = "rIdLnk" + (++linkCount);
+                    rels.add(new String[]{linkId, REL + "hyperlink", r.link, "1"});
+                    sb.append("<w:hyperlink r:id=\"").append(linkId).append("\">");
+                }
+            }
+            sb.append("<w:r>");
+            StringBuilder rp = new StringBuilder();
+            if (r.font != null && !r.font.isEmpty()) {
+                String fn = XlsxWriter.xml(r.font);
+                rp.append("<w:rFonts w:ascii=\"").append(fn).append("\" w:hAnsi=\"").append(fn)
+                        .append("\" w:cs=\"").append(fn).append("\"/>");
+            }
+            if (r.bold) rp.append("<w:b/>");
+            if (r.italic) rp.append("<w:i/>");
+            if (r.strike) rp.append("<w:strike/>");
+            if (r.color != 0) rp.append("<w:color w:val=\"").append(String.format("%06X", r.color & 0xFFFFFF)).append("\"/>");
+            if (r.sizePt > 0) rp.append("<w:sz w:val=\"").append(r.sizePt * 2).append("\"/>");
+            if (r.underline) rp.append("<w:u w:val=\"").append(new String[]{"single", "double", "dotted", "dash", "wave", "thick"}[Math.max(0, Math.min(5, r.ulStyle))]).append("\"/>");
+            if (r.highlight != 0) {
+                rp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"")
+                        .append(String.format("%06X", r.highlight & 0xFFFFFF)).append("\"/>");
+            }
+            if (r.script != 0) rp.append("<w:vertAlign w:val=\"").append(r.script > 0 ? "superscript" : "subscript").append("\"/>");
+            if (rp.length() > 0) sb.append("<w:rPr>").append(rp).append("</w:rPr>");
+            appendText(sb, r.text);
+            sb.append("</w:r>");
+            if (r.link != null && !r.link.isEmpty()) sb.append("</w:hyperlink>");
+        }
+        sb.append("</w:p>");
+    }
+
+    private void appendImage(StringBuilder sb, DocModel.Image im) {
+        String ext = im.ext == null ? "png" : im.ext.toLowerCase(java.util.Locale.ROOT);
+        if (ext.equals("jpeg")) ext = "jpg";
+        if (!(ext.equals("png") || ext.equals("jpg") || ext.equals("gif"))) ext = "png";
+        int n = ++imageCount;
+        String name = "image" + n + "." + ext;
+        media.add(im.data);
+        mediaNames.add(name);
+        mediaExts.add(ext);
+        String id = "rIdImg" + n;
+        rels.add(new String[]{id, REL + "image", "media/" + name, "0"});
+        long cx = Math.max(1, im.wPt) * 12700L, cy = Math.max(1, im.hPt) * 12700L;
+        sb.append("<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"").append(cx).append("\" cy=\"").append(cy).append("\"/>")
+                .append("<wp:docPr id=\"").append(n).append("\" name=\"Picture ").append(n).append("\"/>")
+                .append("<a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">")
+                .append("<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"").append(n).append("\" name=\"").append(name)
+                .append("\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"").append(id).append("\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>")
+                .append("<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"").append(cx).append("\" cy=\"").append(cy).append("\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>")
+                .append("</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>");
     }
 
     /** Splits on tabs so they become real <w:tab/> elements. */

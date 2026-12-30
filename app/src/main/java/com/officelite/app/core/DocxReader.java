@@ -37,6 +37,11 @@ public class DocxReader {
     }
 
     private final Map<String, Style> styles = new HashMap<>();
+    private Map<String, byte[]> files = new HashMap<>();
+    private final Map<String, String[]> relMap = new HashMap<>(); // id -> {target, "External"|""}
+    private int tableCounter;
+    private int imageBytes;
+
     private int defaultSize = 0;
 
     public DocModel read(InputStream in) throws IOException {
@@ -66,22 +71,44 @@ public class DocxReader {
         return readDocument(docXml, new HashMap<String, byte[]>(), new DocModel());
     }
 
-    private DocModel readDocument(byte[] docXml, Map<String, byte[]> files, DocModel model) throws IOException {
+    private DocModel readDocument(byte[] docXml, Map<String, byte[]> filesIn, DocModel model) throws IOException {
+        this.files = filesIn;
+        relMap.clear();
+        tableCounter = 0;
+        imageBytes = 0;
+        byte[] relXml = files.get("word/_rels/document.xml.rels");
+        if (relXml != null) {
+            try {
+                NodeList rl = parse(relXml).getElementsByTagName("Relationship");
+                for (int i = 0; i < rl.getLength(); i++) {
+                    Element e = (Element) rl.item(i);
+                    relMap.put(e.getAttribute("Id"), new String[]{e.getAttribute("Target"), e.getAttribute("TargetMode")});
+                }
+            } catch (IOException ignored) {
+                // links and pictures are skipped
+            }
+        }
         Document d = parse(docXml);
         NodeList bodies = d.getElementsByTagName("w:body");
         model.paras.clear();
         if (bodies.getLength() > 0) {
+            boolean afterTable = false;
             for (Node n = bodies.item(0).getFirstChild(); n != null; n = n.getNextSibling()) {
                 if (n.getNodeType() != Node.ELEMENT_NODE) continue;
                 String nm = n.getNodeName();
                 if (nm.equals("w:p")) {
-                    readParagraph((Element) n, model, null);
+                    Element pe = (Element) n;
+                    boolean empty = pe.getElementsByTagName("w:r").getLength() == 0;
+                    if (!(afterTable && empty)) readParagraph(pe, model, null);
+                    afterTable = false;
                 } else if (nm.equals("w:tbl")) {
                     readTable((Element) n, model);
+                    afterTable = true;
                 }
             }
         }
         if (model.paras.isEmpty()) model.paras.add(new DocModel.Para());
+        readHeaderFooter(d, model);
         return model;
     }
 
@@ -103,8 +130,10 @@ public class DocxReader {
         ZipEntry e;
         while ((e = zip.getNextEntry()) != null) {
             String name = e.getName();
+            boolean media = name.startsWith("word/media/");
             if (e.isDirectory() || !(name.equals("word/document.xml") || name.equals("word/styles.xml")
-                    || name.equals("word/vbaProject.bin") || name.equals("[Content_Types].xml"))) continue;
+                    || name.equals("word/vbaProject.bin") || name.equals("[Content_Types].xml") || name.equals("word/_rels/document.xml.rels")
+                    || media || (name.startsWith("word/header") && name.endsWith(".xml")) || (name.startsWith("word/footer") && name.endsWith(".xml")))) continue;
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int n;
@@ -114,6 +143,7 @@ public class DocxReader {
                 if (total > MAX_BYTES) throw new IOException("File too large to open");
                 bos.write(buf, 0, n);
             }
+            if (media && bos.size() > 12 * 1024 * 1024) continue;
             out.put(name, bos.toByteArray());
         }
         return out;
@@ -243,9 +273,25 @@ public class DocxReader {
     // ---- content ----
 
     private void readTable(Element tbl, DocModel model) {
+        final int tableId = ++tableCounter;
+        int[] widths = null;
+        Element grid = child(tbl, "w:tblGrid");
+        if (grid != null) {
+            NodeList gc = grid.getElementsByTagName("w:gridCol");
+            widths = new int[gc.getLength()];
+            for (int i = 0; i < widths.length; i++) {
+                try {
+                    widths[i] = Math.max(20, Math.min(600, Integer.parseInt(((Element) gc.item(i)).getAttribute("w:w").trim()) / 20));
+                } catch (NumberFormatException e) {
+                    widths[i] = 90;
+                }
+            }
+        }
         for (Node n = tbl.getFirstChild(); n != null; n = n.getNextSibling()) {
             if (n.getNodeType() != Node.ELEMENT_NODE || !n.getNodeName().equals("w:tr")) continue;
             DocModel.Para row = new DocModel.Para();
+            row.tableId = tableId;
+            row.colWidths = widths;
             boolean first = true;
             for (Node c = n.getFirstChild(); c != null; c = c.getNextSibling()) {
                 if (c.getNodeType() != Node.ELEMENT_NODE || !c.getNodeName().equals("w:tc")) continue;
@@ -262,7 +308,11 @@ public class DocxReader {
                 for (DocModel.Para cp : cellModel.paras) {
                     if (!firstPara) row.runs.add(new DocModel.Run(" "));
                     firstPara = false;
-                    row.runs.addAll(cp.runs);
+                    if (cp.pageBreak) continue;
+                    for (DocModel.Run cr : cp.runs) {
+                        if (cr.text.indexOf('\t') >= 0) cr.text = cr.text.replace('\t', ' ');
+                        row.runs.add(cr);
+                    }
                 }
             }
             model.paras.add(row);
@@ -323,6 +373,13 @@ public class DocxReader {
         for (int i = 0; i < runs.getLength(); i++) {
             Element r = (Element) runs.item(i);
             DocModel.Run base = new DocModel.Run();
+            Node par = r.getParentNode();
+            if (par != null && par.getNodeName().equals("w:hyperlink")) {
+                Element h = (Element) par;
+                String rid = h.getAttribute("r:id");
+                if (!rid.isEmpty() && relMap.containsKey(rid)) base.link = relMap.get(rid)[0];
+                else if (!h.getAttribute("w:anchor").isEmpty()) base.link = "#" + h.getAttribute("w:anchor");
+            }
             base.bold = Boolean.TRUE.equals(pstyle.bold);
             base.italic = Boolean.TRUE.equals(pstyle.italic);
             base.underline = Boolean.TRUE.equals(pstyle.underline);
@@ -358,7 +415,41 @@ public class DocxReader {
                     text = n.getTextContent();
                 } else if (nm.equals("w:tab")) {
                     text = "\t";
+                } else if (nm.equals("w:drawing")) {
+                    DocModel.Image im = readImage((Element) n);
+                    if (im != null) {
+                        if (!current.runs.isEmpty() || current != para || true) {
+                            DocModel.Para ip = new DocModel.Para();
+                            ip.align = current.align;
+                            ip.image = im;
+                            if (current.runs.isEmpty() && current.image == null && current.tableId == 0 && !current.pageBreak) {
+                                model.paras.remove(model.paras.size() - 1);
+                                if (current == para) para = ip;
+                            }
+                            model.paras.add(ip);
+                            DocModel.Para next = new DocModel.Para();
+                            next.align = ip.align;
+                            model.paras.add(next);
+                            current = next;
+                        }
+                    }
+                    continue;
                 } else if (nm.equals("w:br") || nm.equals("w:cr")) {
+                    if ("page".equals(((Element) n).getAttribute("w:type"))) {
+                        DocModel.Para pb = new DocModel.Para();
+                        pb.pageBreak = true;
+                        if (current.runs.isEmpty() && current.image == null && current.tableId == 0 && !current.pageBreak
+                                && model.paras.get(model.paras.size() - 1) == current) {
+                            model.paras.remove(model.paras.size() - 1);
+                            if (current == para) para = pb;
+                        }
+                        DocModel.Para next = new DocModel.Para();
+                        next.align = current.align;
+                        model.paras.add(pb);
+                        model.paras.add(next);
+                        current = next;
+                        continue;
+                    }
                     if (!"page".equals(((Element) n).getAttribute("w:type"))) {
                         DocModel.Para next = new DocModel.Para();
                         next.align = current.align;
@@ -373,8 +464,113 @@ public class DocxReader {
                 current.runs.add(run);
             }
         }
+        if (current != para && current.runs.isEmpty() && current.image == null && !current.pageBreak
+                && model.paras.get(model.paras.size() - 1) == current) {
+            model.paras.remove(model.paras.size() - 1); // the empty paragraph left over after a picture or page break
+            current = para;
+        }
         mergeRuns(current);
         if (current != para) mergeRuns(para);
+    }
+
+    private DocModel.Image readImage(Element drawing) {
+        NodeList blips = drawing.getElementsByTagName("a:blip");
+        if (blips.getLength() == 0) return null;
+        String rid = ((Element) blips.item(0)).getAttribute("r:embed");
+        String[] rel = relMap.get(rid);
+        if (rel == null || rel[0].isEmpty()) return null;
+        String target = rel[0];
+        String path = target.startsWith("/") ? target.substring(1) : "word/" + target;
+        while (path.contains("/../")) {
+            int k = path.indexOf("/../");
+            int prev = path.lastIndexOf('/', k - 1);
+            path = (prev < 0 ? "" : path.substring(0, prev)) + path.substring(k + 3);
+        }
+        byte[] data = files.get(path);
+        if (data == null) return null;
+        imageBytes += data.length;
+        if (imageBytes > 60 * 1024 * 1024) return null;
+        DocModel.Image im = new DocModel.Image();
+        im.data = data;
+        String low = path.toLowerCase(java.util.Locale.ROOT);
+        im.ext = low.endsWith(".jpg") || low.endsWith(".jpeg") ? "jpg" : low.endsWith(".gif") ? "gif" : low.endsWith(".png") ? "png" : "";
+        if (im.ext.isEmpty()) return null; // emf, wmf, svg ... cannot be shown
+        NodeList ext = drawing.getElementsByTagName("wp:extent");
+        try {
+            if (ext.getLength() > 0) {
+                im.wPt = (int) (Long.parseLong(((Element) ext.item(0)).getAttribute("cx").trim()) / 12700L);
+                im.hPt = (int) (Long.parseLong(((Element) ext.item(0)).getAttribute("cy").trim()) / 12700L);
+            }
+        } catch (NumberFormatException ignored) {
+            // size from the picture itself below
+        }
+        if (im.wPt <= 0 || im.hPt <= 0) {
+            im.wPt = 200;
+            im.hPt = 150;
+        }
+        return im;
+    }
+
+    /** Header/footer text of the last section plus a page-number field, if there is one. */
+    private void readHeaderFooter(Document d, DocModel model) {
+        NodeList sects = d.getElementsByTagName("w:sectPr");
+        if (sects.getLength() == 0) return;
+        Element sect = (Element) sects.item(sects.getLength() - 1);
+        for (String kind : new String[]{"header", "footer"}) {
+            NodeList refs = sect.getElementsByTagName("w:" + kind + "Reference");
+            String rid = null;
+            for (int i = 0; i < refs.getLength(); i++) {
+                Element e = (Element) refs.item(i);
+                if (e.getAttribute("w:type").equals("default") || rid == null) rid = e.getAttribute("r:id");
+            }
+            String[] rel = rid == null ? null : relMap.get(rid);
+            if (rel == null) continue;
+            byte[] xml = files.get("word/" + rel[0]);
+            if (xml == null) continue;
+            try {
+                Document hd = parse(xml);
+                NodeList ps = hd.getElementsByTagName("w:p");
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < ps.getLength(); i++) {
+                    Element p = (Element) ps.item(i);
+                    boolean page = false;
+                    String fld = p.getTextContent();
+                    NodeList instr = p.getElementsByTagName("w:instrText");
+                    for (int k = 0; k < instr.getLength(); k++) if (instr.item(k).getTextContent().contains("PAGE")) page = true;
+                    NodeList simple = p.getElementsByTagName("w:fldSimple");
+                    for (int k = 0; k < simple.getLength(); k++) if (((Element) simple.item(k)).getAttribute("w:instr").contains("PAGE")) page = true;
+                    if (page) {
+                        String jc = "";
+                        Element ppr = child(p, "w:pPr");
+                        if (ppr != null && child(ppr, "w:jc") != null) jc = child(ppr, "w:jc").getAttribute("w:val");
+                        if (kind.equals("header")) model.pageNumber = 3;
+                        else model.pageNumber = jc.equals("right") || jc.equals("end") ? 2 : jc.equals("center") ? 1 : 4;
+                        continue;
+                    }
+                    String line = textOf(p);
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(line);
+                }
+                String t = sb.toString().trim();
+                if (!t.isEmpty()) {
+                    if (kind.equals("header")) model.header = t;
+                    else model.footer = t;
+                }
+            } catch (IOException ignored) {
+                // header/footer skipped
+            }
+        }
+    }
+
+    private static String textOf(Element p) {
+        StringBuilder sb = new StringBuilder();
+        NodeList ts = p.getElementsByTagName("*");
+        for (int i = 0; i < ts.getLength(); i++) {
+            Node n = ts.item(i);
+            if (n.getNodeName().equals("w:t")) sb.append(n.getTextContent());
+            else if (n.getNodeName().equals("w:tab")) sb.append('\t');
+        }
+        return sb.toString();
     }
 
     private void applyHeadingFallback(String id, Style st) {

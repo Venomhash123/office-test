@@ -18,6 +18,19 @@ final class ParaSpans {
         return Resources.getSystem().getDisplayMetrics().density;
     }
 
+    /** Pixels per document point: SCALE * density in the editor, 1 while a PDF is drawn. */
+    static float unit = Float.NaN;
+    /** Widest picture or table in pixels (or points while exporting). */
+    static float maxWidth = Float.NaN;
+
+    static float unit() {
+        return Float.isNaN(unit) ? DocBridge.SCALE * dp() : unit;
+    }
+
+    static float maxWidth() {
+        return Float.isNaN(maxWidth) ? Resources.getSystem().getDisplayMetrics().widthPixels - 40 * dp() : maxWidth;
+    }
+
     /** Left indent in points (1 pt = SCALE dp, like font sizes). */
     static final class Indent implements LeadingMarginSpan {
         final int pt;
@@ -28,7 +41,7 @@ final class ParaSpans {
 
         @Override
         public int getLeadingMargin(boolean first) {
-            return Math.round(pt * DocBridge.SCALE * dp());
+            return Math.round(pt * unit());
         }
 
         @Override
@@ -111,5 +124,156 @@ final class ParaSpans {
 
     /** Marker for justified paragraphs (kept in the file; the editor draws them left-aligned). */
     static final class Justify implements android.text.style.ParagraphStyle {
+    }
+
+    /** One row of a table: cells are separated by tab characters and lined up by tab stops (the stops are added next to this span). */
+    static final class Row implements LineBackgroundSpan {
+        final int id;
+        final int[] widths; // points
+
+        Row(int id, int[] widths) {
+            this.id = id;
+            this.widths = widths;
+        }
+
+        static int[] defaults(int cols) {
+            int w = Math.max(40, Math.min(100, 250 / Math.max(1, cols)));
+            int[] r = new int[cols];
+            java.util.Arrays.fill(r, w);
+            return r;
+        }
+
+        float stop(int col) {
+            float x = 0;
+            for (int i = 0; i < col && i < widths.length; i++) x += widths[i] * unit();
+            return x;
+        }
+
+        @Override
+        public void drawBackground(Canvas c, Paint p, int left, int right, int top, int baseline, int bottom, CharSequence text, int start, int end, int lnum) {
+            int oldColor = p.getColor();
+            Paint.Style oldStyle = p.getStyle();
+            float oldW = p.getStrokeWidth();
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, dp()));
+            p.setColor(0xFF444444);
+            float total = stop(widths.length);
+            c.drawRect(left, top, left + total, bottom, p);
+            for (int i = 1; i < widths.length; i++) c.drawLine(left + stop(i) - 3 * dp(), top, left + stop(i) - 3 * dp(), bottom, p);
+            p.setColor(oldColor);
+            p.setStyle(oldStyle);
+            p.setStrokeWidth(oldW);
+        }
+    }
+
+    /** A picture: the paragraph holds one object-replacement character. Size is kept in points and scaled when drawn. */
+    static final class Img extends android.text.style.DynamicDrawableSpan {
+        final byte[] data;
+        final String ext;
+        int wPt, hPt;
+        private android.graphics.Bitmap bmp;
+        private android.graphics.drawable.Drawable drawable;
+
+        Img(byte[] data, String ext, int wPt, int hPt) {
+            this.data = data;
+            this.ext = ext;
+            this.wPt = wPt;
+            this.hPt = hPt;
+        }
+
+        @Override
+        public android.graphics.drawable.Drawable getDrawable() {
+            if (drawable == null) {
+                if (bmp == null) {
+                    try {
+                        android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                        o.inJustDecodeBounds = true;
+                        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                        int sample = 1;
+                        while (o.outWidth / sample > 1400) sample *= 2;
+                        o = new android.graphics.BitmapFactory.Options();
+                        o.inSampleSize = sample;
+                        bmp = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                    } catch (Throwable t) {
+                        bmp = null;
+                    }
+                }
+                if (bmp == null) {
+                    bmp = android.graphics.Bitmap.createBitmap(40, 40, android.graphics.Bitmap.Config.ARGB_8888);
+                    bmp.eraseColor(0xFFDDDDDD);
+                }
+                drawable = new android.graphics.drawable.BitmapDrawable(Resources.getSystem(), bmp);
+            }
+            return drawable;
+        }
+
+        float width() {
+            float w = wPt * unit();
+            float max = maxWidth();
+            return Math.min(w, max);
+        }
+
+        float height() {
+            float w = width();
+            return hPt * (w / (wPt * unit()));
+        }
+
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            if (fm != null) {
+                fm.ascent = -Math.round(height());
+                fm.descent = 0;
+                fm.top = fm.ascent;
+                fm.bottom = 0;
+            }
+            return Math.round(width());
+        }
+
+        @Override
+        public void draw(Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
+            android.graphics.drawable.Drawable d = getDrawable();
+            d.setBounds(0, 0, Math.round(width()), Math.round(height()));
+            canvas.save();
+            canvas.translate(x, y - height());
+            d.draw(canvas);
+            canvas.restore();
+        }
+    }
+
+    /** A page break: paragraph text is a single form-feed character, drawn as a labelled line. */
+    static final class PageBreak extends android.text.style.ReplacementSpan {
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            return Math.round(Math.max(80 * dp(), maxWidth()));
+        }
+
+        @Override
+        public void draw(Canvas c, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
+            Paint p = new Paint(paint);
+            p.setColor(0xFF7A8CA5);
+            p.setTextSize(paint.getTextSize() * 0.7f);
+            String label = "Page break";
+            float w = p.measureText(label);
+            float total = Math.max(80 * dp(), maxWidth());
+            float mid = (top + bottom) / 2f;
+            p.setStrokeWidth(Math.max(1f, dp()));
+            p.setPathEffect(new android.graphics.DashPathEffect(new float[]{8, 6}, 0));
+            c.drawLine(x, mid, x + (total - w) / 2 - 8, mid, p);
+            c.drawLine(x + (total + w) / 2 + 8, mid, x + total, mid, p);
+            p.setPathEffect(null);
+            c.drawText(label, x + (total - w) / 2, mid + p.getTextSize() * 0.35f, p);
+        }
+    }
+
+    /** Hyperlink; shown in link colour with an underline. */
+    static final class Link extends android.text.style.URLSpan {
+        Link(String url) {
+            super(url);
+        }
+
+        @Override
+        public void onClick(android.view.View widget) {
+            // opened from the "Open link" button
+        }
     }
 }
