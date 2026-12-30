@@ -53,7 +53,7 @@ public final class WordFormats {
     }
 
     /** Extensions of every file the Word module opens. */
-    public static final String[] EXTENSIONS = {"docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "rtf", "txt", "text", "html", "htm", "mht", "mhtml", "xml", "epub", "pdf"};
+    public static final String[] EXTENSIONS = {"docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "rtf", "txt", "text", "html", "htm", "mht", "mhtml", "xml", "xhtml", "epub", "pdf", "wps"};
 
     public static Type byName(String name) {
         String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
@@ -154,6 +154,8 @@ public final class WordFormats {
         byte[] b = readAll(in, LIMIT);
         Loaded l = new Loaded();
         l.type = sniff(b, name);
+        if (l.type == Type.TXT && name != null && name.toLowerCase(Locale.ROOT).endsWith(".wps"))
+            throw new IOException("This .wps file is not in a format OfficeLite can read (Microsoft Works). Open it in WPS/Word and save as .docx.");
         switch (l.type) {
             case DOCX: case DOCM: case DOTX: case DOTM: {
                 DocModel m = new DocxReader().read(new java.io.ByteArrayInputStream(b));
