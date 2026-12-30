@@ -43,11 +43,30 @@ public class DocxReader {
         if (docXml == null) throw new IOException("Not a valid Word file (word/document.xml missing)");
         if (files.containsKey("word/styles.xml")) parseStyles(parse(files.get("word/styles.xml")));
 
+        return readDocument(docXml, files, model0(files));
+    }
+
+    /** Package type (docx, docm, dotx, dotm) of the zip bytes. */
+    public String readVariant(byte[] zipBytes) throws IOException {
+        return variantOf(unzip(new java.io.ByteArrayInputStream(zipBytes)).get("[Content_Types].xml"));
+    }
+
+    private DocModel model0(Map<String, byte[]> files) {
+        DocModel m = new DocModel();
+        m.variant = variantOf(files.get("[Content_Types].xml"));
+        m.vba = files.get("word/vbaProject.bin");
+        return m;
+    }
+
+    /** Reads a document.xml (and optionally styles.xml) that does not come from a zip package. */
+    public DocModel readParts(byte[] docXml, byte[] stylesXml) throws IOException {
+        if (stylesXml != null) parseStyles(parse(stylesXml));
+        return readDocument(docXml, new HashMap<String, byte[]>(), new DocModel());
+    }
+
+    private DocModel readDocument(byte[] docXml, Map<String, byte[]> files, DocModel model) throws IOException {
         Document d = parse(docXml);
         NodeList bodies = d.getElementsByTagName("w:body");
-        DocModel model = new DocModel();
-        model.variant = variantOf(files.get("[Content_Types].xml"));
-        model.vba = files.get("word/vbaProject.bin");
         model.paras.clear();
         if (bodies.getLength() > 0) {
             for (Node n = bodies.item(0).getFirstChild(); n != null; n = n.getNextSibling()) {

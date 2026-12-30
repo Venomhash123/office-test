@@ -44,6 +44,7 @@ import androidx.appcompat.widget.Toolbar;
 import com.officelite.app.R;
 import com.officelite.app.core.DocModel;
 import com.officelite.app.core.DocxReader;
+import com.officelite.app.core.WordFormats;
 import com.officelite.app.core.DocxWriter;
 import com.officelite.app.util.FileUtil;
 import com.officelite.app.util.RecentFiles;
@@ -108,29 +109,27 @@ public class WordActivity extends AppCompatActivity {
     private byte[] docVba;
     private String createMime = FileUtil.DOCX_MIME;
 
-    private static String mimeOf(String v) {
-        switch (v) {
-            case "docm": return "application/vnd.ms-word.document.macroEnabled.12";
-            case "dotx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.template";
-            case "dotm": return "application/vnd.ms-word.template.macroEnabled.12";
-            default: return FileUtil.DOCX_MIME;
-        }
-    }
+    private WordFormats.Type docType = WordFormats.Type.DOCX;
 
     /** Asks for the file type, then opens the system "save as" screen. */
     private void askSaveAs() {
-        final String[] ids = {"docx", "docm", "dotx", "dotm"};
-        final String[] labels = {"Word document (.docx)", "Word macro-enabled document (.docm)", "Word template (.dotx)", "Word macro-enabled template (.dotm)"};
+        final java.util.List<WordFormats.Type> types = new java.util.ArrayList<>();
+        for (WordFormats.Type t : WordFormats.Type.values()) if (t.writable()) types.add(t);
+        final String[] labels = new String[types.size()];
         int sel = 0;
-        for (int i = 0; i < ids.length; i++) if (ids[i].equals(docVariant)) sel = i;
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = types.get(i).label;
+            if (types.get(i) == docType) sel = i;
+        }
         final int[] pick = {sel};
         new AlertDialog.Builder(this).setTitle("Save as type")
                 .setSingleChoiceItems(labels, sel, (d, w) -> pick[0] = w)
                 .setPositiveButton("Next", (d, w) -> {
-                    docVariant = ids[pick[0]];
+                    docType = types.get(pick[0]);
+                    docVariant = docType.ext;
                     pending = Pending.SAVE;
-                    createMime = mimeOf(docVariant);
-                    createDocxLauncher.launch(docName + "." + docVariant);
+                    createMime = docType.mime();
+                    createDocxLauncher.launch(docName + "." + docType.ext);
                 })
                 .setNegativeButton("Cancel", null).show();
     }
@@ -256,6 +255,7 @@ public class WordActivity extends AppCompatActivity {
         redoStack.clear();
         currentUri = null;
         docVariant = "docx";
+        docType = WordFormats.Type.DOCX;
         docVba = null;
         docName = "Untitled";
         dirty = false;
@@ -269,8 +269,15 @@ public class WordActivity extends AppCompatActivity {
     private void loadUri(Uri uri) {
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("Cannot open file");
-            DocModel m = new DocxReader().read(in);
-            docVariant = m.variant;
+            String shownName = FileUtil.displayName(this, uri);
+            WordFormats.Loaded ld = WordFormats.read(in, shownName);
+            if (ld.type == WordFormats.Type.PDF) {
+                openPdf(uri);
+                return;
+            }
+            DocModel m = ld.doc;
+            docType = ld.type;
+            docVariant = ld.type.ext;
             docVba = m.vba;
             loading = true;
             editor.setText(DocBridge.toSpannable(m));
@@ -315,18 +322,32 @@ public class WordActivity extends AppCompatActivity {
             if (out == null) throw new IOException("Cannot write file");
             DocModel dm = DocBridge.fromEditable(editor.getText());
             dm.vba = docVba;
-            DocxWriter w = new DocxWriter();
-            w.variant = docVariant;
-            w.write(dm, out);
+            WordFormats.write(dm, docType, docName, out);
             dirty = false;
             updateTitle();
-            boolean lost = docVba != null && !(docVariant.equals("docm") || docVariant.equals("dotm"));
-            Toast.makeText(this, lost ? "Saved (macros removed: this type cannot hold macros)" : "Saved", lost ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+            boolean lost = docVba != null && !(docType == WordFormats.Type.DOCM || docType == WordFormats.Type.DOTM);
+            String note = lost ? "Saved (macros removed: this type cannot hold macros)" : lossNote(docType);
+            Toast.makeText(this, note == null ? "Saved" : note, note == null ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
             return true;
         } catch (Exception ex) {
             Toast.makeText(this, "Could not save: " + ex.getMessage(), Toast.LENGTH_LONG).show();
             return false;
         }
+    }
+
+    private static String lossNote(WordFormats.Type t) {
+        switch (t) {
+            case TXT: return "Saved as plain text (formatting is not kept in this type)";
+            case EPUB: return "Saved as e-book (alignment, colours and fonts are simplified)";
+            default: return null;
+        }
+    }
+
+    private void openPdf(Uri uri) {
+        android.content.Intent i = new android.content.Intent(this, com.officelite.app.word.PdfActivity.class);
+        i.setData(uri);
+        i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(i);
     }
 
     private void exportPdf(Uri uri) {
@@ -984,7 +1005,7 @@ public class WordActivity extends AppCompatActivity {
     // ---------------------------------------------------------------- misc
 
     private void updateTitle() {
-        if (getSupportActionBar() != null) getSupportActionBar().setTitle(docName + "." + docVariant);
+        if (getSupportActionBar() != null) getSupportActionBar().setTitle(docName + "." + docType.ext);
     }
 
     private void updateStatus() {

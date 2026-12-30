@@ -38,15 +38,26 @@ public final class FileUtil {
     public static Kind kindOf(String name, String mime) {
         String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
         if (com.officelite.app.core.SheetFormats.isSpreadsheetName(n) || XLSX_MIME.equals(mime) || isSheetMime(mime)) return Kind.SHEET;
-        if (n.endsWith(".docx") || n.endsWith(".docm") || n.endsWith(".dotx") || n.endsWith(".dotm") || DOCX_MIME.equals(mime) || isDocMime(mime)) return Kind.DOC;
+        if (isWordName(n) || DOCX_MIME.equals(mime) || isDocMime(mime)) return Kind.DOC;
         if (n.endsWith(".pptx") || PPTX_MIME.equals(mime)) return Kind.SLIDES;
         return Kind.UNKNOWN;
+    }
+
+    private static boolean isWordName(String n) {
+        int dot = n.lastIndexOf('.');
+        if (dot < 0) return false;
+        String e = n.substring(dot + 1);
+        for (String x : com.officelite.app.core.WordFormats.EXTENSIONS) if (x.equals(e)) return true;
+        return false;
     }
 
     /** MIME types of the other Word package formats (docm, dotx, dotm). */
     private static boolean isDocMime(String m) {
         return m != null && (m.equals("application/vnd.ms-word.document.macroEnabled.12") || m.equals("application/vnd.ms-word.template.macroEnabled.12")
-                || m.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.template"));
+                || m.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.template")
+                || m.equals("application/msword") || m.equals("application/rtf") || m.equals("text/rtf") || m.equals("application/vnd.oasis.opendocument.text")
+                || m.equals("application/vnd.oasis.opendocument.text-template") || m.equals("application/epub+zip") || m.equals("application/pdf")
+                || m.equals("message/rfc822") || m.equals("multipart/related") || m.equals("text/plain") || m.equals("text/html") || m.equals("application/xhtml+xml"));
     }
 
     /** MIME types of the other spreadsheet formats (xls, xlsb, xlsm, templates, ods, csv, tsv). */

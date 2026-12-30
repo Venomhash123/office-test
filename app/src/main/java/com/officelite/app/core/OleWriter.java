@@ -15,10 +15,21 @@ final class OleWriter {
     private static final int SS = 512, ENDOFCHAIN = -2, FATSECT = -3, DIFSECT = -4, FREE = -1;
 
     static void write(byte[] data, OutputStream out) throws IOException {
-        // streams under 4096 bytes would need the mini stream: pad instead
-        int len = Math.max(data.length, 4096);
-        int nData = (len + SS - 1) / SS;
-        int nDir = 1;
+        writeStreams(new String[]{"Workbook"}, new byte[][]{data}, out);
+    }
+
+    /** Writes several streams into one container (each is padded to 4096 bytes, so no mini stream is needed). */
+    static void writeStreams(String[] names, byte[][] datas, OutputStream out) throws IOException {
+        int ns = names.length;
+        int[] len = new int[ns], secs = new int[ns], start = new int[ns];
+        int nData = 0;
+        for (int i = 0; i < ns; i++) {
+            len[i] = Math.max(datas[i].length, 4096);
+            secs[i] = (len[i] + SS - 1) / SS;
+            start[i] = nData;
+            nData += secs[i];
+        }
+        int nDir = (ns + 1 + 3) / 4;
         int nFat = 1, nDif = 0;
         while (true) { // the FAT must also cover the FAT and DIFAT sectors themselves
             nDif = nFat > 109 ? (nFat - 109 + 126) / 127 : 0;
@@ -27,12 +38,12 @@ final class OleWriter {
             if (need == nFat) break;
             nFat = need;
         }
-        int total = nData + nDir + nFat + nDif;
         int dirSec = nData, fatStart = nData + nDir, difStart = fatStart + nFat;
         int[] fat = new int[nFat * 128];
         java.util.Arrays.fill(fat, FREE);
-        for (int i = 0; i < nData; i++) fat[i] = i == nData - 1 ? ENDOFCHAIN : i + 1;
-        fat[dirSec] = ENDOFCHAIN;
+        for (int s = 0; s < ns; s++)
+            for (int k = 0; k < secs[s]; k++) fat[start[s] + k] = k == secs[s] - 1 ? ENDOFCHAIN : start[s] + k + 1;
+        for (int i = 0; i < nDir; i++) fat[dirSec + i] = i == nDir - 1 ? ENDOFCHAIN : dirSec + i + 1;
         for (int i = 0; i < nFat; i++) fat[fatStart + i] = FATSECT;
         for (int i = 0; i < nDif; i++) fat[difStart + i] = DIFSECT;
 
@@ -45,14 +56,27 @@ final class OleWriter {
         for (int i = 0; i < 109; i++) hd.putInt(i < nFat ? fatStart + i : FREE);
         out.write(hd.array());
 
-        byte[] pad = new byte[nData * SS];
-        System.arraycopy(data, 0, pad, 0, data.length);
-        out.write(pad);
+        for (int s = 0; s < ns; s++) {
+            byte[] pad = new byte[secs[s] * SS];
+            System.arraycopy(datas[s], 0, pad, 0, datas[s].length);
+            out.write(pad);
+        }
 
-        ByteBuffer dir = ByteBuffer.allocate(SS).order(ByteOrder.LITTLE_ENDIAN);
-        entry(dir, 0, "Root Entry", 5, 1, ENDOFCHAIN, 0);
-        entry(dir, 128, "Workbook", 2, -1, 0, len);
-        for (int e = 2; e < 4; e++) entry(dir, e * 128, null, 0, -1, 0, 0);
+        // directory: entries sorted the way compound files compare names (length first), as a balanced tree
+        Integer[] order = new Integer[ns];
+        for (int i = 0; i < ns; i++) order[i] = i;
+        java.util.Arrays.sort(order, (a, b) -> {
+            int c = Integer.compare(names[a].length(), names[b].length());
+            return c != 0 ? c : names[a].toUpperCase(java.util.Locale.ROOT).compareTo(names[b].toUpperCase(java.util.Locale.ROOT));
+        });
+        int[] left = new int[ns + 1], right = new int[ns + 1];
+        java.util.Arrays.fill(left, -1);
+        java.util.Arrays.fill(right, -1);
+        int rootChild = tree(order, 0, ns - 1, left, right);
+        ByteBuffer dir = ByteBuffer.allocate(nDir * SS).order(ByteOrder.LITTLE_ENDIAN);
+        entry(dir, 0, "Root Entry", 5, rootChild, -1, -1, ENDOFCHAIN, 0);
+        for (int s = 0; s < ns; s++) entry(dir, (s + 1) * 128, names[s], 2, -1, left[s + 1], right[s + 1], start[s], len[s]);
+        for (int e = ns + 1; e < nDir * 4; e++) entry(dir, e * 128, null, 0, -1, -1, -1, 0, 0);
         out.write(dir.array());
 
         ByteBuffer fb = ByteBuffer.allocate(nFat * SS).order(ByteOrder.LITTLE_ENDIAN);
@@ -70,14 +94,24 @@ final class OleWriter {
         }
     }
 
-    private static void entry(ByteBuffer b, int off, String name, int type, int child, int start, int size) {
+    /** Builds a balanced binary tree over order[lo..hi]; returns the directory index (1-based) of its root. */
+    private static int tree(Integer[] order, int lo, int hi, int[] left, int[] right) {
+        if (lo > hi) return -1;
+        int mid = (lo + hi) >>> 1;
+        int id = order[mid] + 1;
+        left[id] = tree(order, lo, mid - 1, left, right);
+        right[id] = tree(order, mid + 1, hi, left, right);
+        return id;
+    }
+
+    private static void entry(ByteBuffer b, int off, String name, int type, int child, int left, int right, int start, int size) {
         b.position(off);
         if (name != null) {
             for (int i = 0; i < name.length(); i++) b.putShort((short) name.charAt(i));
             b.position(off + 64);
             b.putShort((short) ((name.length() + 1) * 2));
             b.put((byte) type).put((byte) 1);
-            b.putInt(-1).putInt(-1).putInt(child);
+            b.putInt(left).putInt(right).putInt(child);
         } else {
             b.position(off + 64 + 2 + 2);
             b.putInt(-1).putInt(-1).putInt(-1);

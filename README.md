@@ -278,3 +278,11 @@ Core: `SheetFormats`, `OleReader/OleWriter`, `XlsReader/XlsWriter`, `PtgCompiler
 ## Word: modern formats (step 1)
 
 Word now opens and saves .docx, .docm, .dotx and .dotm. The type is read from the file; "Save as" asks for the type. Macros of .docm/.dotm are kept byte for byte but never run; saving a macro file as .docx/.dotx removes them (a message says so).
+
+## Word module: all Word-related formats
+
+Open and save (Save as type): .docx .docm .dotx .dotm, .doc .dot (Word 97-2003 binary), .odt .ott, .rtf, .txt/.text, .html/.htm, .mht/.mhtml, .xml (Word 2003 XML; Flat OPC is also read), .epub.
+.pdf opens in a built-in viewer (PdfRenderer) with pen, highlighter and text notes; "Save annotated copy" writes a new PDF where the annotations are flattened into the pages.
+The type is detected from the content, not only the extension. Macros are kept in docm/dotm and never run.
+Checked here with LibreOffice and round-trip tests; Microsoft Word itself was not available, so binary .doc output is not confirmed in Word.
+The Word model is still flat: pictures, headers/footers, real tables and page layout are not yet kept.
