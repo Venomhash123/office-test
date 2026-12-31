@@ -175,6 +175,13 @@ public class WordActivity extends AppCompatActivity {
             baseSp = com.officelite.app.util.PinchZoom.clamp(baseSp * f, 10f, 32f);
             editor.setTextSize(baseSp);
         });
+        editor.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+            float w = editor.getWidth() - editor.getPaddingLeft() - editor.getPaddingRight();
+            if (w > 0 && Math.abs(w - ParaSpans.editorWidth) > 2) {
+                ParaSpans.editorWidth = w;
+                editor.post(this::refreshTables);
+            }
+        });
         chrome = findViewById(R.id.ribbonHost);
         statusText = findViewById(R.id.statusText);
 
@@ -186,10 +193,14 @@ public class WordActivity extends AppCompatActivity {
 
             @Override
             public void onTextChanged(CharSequence s, int a, int b, int c) {
+                lastChangeStart = a;
+                lastChangeBefore = b;
+                lastChangeCount = c;
             }
 
             @Override
             public void afterTextChanged(Editable s) {
+                leaveTableOnEnter(s);
                 if (!loading) dirty = true;
                 updateStatus();
             }
@@ -991,13 +1002,146 @@ public class WordActivity extends AppCompatActivity {
         } else {
             at = ps;
         }
+        int newTable = -1;
+        if (blocks instanceof Spanned) {
+            for (ParaSpans.Row r : ((Spanned) blocks).getSpans(0, blocks.length(), ParaSpans.Row.class)) newTable = r.id;
+        }
         ed.insert(at, blocks);
         int endPos = at + blocks.length();
-        if (endPos >= ed.length()) ed.insert(ed.length(), "\n");
+        if (endPos >= ed.length()) ed.insert(ed.length(), newTable > 0 ? "\n\u200B" : "\n");
+        // text typed above or below must never turn into table rows
+        if (newTable < 0) detachFromTable(at);
+        else trimTableEnd(newTable, Math.min(ed.length(), endPos + 1));
         dirty = true;
-        editor.setSelection(Math.min(ed.length(), endPos + 1));
+        editor.setSelection(Math.min(ed.length(), endPos + (newTable > 0 && endPos + 1 < ed.length() && ed.charAt(endPos + 1) == '\u200B' ? 2 : 1)));
         editor.invalidate();
         return at;
+    }
+
+    /** Makes the paragraph at ps a normal paragraph again if it sits inside a table (the rows around it stay tables). */
+    private void detachFromTable(int ps) {
+        Editable ed = editor.getText();
+        if (ps > ed.length()) return;
+        int pe = Math.min(ed.length(), paraEnd(ps) + 1);
+        for (ParaSpans.Row r : ed.getSpans(0, ed.length(), ParaSpans.Row.class)) {
+            int s0 = ed.getSpanStart(r), e0 = ed.getSpanEnd(r);
+            if (s0 > ps || e0 <= ps) continue;
+            int id = r.id;
+            int[] w = r.widths;
+            ed.removeSpan(r);
+            for (android.text.style.TabStopSpan t : ed.getSpans(s0, e0, android.text.style.TabStopSpan.class)) ed.removeSpan(t);
+            if (s0 < ps) DocBridge.applyRow(ed, s0, ps, id, w);
+            if (e0 > pe) DocBridge.applyRow(ed, pe, e0, id, w);
+        }
+    }
+
+    /** Ends the table spans of table `id` at `tableEnd` so that nothing after the last row is part of the table. */
+    private void trimTableEnd(int id, int tableEnd) {
+        Editable ed = editor.getText();
+        for (ParaSpans.Row r : ed.getSpans(0, ed.length(), ParaSpans.Row.class)) {
+            if (r.id != id) continue;
+            int s0 = ed.getSpanStart(r), e0 = ed.getSpanEnd(r);
+            if (e0 <= tableEnd || s0 >= tableEnd) continue;
+            int[] w = r.widths;
+            ed.removeSpan(r);
+            for (android.text.style.TabStopSpan t : ed.getSpans(s0, e0, android.text.style.TabStopSpan.class)) ed.removeSpan(t);
+            DocBridge.applyRow(ed, s0, tableEnd, id, w);
+        }
+    }
+
+    private int lastChangeStart = -1, lastChangeBefore, lastChangeCount;
+    private boolean fixingTables;
+
+    /** Enter pressed in an empty last row leaves the table (the empty row is removed). */
+    private void leaveTableOnEnter(Editable s) {
+        if (loading || fixingTables || lastChangeCount != 1 || lastChangeBefore != 0) return;
+        int nlPos = lastChangeStart;
+        if (nlPos < 0 || nlPos >= s.length() || s.charAt(nlPos) != '\n') return;
+        int prevStart = paraStart(nlPos);
+        int id = rowIdAt(prevStart);
+        if (id <= 0) return;
+        for (int q = prevStart; q < nlPos; q++) if (s.charAt(q) != '\t') return;
+        int newPs = nlPos + 1;
+        if (rowIdAt(newPs) != id) return;
+        int nextStart = paraEnd(newPs) + 1;
+        if (nextStart <= s.length() && rowIdAt(nextStart) == id) return; // not the last row
+        int rows = tableRows(tableStart(prevStart, id), id);
+        if (rows < 3) return;
+        fixingTables = true;
+        try {
+            detachFromTable(newPs);
+            s.delete(prevStart, nlPos + 1);
+            editor.setSelection(Math.min(prevStart, s.length()));
+        } finally {
+            fixingTables = false;
+        }
+    }
+
+    /** Re-applies column stops of every table (after the editor width became known or changed). */
+    private void refreshTables() {
+        Editable ed = editor.getText();
+        boolean was = dirty;
+        int p = 0;
+        int guard = 0;
+        while (p <= ed.length() && guard++ < 5000) {
+            int id = rowIdAt(p);
+            if (id > 0) {
+                int rows = tableRows(p, id);
+                int[] w = null;
+                for (ParaSpans.Row r : ed.getSpans(p, Math.min(ed.length(), p + 1), ParaSpans.Row.class)) {
+                    w = r.widths;
+                    break;
+                }
+                if (w != null) retable(p, rows, id, w);
+                for (int i = 0; i < rows && p <= ed.length(); i++) p = paraEnd(p) + 1;
+            } else {
+                if (paraEnd(p) >= ed.length()) break;
+                p = paraEnd(p) + 1;
+            }
+        }
+        dirty = was;
+        editor.invalidate();
+    }
+
+    /** Puts the cursor after the table it is in (so that pictures and charts go below it, not inside it). */
+    private void cursorBelowTable() {
+        ParaSpans.Row row = rowAtCursor();
+        if (row == null) return;
+        int start = tableStart(paraStart(selStart()), row.id);
+        int n = tableRows(start, row.id);
+        int ps = start;
+        for (int i = 1; i < n; i++) ps = paraEnd(ps) + 1;
+        editor.setSelection(Math.min(editor.length(), paraEnd(ps)));
+    }
+
+    /** Adds an ordinary paragraph below the table that holds the cursor. */
+    private void textBelowTable() {
+        ParaSpans.Row row = rowAtCursor();
+        if (row == null) {
+            Toast.makeText(this, "Place the cursor inside a table first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pushUndo(true);
+        cursorBelowTable();
+        Editable ed = editor.getText();
+        int at = paraEnd(selStart());
+        ed.insert(at, "\n");
+        detachFromTable(at + 1);
+        editor.setSelection(Math.min(ed.length(), at + 1));
+        dirty = true;
+        editor.invalidate();
+    }
+
+    /** Turns the row at the cursor into a normal paragraph (cells stay separated by tabs). */
+    private void rowToText() {
+        if (rowAtCursor() == null) {
+            Toast.makeText(this, "Place the cursor inside a table first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pushUndo(true);
+        detachFromTable(paraStart(selStart()));
+        dirty = true;
+        editor.invalidate();
     }
 
     private int nextTableId() {
@@ -1331,7 +1475,7 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void tableTools() {
-        final String[] names = {"Insert row above", "Insert row below", "Insert column left", "Insert column right", "Delete row", "Delete column", "Delete table", "Column width…", "Auto-fit columns"};
+        final String[] names = {"Insert row above", "Insert row below", "Insert column left", "Insert column right", "Delete row", "Delete column", "Delete table", "Column width…", "Auto-fit columns", "Type below the table", "Turn this row into text"};
         new AlertDialog.Builder(this).setTitle("Table tools").setItems(names, (d, w) -> {
             switch (w) {
                 case 0: addRow(false); break;
@@ -1342,7 +1486,9 @@ public class WordActivity extends AppCompatActivity {
                 case 5: deleteColumn(); break;
                 case 6: deleteTable(); break;
                 case 7: columnWidth(); break;
-                default: autoFit();
+                case 8: autoFit(); break;
+                case 9: textBelowTable(); break;
+                default: rowToText();
             }
         }).show();
     }
@@ -2210,8 +2356,8 @@ public class WordActivity extends AppCompatActivity {
         insertImage(png, "png", wPt, hPt);
     }
 
-    /** Rows of {label, value text} from the table at the cursor or from the selected lines. */
-    private List<String[]> dataRows() {
+    /** The table at the cursor (one String[] per row, cells split at tabs) or the selected lines (label, value). */
+    private List<String[]> dataGrid() {
         List<String[]> rows = new ArrayList<>();
         Editable ed = editor.getText();
         ParaSpans.Row row = rowAtCursor();
@@ -2234,14 +2380,14 @@ public class WordActivity extends AppCompatActivity {
         }
         java.util.regex.Pattern tail = java.util.regex.Pattern.compile("^(.*\\S)\\s+(-?[\\d.,]+)\\s*%?$");
         for (String line : all.split("\n")) {
-            if (line.trim().isEmpty()) continue;
-            String[] c = line.split("\t");
+            if (line.replace("\t", "").trim().isEmpty()) continue;
+            String[] c = line.split("\t", -1);
             if (c.length < 2) {
                 java.util.regex.Matcher m = tail.matcher(line.trim());
-                if (m.matches()) c = new String[]{m.group(1), m.group(2)};
-                else c = new String[]{line.trim(), ""};
+                c = m.matches() ? new String[]{m.group(1), m.group(2)} : new String[]{line.trim(), ""};
             }
-            rows.add(new String[]{c[0].trim(), c[1].trim()});
+            for (int i = 0; i < c.length; i++) c[i] = c[i].trim();
+            rows.add(c);
         }
         return rows;
     }
@@ -2255,28 +2401,56 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void chartDialog() {
-        final List<String[]> rows = dataRows();
-        if (rows.isEmpty()) {
-            Toast.makeText(this, "Put the cursor in a table (label, value columns) or select lines like \"Feeder 1<tab>120\"", Toast.LENGTH_LONG).show();
+        final List<String[]> grid = dataGrid();
+        if (grid.isEmpty()) {
+            Toast.makeText(this, "Put the cursor inside a table (first column = names, other columns = numbers), or select lines like \"Feeder 1 120\"", Toast.LENGTH_LONG).show();
             return;
         }
+        int maxCols = 0;
+        for (String[] r : grid) maxCols = Math.max(maxCols, r.length);
+        if (maxCols < 2) {
+            Toast.makeText(this, "The chart needs at least two columns (name and number)", Toast.LENGTH_LONG).show();
+            return;
+        }
+        // which numeric column to plot
+        final List<Integer> numeric = new ArrayList<>();
+        for (int c = 1; c < maxCols; c++) {
+            int count = 0;
+            for (int r = 0; r < grid.size(); r++) if (c < grid.get(r).length && !Double.isNaN(parseNum(grid.get(r)[c]))) count++;
+            if (count > 0) numeric.add(c);
+        }
+        if (numeric.isEmpty()) {
+            Toast.makeText(this, "No numbers found in the columns after the first one", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (numeric.size() == 1) {
+            chartKindDialog(grid, numeric.get(0));
+            return;
+        }
+        String[] names = new String[numeric.size()];
+        for (int i = 0; i < names.length; i++) {
+            int c = numeric.get(i);
+            String head = c < grid.get(0).length ? grid.get(0)[c] : "";
+            names[i] = "Column " + (c + 1) + (head.isEmpty() || !Double.isNaN(parseNum(head)) ? "" : ": " + head);
+        }
+        new AlertDialog.Builder(this).setTitle("Which column to plot?").setItems(names, (d, w) -> chartKindDialog(grid, numeric.get(w))).show();
+    }
+
+    private void chartKindDialog(final List<String[]> grid, final int col) {
         final String[] kinds = {"Column chart", "Bar chart", "Line chart", "Pie chart"};
-        new AlertDialog.Builder(this).setTitle("Chart").setItems(kinds, (d, w) -> {
+        new AlertDialog.Builder(this).setTitle("Chart type").setItems(kinds, (d, w) -> {
             List<String> labels = new ArrayList<>();
             List<Double> vals = new ArrayList<>();
             String title = null;
-            for (int i = 0; i < rows.size(); i++) {
-                double v = parseNum(rows.get(i)[1]);
+            for (int i = 0; i < grid.size(); i++) {
+                String[] r = grid.get(i);
+                double v = col < r.length ? parseNum(r[col]) : Double.NaN;
                 if (Double.isNaN(v)) {
-                    if (i == 0) title = rows.get(i)[1].isEmpty() ? rows.get(i)[0] : rows.get(i)[1];
+                    if (i == 0 && col < r.length && !r[col].isEmpty()) title = r[col];
                     continue;
                 }
-                labels.add(rows.get(i)[0]);
+                labels.add(r[0].isEmpty() ? String.valueOf(labels.size() + 1) : r[0]);
                 vals.add(v);
-            }
-            if (vals.isEmpty()) {
-                Toast.makeText(this, "No numbers found in the second column", Toast.LENGTH_LONG).show();
-                return;
             }
             if (vals.size() > 40) {
                 labels = labels.subList(0, 40);
@@ -2284,8 +2458,13 @@ public class WordActivity extends AppCompatActivity {
             }
             double[] arr = new double[vals.size()];
             for (int i = 0; i < arr.length; i++) arr[i] = vals.get(i);
-            byte[] png = GenArt.chart(w, title, labels, arr);
-            insertGenerated(png, 900, 560, 450);
+            try {
+                byte[] png = GenArt.chart(w, title, labels, arr);
+                cursorBelowTable();
+                insertGenerated(png, 900, 560, 450);
+            } catch (RuntimeException | OutOfMemoryError ex) {
+                Toast.makeText(this, "Could not draw the chart: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+            }
         }).show();
     }
 
@@ -2303,6 +2482,7 @@ public class WordActivity extends AppCompatActivity {
                 if (items.isEmpty()) return;
                 int[] sz = new int[2];
                 byte[] png = GenArt.smartArt(w, items, sz);
+                cursorBelowTable();
                 insertGenerated(png, sz[0], sz[1], 420);
             }).setNegativeButton("Cancel", null).show();
         }).show();
@@ -2329,6 +2509,7 @@ public class WordActivity extends AppCompatActivity {
             int col = COLORS[cs.getSelectedItemPosition()] == 0 ? 0x4472C4 : COLORS[cs.getSelectedItemPosition()];
             int[] sz = new int[2];
             byte[] png = GenArt.wordArt(t, sp.getSelectedItemPosition(), col, sz);
+            cursorBelowTable();
             insertGenerated(png, sz[0], sz[1], 450);
         }).setNegativeButton("Cancel", null).show();
     }
@@ -2338,7 +2519,10 @@ public class WordActivity extends AppCompatActivity {
     private final class DrawTableView extends View {
         RectF box;
         final List<Float> hl = new ArrayList<>(), vl = new ArrayList<>();
+        /** 0 = draw the outer rectangle, 1 = add row lines, 2 = add column lines. */
+        int mode;
         float dx, dy;
+        Runnable onChange;
         final android.graphics.Paint pa = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 
         DrawTableView(android.content.Context c) {
@@ -2346,46 +2530,62 @@ public class WordActivity extends AppCompatActivity {
             pa.setStrokeWidth(4);
         }
 
+        int rows() {
+            return hl.size() + 1;
+        }
+
+        int cols() {
+            return vl.size() + 1;
+        }
+
         @Override
         protected void onDraw(Canvas c) {
             c.drawColor(0xFFF8F9FA);
-            pa.setColor(0xFF1A56B0);
             pa.setStyle(android.graphics.Paint.Style.STROKE);
+            pa.setColor(0xFF1A56B0);
             if (box == null) {
                 pa.setStyle(android.graphics.Paint.Style.FILL);
-                pa.setTextSize(34);
-                pa.setColor(0xFF5F6368);
-                c.drawText("Drag a rectangle for the table,", 20, 60, pa);
-                c.drawText("then swipe across it to add lines", 20, 105, pa);
+                pa.setTextSize(30);
+                pa.setColor(0xFF9AA0A6);
+                c.drawText("Drag your finger here to draw the table", 20, getHeight() / 2f, pa);
                 return;
             }
             c.drawRect(box, pa);
+            pa.setColor(0xFFC62828);
             for (float y : hl) c.drawLine(box.left, y, box.right, y, pa);
+            pa.setColor(0xFF2E7D32);
             for (float x : vl) c.drawLine(x, box.top, x, box.bottom, pa);
         }
 
         @Override
         public boolean onTouchEvent(android.view.MotionEvent e) {
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            float x = e.getX(), y = e.getY();
             switch (e.getAction()) {
                 case android.view.MotionEvent.ACTION_DOWN:
-                    dx = e.getX();
-                    dy = e.getY();
+                    dx = x;
+                    dy = y;
                     return true;
                 case android.view.MotionEvent.ACTION_MOVE:
-                    if (box == null) {
-                        box = new RectF(Math.min(dx, e.getX()), Math.min(dy, e.getY()), Math.max(dx, e.getX()), Math.max(dy, e.getY()));
+                    if (mode == 0) {
+                        box = new RectF(Math.min(dx, x), Math.min(dy, y), Math.max(dx, x), Math.max(dy, y));
                         invalidate();
                     }
                     return true;
                 case android.view.MotionEvent.ACTION_UP:
-                    if (box == null) return true;
-                    float ax = e.getX() - dx, ay = e.getY() - dy;
-                    if (box.width() > 0 && Math.abs(ax) > box.width() * 0.5f && Math.abs(ay) < Math.abs(ax) * 0.4f && dy > box.top + 12 && dy < box.bottom - 12) {
-                        addLine(hl, dy, box.top, box.bottom);
-                    } else if (Math.abs(ay) > box.height() * 0.5f && Math.abs(ax) < Math.abs(ay) * 0.4f && dx > box.left + 12 && dx < box.right - 12) {
-                        addLine(vl, dx, box.left, box.right);
+                    if (mode == 0) {
+                        if (box != null && (box.width() < 60 || box.height() < 60)) box = null;
+                        if (box != null) {
+                            hl.clear();
+                            vl.clear();
+                            mode = 1;
+                        }
+                    } else if (box != null && box.contains(x, y)) {
+                        if (mode == 1) addLine(hl, y, box.top, box.bottom);
+                        else addLine(vl, x, box.left, box.right);
                     }
                     invalidate();
+                    if (onChange != null) onChange.run();
                     return true;
                 default:
                     return true;
@@ -2393,6 +2593,7 @@ public class WordActivity extends AppCompatActivity {
         }
 
         void addLine(List<Float> l, float v, float lo, float hi) {
+            if (v - lo < 20 || hi - v < 20) return;
             for (float o : l) if (Math.abs(o - v) < 24) return;
             if (l.size() < (l == hl ? 59 : 7)) l.add(v);
         }
@@ -2400,13 +2601,70 @@ public class WordActivity extends AppCompatActivity {
 
     private void drawTable() {
         final DrawTableView v = new DrawTableView(this);
-        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 700));
-        new AlertDialog.Builder(this).setTitle("Draw table").setView(v)
-                .setPositiveButton("Create", (d, w) -> {
-                    if (v.box == null) return;
-                    int r = v.hl.size() + 1, c = v.vl.size() + 1;
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(Math.round(12 * d), Math.round(8 * d), Math.round(12 * d), 0);
+        final TextView help = new TextView(this);
+        help.setTextSize(13);
+        root.addView(help);
+        root.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(300 * d)));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        final Button b0 = new Button(this), b1 = new Button(this), b2 = new Button(this), b3 = new Button(this);
+        b0.setText("1 Box");
+        b1.setText("2 Rows");
+        b2.setText("3 Columns");
+        b3.setText("Undo");
+        for (Button bt : new Button[]{b0, b1, b2, b3}) {
+            bt.setAllCaps(false);
+            bt.setTextSize(12);
+            bar.addView(bt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        root.addView(bar);
+        final Runnable refresh = () -> {
+            String[] hint = {"Step 1: drag a rectangle for the whole table.",
+                    "Step 2: tap inside the box where each ROW line should go (red lines).",
+                    "Step 3: tap inside the box where each COLUMN line should go (green lines)."};
+            help.setText(hint[v.mode] + "\nTable: " + v.rows() + " rows \u00D7 " + v.cols() + " columns. Press Create when it looks right.");
+            b0.setAlpha(v.mode == 0 ? 1f : 0.55f);
+            b1.setAlpha(v.mode == 1 ? 1f : 0.55f);
+            b2.setAlpha(v.mode == 2 ? 1f : 0.55f);
+        };
+        v.onChange = refresh;
+        b0.setOnClickListener(x -> {
+            v.mode = 0;
+            v.box = null;
+            v.hl.clear();
+            v.vl.clear();
+            v.invalidate();
+            refresh.run();
+        });
+        b1.setOnClickListener(x -> {
+            v.mode = 1;
+            refresh.run();
+        });
+        b2.setOnClickListener(x -> {
+            v.mode = 2;
+            refresh.run();
+        });
+        b3.setOnClickListener(x -> {
+            List<Float> l = v.mode == 2 ? v.vl : v.hl;
+            if (!l.isEmpty()) l.remove(l.size() - 1);
+            v.invalidate();
+            refresh.run();
+        });
+        refresh.run();
+        new AlertDialog.Builder(this).setTitle("Draw table").setView(root)
+                .setPositiveButton("Create", (dd, w) -> {
+                    if (v.box == null) {
+                        Toast.makeText(this, "Draw the table rectangle first", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int r = v.rows(), c = v.cols();
                     String[][] cells = new String[r][c];
                     for (String[] row : cells) java.util.Arrays.fill(row, "");
+                    cursorBelowTable();
                     insertTable(cells);
                 }).setNegativeButton("Cancel", null).show();
     }
@@ -2451,6 +2709,7 @@ public class WordActivity extends AppCompatActivity {
             }
             final android.widget.GridView gv = new android.widget.GridView(this);
             gv.setNumColumns(6);
+            gv.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(getResources().getDisplayMetrics().heightPixels * 0.6f)));
             final AlertDialog[] dlg = new AlertDialog[1];
             gv.setAdapter(new android.widget.BaseAdapter() {
                 public int getCount() {

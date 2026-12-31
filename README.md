@@ -315,3 +315,8 @@ Pages are laid out by `PageRenderer` (also used for PDF export): page size and m
 
 ## Fix: white cell fill saved as "gray125" (black in MobiOffice)
 A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter, so cells were written with fillId=1 (the reserved gray125 pattern) and some apps drew them black. Slots 0 and 1 are now reserved and never matched against real colours.
+
+## Word: table fixes
+- Typing below a table: the paragraph under a table no longer inherits the table (an invisible marker keeps it separate); Enter in an empty last row leaves the table; Table tools has "Type below the table" and "Turn this row into text".
+- Tables wider than the editor are scaled to fit (no more cut-off at the right).
+- Draw table has numbered steps (box, rows, columns, undo) and a live row x column count; Chart asks which numeric column to plot and inserts below the table; icon grid dialog has a fixed height.

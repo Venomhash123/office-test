@@ -27,8 +27,12 @@ final class ParaSpans {
         return Float.isNaN(unit) ? DocBridge.SCALE * dp() : unit;
     }
 
+    /** Width of the editor's text area in pixels (set by the activity once the editor has been laid out). */
+    static float editorWidth = 0;
+
     static float maxWidth() {
-        return Float.isNaN(maxWidth) ? Resources.getSystem().getDisplayMetrics().widthPixels - 40 * dp() : maxWidth;
+        if (!Float.isNaN(maxWidth)) return maxWidth;
+        return editorWidth > 0 ? editorWidth : Resources.getSystem().getDisplayMetrics().widthPixels - 40 * dp();
     }
 
     /** Left indent in points (1 pt = SCALE dp, like font sizes). */
@@ -150,9 +154,18 @@ final class ParaSpans {
             return r;
         }
 
+        /** Shrinks a table that is wider than the text area so that its right side is never cut off. */
+        float fit() {
+            float total = 0;
+            for (int w : widths) total += w * unit();
+            float avail = maxWidth() - 8 * dp();
+            return total > avail && avail > 0 ? avail / total : 1f;
+        }
+
         float stop(int col) {
             float x = 0;
-            for (int i = 0; i < col && i < widths.length; i++) x += widths[i] * unit();
+            float f = fit();
+            for (int i = 0; i < col && i < widths.length; i++) x += widths[i] * unit() * f;
             return x;
         }
 

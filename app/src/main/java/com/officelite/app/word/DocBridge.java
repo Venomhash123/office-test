@@ -104,6 +104,8 @@ public final class DocBridge {
             Layout.Alignment a = align == DocModel.CENTER ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_OPPOSITE;
             sb.setSpan(new AlignmentSpan.Standard(a), ps, pe, Spanned.SPAN_PARAGRAPH);
         }
+        // a table at the very end needs a plain paragraph below it (an invisible marker keeps the table spans from growing into it)
+        if (n > 0 && m.paras.get(n - 1).tableId > 0) sb.append('\n').append('\u200B');
         return sb;
     }
 
@@ -218,7 +220,12 @@ public final class DocBridge {
             while (i < pe) {
                 int next = e.nextSpanTransition(i, pe, CharacterStyle.class);
                 if (next <= i) next = pe;
-                DocModel.Run r = new DocModel.Run(text.substring(i, next));
+                String seg = text.substring(i, next).replace("\u200B", "");
+                if (seg.isEmpty()) {
+                    i = next;
+                    continue;
+                }
+                DocModel.Run r = new DocModel.Run(seg);
                 for (CharacterStyle cs : e.getSpans(i, next, CharacterStyle.class)) {
                     if ((e.getSpanFlags(cs) & Spanned.SPAN_COMPOSING) != 0) continue;
                     if (cs instanceof StyleSpan) {
