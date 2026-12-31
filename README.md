@@ -305,6 +305,7 @@ Table cells are one line each (text that is longer than the cell pushes into the
 
 ## Word: Layout tab, shared touch, icon
 - Layout tab: margins (presets and custom), orientation, page size (A4/A3/A5/Letter/Legal), columns, page/section break, line numbers, hyphenation, Paragraph dialog (left/right indent, first line/hanging, space before/after, line spacing), picture rotate/flip/crop/position, move up/down, selection pane. Page setup is saved in docx (sectPr, settings) and used by PDF export (columns, line numbers, margins, size).
-- Limits: right indent, columns and page size are not drawn in the editor (EditText); pictures are in line with text (no floating wrap, no group/ungroup); one page setup for the whole document (section break starts a new page only).
+- Page view: editor side margins now follow the page margins; Group pictures joins two pictures into one.
+- Limits: right indent and columns are not drawn in the editor (EditText); pictures are in line with text (no floating wrap, no group/ungroup); one page setup for the whole document (section break starts a new page only).
 - `util/PinchZoom` is shared by Word and Slides (text size by pinch); Sheets has its own cell zoom.
 - App icon added (adaptive + legacy mipmaps).

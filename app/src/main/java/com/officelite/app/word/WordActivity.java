@@ -1719,6 +1719,19 @@ public class WordActivity extends AppCompatActivity {
         editor.showLineNumbers = pg.lineNumbers;
         editor.setHyphenationFrequency(pg.hyphenate ? Layout.HYPHENATION_FREQUENCY_NORMAL : Layout.HYPHENATION_FREQUENCY_NONE);
         editor.invalidate();
+        // page view: side margins follow the page margins (as a share of the page width)
+        editor.post(() -> {
+            View parent = (View) editor.getParent();
+            int w = parent == null ? 0 : parent.getWidth();
+            if (w <= 0) return;
+            float density = getResources().getDisplayMetrics().density;
+            int minPad = Math.round(10 * density);
+            int l = Math.max(minPad, Math.round((w - 16 * density) * pg.marginLeft / (float) pg.pageW));
+            int r = Math.max(minPad, Math.round((w - 16 * density) * pg.marginRight / (float) pg.pageW));
+            l = Math.min(l, w / 4);
+            r = Math.min(r, w / 4);
+            editor.setPadding(l, editor.getPaddingTop(), r, editor.getPaddingBottom());
+        });
     }
 
     private void pageChanged(String msg) {
@@ -1953,6 +1966,48 @@ public class WordActivity extends AppCompatActivity {
             android.graphics.Bitmap nb = android.graphics.Bitmap.createBitmap(b, x, y, Math.max(1, cw), Math.max(1, ch));
             replaceImage(im, nb, Math.round(im.wPt * (100 - pl - pr) / 100f), Math.round(im.hPt * (100 - pt - pb) / 100f));
         }).setNegativeButton("Cancel", null).show();
+    }
+
+    /** Joins this picture and the next one into one picture (side by side or stacked). */
+    private void groupPictures() {
+        final ParaSpans.Img a = imageHere();
+        if (a == null) return;
+        final Editable ed = editor.getText();
+        int ps = paraStart(selStart()), pe = paraEnd(ps);
+        if (pe >= ed.length()) {
+            Toast.makeText(this, "Put another picture in the next paragraph", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final ParaSpans.Img[] nx = ed.getSpans(pe + 1, Math.min(ed.length(), pe + 2), ParaSpans.Img.class);
+        if (nx.length == 0) {
+            Toast.makeText(this, "The next paragraph must also be a picture", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] names = {"Side by side", "Stacked"};
+        new AlertDialog.Builder(this).setTitle("Group pictures").setItems(names, (d, w) -> {
+            android.graphics.Bitmap b1 = bitmapOf(a), b2 = bitmapOf(nx[0]);
+            if (b1 == null || b2 == null) return;
+            boolean side = w == 0;
+            float s2 = side ? b1.getHeight() / (float) b2.getHeight() : b1.getWidth() / (float) b2.getWidth();
+            int w2 = Math.max(1, Math.round(b2.getWidth() * s2)), h2 = Math.max(1, Math.round(b2.getHeight() * s2));
+            int W = side ? b1.getWidth() + w2 : b1.getWidth(), H = side ? b1.getHeight() : b1.getHeight() + h2;
+            android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(W, H, android.graphics.Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            c.drawColor(0xFFFFFFFF);
+            c.drawBitmap(b1, 0, 0, null);
+            c.drawBitmap(android.graphics.Bitmap.createScaledBitmap(b2, w2, h2, true), side ? b1.getWidth() : 0, side ? 0 : b1.getHeight(), null);
+            b1.recycle();
+            b2.recycle();
+            int wPt = side ? a.wPt + Math.round(nx[0].wPt * (a.hPt / (float) nx[0].hPt)) : a.wPt;
+            int hPt = side ? a.hPt : a.hPt + Math.round(nx[0].hPt * (a.wPt / (float) nx[0].wPt));
+            if (wPt > 450) {
+                hPt = Math.round(hPt * 450f / wPt);
+                wPt = 450;
+            }
+            int npe = paraEnd(pe + 1);
+            ed.delete(pe, Math.min(ed.length(), npe));
+            replaceImage(a, out, wPt, hPt);
+        }).show();
     }
 
     private void positionMenu() {
@@ -2661,6 +2716,7 @@ public class WordActivity extends AppCompatActivity {
         layoutTab.button("Selection pane", this::selectionPane);
         layoutTab.button("Rotate / flip", this::rotateMenu);
         layoutTab.button("Crop", this::cropDialog);
+        layoutTab.button("Group pictures", this::groupPictures);
         layoutTab.button("Picture size", this::pictureSize);
 
         Ribbon.Page edit = ribbon.page("Edit");
