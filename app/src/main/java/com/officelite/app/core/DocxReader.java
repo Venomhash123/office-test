@@ -572,6 +572,11 @@ public class DocxReader {
             im.wPt = 200;
             im.hPt = 150;
         }
+        if (drawing.getElementsByTagName("wp:anchor").getLength() > 0 && drawing.getElementsByTagName("wp:wrapSquare").getLength() > 0) {
+            NodeList al = drawing.getElementsByTagName("wp:align");
+            String side = al.getLength() > 0 ? al.item(0).getTextContent().trim() : "left";
+            im.floatSide = side.equals("right") ? 2 : 1;
+        }
         return im;
     }
 

@@ -42,7 +42,9 @@ public final class DocBridge {
             if (src.image != null && src.image.data != null) {
                 int is = sb.length();
                 sb.append('\uFFFC');
-                sb.setSpan(new ParaSpans.Img(src.image.data, src.image.ext, src.image.wPt, src.image.hPt), is, is + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ParaSpans.Img ispan = new ParaSpans.Img(src.image.data, src.image.ext, src.image.wPt, src.image.hPt);
+                ispan.floatSide = src.image.floatSide;
+                sb.setSpan(ispan, is, is + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 runList = java.util.Collections.emptyList();
             } else if (src.pageBreak) {
                 int is = sb.length();
@@ -197,6 +199,7 @@ public final class DocBridge {
                     p.image.ext = im.ext;
                     p.image.wPt = im.wPt;
                     p.image.hPt = im.hPt;
+                    p.image.floatSide = im.floatSide;
                     special = true;
                     break;
                 }

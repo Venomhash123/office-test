@@ -178,6 +178,8 @@ final class ParaSpans {
         final byte[] data;
         final String ext;
         int wPt, hPt;
+        /** 0 in line with text, 1 floats left, 2 floats right (shown in Print layout and PDF). */
+        int floatSide;
         private android.graphics.Bitmap bmp;
         private android.graphics.drawable.Drawable drawable;
 

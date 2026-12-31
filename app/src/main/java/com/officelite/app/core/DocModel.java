@@ -104,6 +104,8 @@ public class DocModel {
         public String ext = "png";
         /** Size in points. */
         public int wPt, hPt;
+        /** 0 in line with text, 1 floats left, 2 floats right (text wraps beside it). */
+        public int floatSide;
     }
 
     public final List<Para> paras = new ArrayList<>();

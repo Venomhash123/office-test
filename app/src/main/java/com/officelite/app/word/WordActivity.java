@@ -485,76 +485,15 @@ public class WordActivity extends AppCompatActivity {
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Cannot write file");
             final int pageW = pg.pageW, pageH = pg.pageH, margin = pg.marginLeft;
-            final int mTop = pg.marginTop, mLeft = pg.marginLeft;
-            final int nCols = Math.max(1, pg.columns), colGap = 18;
-            final int fullW = pageW - pg.marginLeft - pg.marginRight;
-            final int contentW = Math.max(60, (fullW - colGap * (nCols - 1)) / nCols), contentH = Math.max(60, pageH - pg.marginTop - pg.marginBottom);
-
-            SpannableStringBuilder text = new SpannableStringBuilder(editor.getText());
-            // Editor sizes are in dp (pt * SCALE); the PDF canvas is in points.
-            for (AbsoluteSizeSpan s : text.getSpans(0, text.length(), AbsoluteSizeSpan.class)) {
-                int st = text.getSpanStart(s), en = text.getSpanEnd(s), fl = text.getSpanFlags(s);
-                int pt = Math.round(s.getSize() / DocBridge.SCALE);
-                text.removeSpan(s);
-                text.setSpan(new AbsoluteSizeSpan(pt, false), st, en, fl);
-            }
-            // tables, indents and pictures are sized in editor pixels: switch them to points for the page
-            ParaSpans.unit = 1f;
-            ParaSpans.maxWidth = contentW;
-            for (ParaSpans.Row row : text.getSpans(0, text.length(), ParaSpans.Row.class)) {
-                int rs = text.getSpanStart(row), re = text.getSpanEnd(row);
-                for (android.text.style.TabStopSpan t : text.getSpans(rs, re, android.text.style.TabStopSpan.class)) text.removeSpan(t);
-                for (int cIdx = 1; cIdx < row.widths.length; cIdx++) {
-                    text.setSpan(new android.text.style.TabStopSpan.Standard(Math.round(row.stop(cIdx))), rs, re, Spanned.SPAN_PARAGRAPH);
-                }
-            }
-            TextPaint paint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
-            paint.setColor(Color.BLACK);
-            paint.setTextSize(DocBridge.DEFAULT_PT);
-            StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, contentW)
-                    .setHyphenationFrequency(pg.hyphenate ? Layout.HYPHENATION_FREQUENCY_NORMAL : Layout.HYPHENATION_FREQUENCY_NONE).build();
-
-            int lines = layout.getLineCount();
-            int line = 0, pageNo = 1;
-            TextPaint numPaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
-            numPaint.setColor(0xFF888888);
-            numPaint.setTextSize(7);
-            numPaint.setTextAlign(android.graphics.Paint.Align.RIGHT);
-            do {
-                PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(pageW, pageH, pageNo++).create();
+            PageRenderer renderer = new PageRenderer(editor.getText(), pg);
+            for (int i = 0; i < renderer.pageCount(); i++) {
+                PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(pageW, pageH, i + 1).create();
                 PdfDocument.Page page = pdf.startPage(info);
                 Canvas c = page.getCanvas();
-                boolean pageEnded = false;
-                for (int col = 0; col < nCols && line < lines && !pageEnded; col++) {
-                    int top = layout.getLineTop(line);
-                    int end = line;
-                    while (end < lines && layout.getLineBottom(end) - top <= contentH) {
-                        if (text.length() > layout.getLineStart(end) && text.charAt(layout.getLineStart(end)) == '\f') {
-                            end++;
-                            pageEnded = true;
-                            break; // a page break ends the page
-                        }
-                        end++;
-                    }
-                    if (end == line) end++;
-                    int height = layout.getLineBottom(end - 1) - top;
-                    float x0 = mLeft + col * (contentW + colGap);
-                    c.save();
-                    c.translate(x0, mTop);
-                    c.clipRect(0, 0, contentW, height);
-                    c.translate(0, -top);
-                    layout.draw(c);
-                    c.restore();
-                    if (pg.lineNumbers) {
-                        for (int ln = line; ln < end; ln++) {
-                            c.drawText(String.valueOf(ln + 1), x0 - 6, mTop + layout.getLineBaseline(ln) - top, numPaint);
-                        }
-                    }
-                    line = end;
-                }
-                drawHeaderFooter(c, pageW, pageH, margin, pageNo - 1);
+                renderer.drawPage(c, i);
+                drawHeaderFooter(c, pageW, pageH, margin, i + 1);
                 pdf.finishPage(page);
-            } while (line < lines);
+            }
 
             pdf.writeTo(out);
             Toast.makeText(this, "PDF saved", Toast.LENGTH_SHORT).show();
@@ -1911,7 +1850,9 @@ public class WordActivity extends AppCompatActivity {
         Editable ed = editor.getText();
         int s = ed.getSpanStart(old), e = ed.getSpanEnd(old);
         ed.removeSpan(old);
-        ed.setSpan(new ParaSpans.Img(bo.toByteArray(), jpg ? "jpg" : "png", Math.max(5, wPt), Math.max(5, hPt)), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ParaSpans.Img ni = new ParaSpans.Img(bo.toByteArray(), jpg ? "jpg" : "png", Math.max(5, wPt), Math.max(5, hPt));
+        ni.floatSide = old.floatSide;
+        ed.setSpan(ni, s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         dirty = true;
         editor.requestLayout();
         editor.invalidate();
@@ -2008,6 +1949,47 @@ public class WordActivity extends AppCompatActivity {
             ed.delete(pe, Math.min(ed.length(), npe));
             replaceImage(a, out, wPt, hPt);
         }).show();
+    }
+
+    private void wrapMenu() {
+        final ParaSpans.Img im = imageHere();
+        if (im == null) return;
+        final String[] names = {"In line with text", "Square, picture on the left", "Square, picture on the right"};
+        new AlertDialog.Builder(this).setTitle("Wrap text (floating shows in Print layout, PDF and docx)").setItems(names, (d, w) -> {
+            pushUndo(true);
+            im.floatSide = w;
+            dirty = true;
+            Toast.makeText(this, w == 0 ? "Picture is in line again" : "Open Print layout to see the text wrap around it", Toast.LENGTH_LONG).show();
+        }).show();
+    }
+
+    /** Print layout: the document laid out in pages (columns, margins, right indents, floating pictures, line numbers). */
+    private void showPrintLayout() {
+        final PageRenderer r;
+        try {
+            r = new PageRenderer(editor.getText(), pg);
+        } catch (RuntimeException | OutOfMemoryError ex) {
+            Toast.makeText(this, "Could not lay out the pages: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        final PagesView pv = new PagesView(this, r, pg.pageW, pg.pageH, (c, no) -> drawHeaderFooter(c, pg.pageW, pg.pageH, pg.marginLeft, no));
+        com.officelite.app.util.PinchZoom.attach(pv, pv::zoomBy);
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+        hs.addView(pv);
+        android.widget.ScrollView vs = new android.widget.ScrollView(this);
+        vs.addView(hs);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        TextView bar = new TextView(this);
+        bar.setText("  Print layout \u2022 " + r.pageCount() + " page(s) \u2022 pinch to zoom \u2022 Back to close");
+        bar.setPadding(0, 16, 0, 16);
+        bar.setBackgroundColor(0xFF1A56B0);
+        bar.setTextColor(0xFFFFFFFF);
+        root.addView(bar);
+        root.addView(vs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        android.app.Dialog dlg = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        dlg.setContentView(root);
+        dlg.show();
     }
 
     private void positionMenu() {
@@ -2710,6 +2692,7 @@ public class WordActivity extends AppCompatActivity {
         layoutTab.button("\u2190 Indent", () -> changeIndent(-1));
         layoutTab.button("Indent \u2192", () -> changeIndent(1));
         layoutTab.separator();
+        layoutTab.button("Wrap text", this::wrapMenu);
         layoutTab.button("Position", this::positionMenu);
         layoutTab.button("Move up", () -> moveParagraph(-1));
         layoutTab.button("Move down", () -> moveParagraph(1));
@@ -2734,6 +2717,7 @@ public class WordActivity extends AppCompatActivity {
         edit.button("Select similar", this::selectSimilar);
 
         Ribbon.Page view = ribbon.page("View");
+        view.button("Print layout", this::showPrintLayout);
         view.button("Word count", this::showWordCount);
         view.button("Full screen", this::toggleFullScreen);
         view.button("Text size +", () -> baseTextSize(2));

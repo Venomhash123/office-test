@@ -309,3 +309,6 @@ Table cells are one line each (text that is longer than the cell pushes into the
 - Limits: right indent and columns are not drawn in the editor (EditText); pictures are in line with text (no floating wrap, no group/ungroup); one page setup for the whole document (section break starts a new page only).
 - `util/PinchZoom` is shared by Word and Slides (text size by pinch); Sheets has its own cell zoom.
 - App icon added (adaptive + legacy mipmaps).
+
+## Print layout (View > Print layout)
+Pages are laid out by `PageRenderer` (also used for PDF export): page size and margins, columns, right indents, justified paragraphs (Android 8+), line numbers, headers/footers and pictures that float left/right with text wrapped beside them (Layout > Wrap text; saved in docx as wp:anchor). The draft editor stays a plain text editor, so these show in Print layout and PDF, not while typing.
