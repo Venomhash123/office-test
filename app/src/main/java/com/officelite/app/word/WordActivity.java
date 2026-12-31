@@ -463,6 +463,10 @@ public class WordActivity extends AppCompatActivity {
             dm.columns = pg.columns;
             dm.lineNumbers = pg.lineNumbers;
             dm.hyphenate = pg.hyphenate;
+            dm.pageColor = pg.pageColor;
+            dm.watermark = pg.watermark;
+            dm.pageBorder = pg.pageBorder;
+            dm.borderColor = pg.borderColor;
             WordFormats.write(dm, docType, docName, out);
             dirty = false;
             updateTitle();
@@ -1784,6 +1788,10 @@ public class WordActivity extends AppCompatActivity {
         pg.columns = 1;
         pg.lineNumbers = false;
         pg.hyphenate = false;
+        pg.pageColor = 0;
+        pg.watermark = null;
+        pg.pageBorder = 0;
+        pg.borderColor = 0;
         applyPageToEditor();
     }
 
@@ -1797,11 +1805,20 @@ public class WordActivity extends AppCompatActivity {
         pg.columns = from.columns;
         pg.lineNumbers = from.lineNumbers;
         pg.hyphenate = from.hyphenate;
+        pg.pageColor = from.pageColor;
+        pg.watermark = from.watermark;
+        pg.pageBorder = from.pageBorder;
+        pg.borderColor = from.borderColor;
         applyPageToEditor();
     }
 
     private void applyPageToEditor() {
         editor.showLineNumbers = pg.lineNumbers;
+        editor.setBackgroundColor(pg.pageColor != 0 ? 0xFF000000 | pg.pageColor : 0xFFFFFFFF);
+        editor.setTextColor(pg.pageColor == 0x404040 ? 0xFFFFFFFF : 0xFF000000);
+        editor.watermark = pg.watermark;
+        editor.borderStyle = pg.pageBorder;
+        editor.borderColor = 0xFF000000 | pg.borderColor;
         editor.setHyphenationFrequency(pg.hyphenate ? Layout.HYPHENATION_FREQUENCY_NORMAL : Layout.HYPHENATION_FREQUENCY_NONE);
         editor.invalidate();
         // page view: side margins follow the page margins (as a share of the page width)
@@ -1907,6 +1924,189 @@ public class WordActivity extends AppCompatActivity {
         new AlertDialog.Builder(this).setTitle("Breaks").setItems(names, (d, w) -> {
             insertPageBreak();
             if (w == 1) Toast.makeText(this, "New page started. Page setup applies to the whole document", Toast.LENGTH_LONG).show();
+        }).show();
+    }
+
+    // ---------- Design tab ----------
+    private static final String[] THEME_NAMES = {"Office", "Facet", "Ion", "Retrospect", "Slate", "Savon", "Wisp", "Integral",
+            "Basis", "Berlin", "Circuit", "Damask", "Droplet", "Frame", "Gallery", "Mesh", "Organic", "Parallax", "Quotable",
+            "Vapor", "Dividend", "Crop", "Banded", "Celestial", "Mono"};
+    // body font, heading font, dark colour, accent colour
+    private static final String[][] THEME_FONTS = {
+            {"Calibri", "Calibri"}, {"Trebuchet MS", "Trebuchet MS"}, {"Century Gothic", "Century Gothic"}, {"Calibri", "Calibri"},
+            {"Calibri", "Calibri"}, {"Garamond", "Garamond"}, {"Garamond", "Century Gothic"}, {"Tw Cen MT", "Tw Cen MT"},
+            {"Tw Cen MT", "Tw Cen MT"}, {"Trebuchet MS", "Trebuchet MS"}, {"Tw Cen MT", "Tw Cen MT"}, {"Cambria", "Cambria"},
+            {"Georgia", "Trebuchet MS"}, {"Corbel", "Corbel"}, {"Garamond", "Garamond"}, {"Georgia", "Georgia"},
+            {"Garamond", "Garamond"}, {"Calibri", "Calibri"}, {"Verdana", "Verdana"}, {"Century Gothic", "Century Gothic"},
+            {"Arial", "Arial"}, {"Franklin Gothic Book", "Franklin Gothic Book"}, {"Times New Roman", "Arial"},
+            {"Calibri", "Calibri"}, {"Courier New", "Courier New"}};
+    private static final int[][] THEME_COLORS = {
+            {0x1F3864, 0x2F5496}, {0x2C5F2D, 0x4F8A3B}, {0x1E3A5F, 0x2E74B5}, {0x7F2F1A, 0xC0504D}, {0x3B3B3B, 0x70777D},
+            {0x3A3A52, 0x6D4C9F}, {0x5A3E1B, 0xA5601A}, {0x1F4E5F, 0x2E8BA6}, {0x2B4D2B, 0x6AA84F}, {0x4A1D1D, 0xB03A2E},
+            {0x14375E, 0x1E88E5}, {0x4B2E6F, 0x9B59B6}, {0x0B4F6C, 0x20A4C9}, {0x333333, 0xE07B00}, {0x5C3A21, 0xB5835A},
+            {0x2D4739, 0x509E78}, {0x4A5D23, 0x8DA84F}, {0x1B2A49, 0x3F51B5}, {0x4E342E, 0xBF6B3B}, {0x1A237E, 0x5C6BC0},
+            {0x263238, 0x00897B}, {0x37474F, 0xD84315}, {0x212121, 0x6D6D6D}, {0x0D1B3E, 0x4A90E2}, {0x000000, 0x555555}};
+    private static final String[] PALETTE_NAMES = {"Office", "Blue", "Blue Green", "Green", "Orange", "Red", "Violet",
+            "Brown", "Grayscale", "Teal", "Marquee", "Slipstream"};
+    private static final int[][] PALETTES = {
+            {0x1F3864, 0x2F5496}, {0x17375E, 0x1F77B4}, {0x0B4F6C, 0x20A4C9}, {0x2C5F2D, 0x4F8A3B}, {0x8A3B00, 0xE07B00},
+            {0x7F1D1D, 0xD32F2F}, {0x4B2E6F, 0x8E44AD}, {0x4E342E, 0xA1704A}, {0x212121, 0x6D6D6D}, {0x00544C, 0x00897B},
+            {0x1B2A49, 0xF39C12}, {0x1A237E, 0x2196F3}};
+    private static final String[] PAIR_NAMES = {"Calibri / Calibri", "Cambria / Calibri", "Arial / Times New Roman", "Georgia / Verdana",
+            "Trebuchet MS / Georgia", "Times New Roman / Arial", "Verdana / Verdana", "Courier New / Courier New", "Tahoma / Tahoma",
+            "Arial Narrow / Arial", "Comic Sans MS / Calibri"};
+    private static final String[][] PAIRS = {{"Calibri", "Calibri"}, {"Calibri", "Cambria"}, {"Times New Roman", "Arial"}, {"Verdana", "Georgia"},
+            {"Georgia", "Trebuchet MS"}, {"Arial", "Times New Roman"}, {"Verdana", "Verdana"}, {"Courier New", "Courier New"},
+            {"Tahoma", "Tahoma"}, {"Arial", "Arial Narrow"}, {"Calibri", "Comic Sans MS"}};
+
+    /** Heading fonts/colours and body fonts as direct formatting (null = leave that part alone). */
+    private void restyle(String body, String head, int[] cols) {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        for (int st : paragraphStarts()) {
+            int pe = paraEnd(st);
+            if (pe <= st) continue;
+            String id = null;
+            for (ParaSpans.Named nm : ed.getSpans(st, Math.min(ed.length(), st + 1), ParaSpans.Named.class)) id = nm.id;
+            boolean heading = id != null && (id.startsWith("Heading") || id.equals("Title") || id.equals("Subtitle"));
+            if (id != null && !heading) {
+                if (body != null) {
+                    clearSpans(DocFontSpan.class, st, pe, null);
+                    applySpan(new DocFontSpan(body), st, pe);
+                }
+                continue;
+            }
+            if (!heading) {
+                if (body != null) {
+                    clearSpans(DocFontSpan.class, st, pe, null);
+                    applySpan(new DocFontSpan(body), st, pe);
+                }
+                continue;
+            }
+            if (head != null) {
+                clearSpans(DocFontSpan.class, st, pe, null);
+                applySpan(new DocFontSpan(head), st, pe);
+            }
+            if (cols != null && !id.equals("Subtitle")) {
+                boolean dark = id.equals("Title") || id.equals("Heading3") || id.equals("Heading6") || id.equals("Heading7");
+                clearSpans(ForegroundColorSpan.class, st, pe, null);
+                applySpan(new ForegroundColorSpan(0xFF000000 | cols[dark ? 0 : 1]), st, pe);
+            }
+        }
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private void themesDialog() {
+        final String[] items = new String[THEME_NAMES.length];
+        for (int i = 0; i < items.length; i++) {
+            items[i] = THEME_NAMES[i] + "  \u2013  " + THEME_FONTS[i][1] + " / " + THEME_FONTS[i][0];
+        }
+        new AlertDialog.Builder(this).setTitle("Themes").setItems(items, (d, w) -> {
+            restyle(THEME_FONTS[w][0], THEME_FONTS[w][1], THEME_COLORS[w]);
+            Toast.makeText(this, THEME_NAMES[w] + " theme applied to headings and body text", Toast.LENGTH_SHORT).show();
+        }).show();
+    }
+
+    private void themeColorsDialog() {
+        new AlertDialog.Builder(this).setTitle("Theme colors").setItems(PALETTE_NAMES, (d, w) -> {
+            restyle(null, null, PALETTES[w]);
+            Toast.makeText(this, PALETTE_NAMES[w] + " colors applied to headings", Toast.LENGTH_SHORT).show();
+        }).show();
+    }
+
+    private void themeFontsDialog() {
+        new AlertDialog.Builder(this).setTitle("Theme fonts (heading / body)").setItems(PAIR_NAMES, (d, w) -> {
+            restyle(PAIRS[w][0], PAIRS[w][1], null);
+            Toast.makeText(this, "Fonts applied", Toast.LENGTH_SHORT).show();
+        }).show();
+    }
+
+    private void effectsDialog() {
+        final String[] names = {"Basic (single, 8 pt after)", "Compact (no spacing)", "Relaxed (1.15, 10 pt after)",
+                "Double spaced", "Book (justified, first-line indent)", "Reset paragraph spacing"};
+        new AlertDialog.Builder(this).setTitle("Document effects (paragraph spacing)").setItems(names, (d, w) -> {
+            pushUndo(true);
+            Editable ed = editor.getText();
+            int[][] pr = {{0, 8, 100}, {0, 0, 100}, {0, 10, 115}, {0, 0, 200}, {0, 0, 100}, {0, 0, 100}};
+            for (int st : paragraphStarts()) {
+                int pe = Math.min(ed.length(), paraEnd(st) + 1);
+                if (pe <= st) continue;
+                int lim = Math.min(ed.length(), st + 1);
+                if (ed.getSpans(st, lim, ParaSpans.Row.class).length > 0 || ed.getSpans(st, lim, ParaSpans.Img.class).length > 0) continue;
+                boolean head = ed.getSpans(st, lim, ParaSpans.Named.class).length > 0;
+                for (ParaSpans.Gap a : ed.getSpans(st, lim, ParaSpans.Gap.class)) ed.removeSpan(a);
+                for (ParaSpans.Spacing a : ed.getSpans(st, lim, ParaSpans.Spacing.class)) ed.removeSpan(a);
+                if (w != 5 && !head) {
+                    if (pr[w][1] > 0) ed.setSpan(new ParaSpans.Gap(pr[w][0], pr[w][1]), st, pe, Spanned.SPAN_PARAGRAPH);
+                    if (pr[w][2] != 100) ed.setSpan(new ParaSpans.Spacing(pr[w][2]), st, pe, Spanned.SPAN_PARAGRAPH);
+                }
+                if (!head && w >= 4 || w == 5) {
+                    for (ParaSpans.Justify j : ed.getSpans(st, lim, ParaSpans.Justify.class)) ed.removeSpan(j);
+                    for (ParaSpans.Indent a : ed.getSpans(st, lim, ParaSpans.Indent.class)) {
+                        if (w == 5 || a.firstPt > 0) ed.removeSpan(a);
+                    }
+                    if (w == 4) {
+                        ed.setSpan(new ParaSpans.Justify(), st, pe, Spanned.SPAN_PARAGRAPH);
+                        ed.setSpan(new ParaSpans.Indent(0, 18), st, pe, Spanned.SPAN_PARAGRAPH);
+                    }
+                }
+            }
+            dirty = true;
+            editor.requestLayout();
+            Toast.makeText(this, "Applied: " + names[w], Toast.LENGTH_SHORT).show();
+        }).show();
+    }
+
+    private void watermarkDialog() {
+        final String[] names = {"DRAFT", "CONFIDENTIAL", "SAMPLE", "DO NOT COPY", "URGENT", "Custom text\u2026", "Remove watermark"};
+        new AlertDialog.Builder(this).setTitle("Watermark").setItems(names, (d, w) -> {
+            if (w == 6) {
+                pg.watermark = null;
+                pageChanged("Watermark removed");
+            } else if (w == 5) {
+                final EditText in = new EditText(this);
+                in.setText(pg.watermark == null ? "" : pg.watermark);
+                new AlertDialog.Builder(this).setTitle("Watermark text").setView(in)
+                        .setPositiveButton("OK", (d2, w2) -> {
+                            String t = in.getText().toString().trim();
+                            pg.watermark = t.isEmpty() ? null : t;
+                            pageChanged(pg.watermark == null ? "Watermark removed" : "Watermark added");
+                        }).setNegativeButton("Cancel", null).show();
+            } else {
+                pg.watermark = names[w];
+                pageChanged("Watermark added (saved in the Word file; visible in Print layout and PDF)");
+            }
+        }).show();
+    }
+
+    private static final String[] BG_NAMES = {"No color", "Light yellow", "Light blue", "Light green", "Light pink", "Light gray",
+            "Cream", "Lavender", "Light orange", "Dark gray"};
+    private static final int[] BG_COLORS = {0, 0xFFF2CC, 0xDDEBF7, 0xE2EFDA, 0xFCE4EC, 0xEDEDED, 0xFFF8E7, 0xE8E0F5, 0xFBE5D6, 0x404040};
+
+    private void pageColorDialog() {
+        new AlertDialog.Builder(this).setTitle("Page color").setItems(BG_NAMES, (d, w) -> {
+            pg.pageColor = BG_COLORS[w];
+            pageChanged(w == 0 ? "Page color removed" : "Page color set");
+        }).show();
+    }
+
+    private static final String[] BORDER_NAMES = {"None", "Single line", "Double line", "Thick line", "Dashed", "Dotted"};
+    private static final String[] BC_NAMES = {"Black", "Blue", "Red", "Green", "Orange", "Purple", "Gray"};
+    private static final int[] BC_COLORS = {0x000000, 0x1F3864, 0xC00000, 0x2E7D32, 0xE07B00, 0x6A1B9A, 0x7F7F7F};
+
+    private void pageBordersDialog() {
+        new AlertDialog.Builder(this).setTitle("Page borders").setItems(BORDER_NAMES, (d, w) -> {
+            if (w == 0) {
+                pg.pageBorder = 0;
+                pageChanged("Page border removed");
+                return;
+            }
+            new AlertDialog.Builder(this).setTitle("Border color").setItems(BC_NAMES, (d2, c) -> {
+                pg.pageBorder = w;
+                pg.borderColor = BC_COLORS[c];
+                pageChanged("Page border added");
+            }).show();
         }).show();
     }
 
@@ -2960,6 +3160,16 @@ public class WordActivity extends AppCompatActivity {
         layoutTab.button("Crop", this::cropDialog);
         layoutTab.button("Group pictures", this::groupPictures);
         layoutTab.button("Picture size", this::pictureSize);
+
+        Ribbon.Page design = ribbon.page("Design");
+        design.button("Themes", this::themesDialog);
+        design.button("Colors", this::themeColorsDialog);
+        design.button("Fonts", this::themeFontsDialog);
+        design.button("Effects", this::effectsDialog);
+        design.separator();
+        design.button("Watermark", this::watermarkDialog);
+        design.button("Page color", this::pageColorDialog);
+        design.button("Page borders", this::pageBordersDialog);
 
         Ribbon.Page edit = ribbon.page("Edit");
         edit.button("Select all", () -> editor.selectAll());

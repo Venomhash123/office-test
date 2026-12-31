@@ -590,6 +590,16 @@ public class DocxReader {
         }
     }
 
+    private static int parseRgb(String v, int def) {
+        if (v == null || v.length() != 6) return def;
+        try {
+            int c = Integer.parseInt(v, 16);
+            return c;
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
     private void readPageSetup(Document d, DocModel model) {
         byte[] set = files.get("word/settings.xml");
         if (set != null) {
@@ -599,6 +609,8 @@ public class DocxReader {
                 // default
             }
         }
+        NodeList bgs = d.getElementsByTagName("w:background");
+        if (bgs.getLength() > 0) model.pageColor = parseRgb(((Element) bgs.item(0)).getAttribute("w:color"), 0);
         NodeList sects = d.getElementsByTagName("w:sectPr");
         if (sects.getLength() == 0) return;
         Element sect = (Element) sects.item(sects.getLength() - 1);
@@ -626,6 +638,15 @@ public class DocxReader {
             }
         }
         model.lineNumbers = child(sect, "w:lnNumType") != null;
+        Element pb = child(sect, "w:pgBorders");
+        if (pb != null) {
+            Element top = child(pb, "w:top");
+            if (top != null) {
+                String v = top.getAttribute("w:val");
+                model.pageBorder = v.equals("double") ? 2 : v.equals("thick") || top.getAttribute("w:sz").equals("18") ? 3 : v.equals("dashed") ? 4 : v.equals("dotted") ? 5 : v.equals("none") || v.equals("nil") ? 0 : 1;
+                model.borderColor = parseRgb(top.getAttribute("w:color"), 0);
+            }
+        }
     }
 
     /** Header/footer text of the last section plus a page-number field, if there is one. */
@@ -646,6 +667,13 @@ public class DocxReader {
             if (xml == null) continue;
             try {
                 Document hd = parse(xml);
+                if (kind.equals("header")) {
+                    NodeList tp = hd.getElementsByTagName("v:textpath");
+                    for (int i = 0; i < tp.getLength() && model.watermark == null; i++) {
+                        String str = ((Element) tp.item(i)).getAttribute("string");
+                        if (!str.isEmpty()) model.watermark = str;
+                    }
+                }
                 NodeList ps = hd.getElementsByTagName("w:p");
                 StringBuilder sb = new StringBuilder();
                 for (int i = 0; i < ps.getLength(); i++) {

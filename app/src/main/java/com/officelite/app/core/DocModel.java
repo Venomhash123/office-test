@@ -121,6 +121,11 @@ public class DocModel {
     /** Text columns (1-4), line numbering and automatic hyphenation. */
     public int columns = 1;
     public boolean lineNumbers, hyphenate;
+    /** Page colour as RGB (0 = none/white), diagonal text watermark (null = none). */
+    public int pageColor;
+    public String watermark;
+    /** Page border: 0 none, 1 single, 2 double, 3 thick, 4 dashed, 5 dotted; colour as RGB. */
+    public int pageBorder, borderColor;
 
     /** Which Word package type the document came from / is saved as: docx, docm, dotx or dotm. */
     public String variant = "docx";

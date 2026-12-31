@@ -18,6 +18,9 @@ public class RichEditText extends AppCompatEditText {
     public boolean showMarks;
     /** Line numbers in the left margin (Layout > Line numbers). */
     public boolean showLineNumbers;
+    /** Page background extras (Design tab): watermark text and page border, drawn lightly in the editor. */
+    public String watermark;
+    public int borderStyle, borderColor;
     private final android.graphics.Paint markPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 
     public RichEditText(Context context) {
@@ -44,6 +47,7 @@ public class RichEditText extends AppCompatEditText {
 
     @Override
     protected void onDraw(android.graphics.Canvas c) {
+        drawBackdrop(c);
         super.onDraw(c);
         drawUnderlines(c);
         drawLineNumbers(c);
@@ -61,6 +65,36 @@ public class RichEditText extends AppCompatEditText {
             for (int k = l.getLineStart(i); k < end && k < t.length(); k++) {
                 if (t.charAt(k) == '\t') c.drawText("\u2192", getCompoundPaddingLeft() - getScrollX() + l.getPrimaryHorizontal(k), y, markPaint);
             }
+        }
+    }
+
+    private void drawBackdrop(android.graphics.Canvas c) {
+        float w = getWidth(), h = getHeight();
+        float sx = getScrollX(), sy = getScrollY();
+        if (watermark != null && !watermark.isEmpty()) {
+            android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            p.setColor(0x33808080);
+            p.setTextAlign(android.graphics.Paint.Align.CENTER);
+            p.setFakeBoldText(true);
+            p.setTextSize(100f);
+            float tw = p.measureText(watermark);
+            p.setTextSize(Math.max(20f, 100f * Math.min(1f, w * 0.85f / Math.max(1f, tw))));
+            c.save();
+            c.rotate(-35, sx + w / 2, sy + h / 2);
+            c.drawText(watermark, sx + w / 2, sy + h / 2 + p.getTextSize() / 3, p);
+            c.restore();
+        }
+        if (borderStyle > 0) {
+            android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(android.graphics.Paint.Style.STROKE);
+            p.setColor(borderColor);
+            float d = getResources().getDisplayMetrics().density;
+            p.setStrokeWidth((borderStyle == 3 ? 3f : 1.2f) * d);
+            if (borderStyle == 4) p.setPathEffect(new android.graphics.DashPathEffect(new float[]{8 * d, 5 * d}, 0));
+            if (borderStyle == 5) p.setPathEffect(new android.graphics.DashPathEffect(new float[]{2 * d, 4 * d}, 0));
+            float m = 4 * d;
+            c.drawRect(sx + m, sy + m, sx + w - m, sy + h - m, p);
+            if (borderStyle == 2) c.drawRect(sx + m + 4 * d, sy + m + 4 * d, sx + w - m - 4 * d, sy + h - m - 4 * d, p);
         }
     }
 

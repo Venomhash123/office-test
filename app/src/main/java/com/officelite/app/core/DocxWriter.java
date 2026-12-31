@@ -46,12 +46,12 @@ public class DocxWriter {
         comments.clear();
         boolean macro = (variant.equals("docm") || variant.equals("dotm")) && doc.vba != null;
         String body = documentXml(doc);
-        boolean hasHeader = doc.header != null && !doc.header.isEmpty() || doc.pageNumber == 3;
+        boolean hasHeader = doc.header != null && !doc.header.isEmpty() || doc.pageNumber == 3 || (doc.watermark != null && !doc.watermark.isEmpty());
         boolean hasFooter = doc.footer != null && !doc.footer.isEmpty() || (doc.pageNumber >= 1 && doc.pageNumber != 3);
         StringBuilder rl = new StringBuilder();
         rl.append("<Relationship Id=\"rId1\" Type=\"").append(REL).append("styles\" Target=\"styles.xml\"/>");
         if (macro) rl.append("<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>");
-        if (doc.hyphenate) rl.append("<Relationship Id=\"rIdSet\" Type=\"").append(REL).append("settings\" Target=\"settings.xml\"/>");
+        if (doc.hyphenate || doc.pageColor != 0) rl.append("<Relationship Id=\"rIdSet\" Type=\"").append(REL).append("settings\" Target=\"settings.xml\"/>");
         if (!comments.isEmpty()) rl.append("<Relationship Id=\"rIdCmt\" Type=\"").append(REL).append("comments\" Target=\"comments.xml\"/>");
         if (hasHeader) rl.append("<Relationship Id=\"rIdHdr\" Type=\"").append(REL).append("header\" Target=\"header1.xml\"/>");
         if (hasFooter) rl.append("<Relationship Id=\"rIdFtr\" Type=\"").append(REL).append("footer\" Target=\"footer1.xml\"/>");
@@ -72,7 +72,7 @@ public class DocxWriter {
         for (String e : mediaExts) ct.append("<Default Extension=\"").append(e).append("\" ContentType=\"image/").append(e.equals("jpg") ? "jpeg" : e).append("\"/>");
         ct.append("<Override PartName=\"/word/document.xml\" ContentType=\"").append(mainType(variant)).append("\"/>")
                 .append("<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>");
-        if (doc.hyphenate) ct.append("<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
+        if (doc.hyphenate || doc.pageColor != 0) ct.append("<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
         if (!comments.isEmpty()) ct.append("<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>");
         if (hasHeader) ct.append("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>");
         if (hasFooter) ct.append("<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>");
@@ -96,7 +96,8 @@ public class DocxWriter {
             zip.write(media.get(i));
             zip.closeEntry();
         }
-        if (hasHeader) put(zip, "word/header1.xml", HEAD + "<w:hdr xmlns:w=\"" + W + "\">" + hfParas(doc.header, doc.pageNumber == 3 ? 2 : -1) + "</w:hdr>");
+        if (hasHeader) put(zip, "word/header1.xml", HEAD + "<w:hdr xmlns:w=\"" + W + "\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:w10=\"urn:schemas-microsoft-com:office:word\">"
+                + watermarkPara(doc.watermark) + hfParas(doc.header, doc.pageNumber == 3 ? 2 : -1) + "</w:hdr>");
         if (hasFooter) {
             int pos = doc.pageNumber == 1 ? 1 : doc.pageNumber == 2 ? 2 : doc.pageNumber == 4 ? 0 : -1;
             put(zip, "word/footer1.xml", HEAD + "<w:ftr xmlns:w=\"" + W + "\">" + hfParas(doc.footer, pos) + "</w:ftr>");
@@ -107,7 +108,10 @@ public class DocxWriter {
                 + "<w:pPrDefault><w:pPr><w:spacing w:after=\"120\" w:line=\"264\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
                 + "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
                 + styleDefs() + "</w:styles>");
-        if (doc.hyphenate) put(zip, "word/settings.xml", HEAD + "<w:settings xmlns:w=\"" + W + "\"><w:autoHyphenation/></w:settings>");
+        if (doc.hyphenate || doc.pageColor != 0) {
+            put(zip, "word/settings.xml", HEAD + "<w:settings xmlns:w=\"" + W + "\">" + (doc.pageColor != 0 ? "<w:displayBackgroundShape/>" : "")
+                    + (doc.hyphenate ? "<w:autoHyphenation/>" : "") + "</w:settings>");
+        }
         if (!comments.isEmpty()) {
             StringBuilder cx = new StringBuilder(HEAD + "<w:comments xmlns:w=\"" + W + "\">");
             for (int i = 0; i < comments.size(); i++) {
@@ -123,6 +127,24 @@ public class DocxWriter {
         }
         put(zip, "word/document.xml", body);
         zip.finish();
+    }
+
+    /** The VML text-path shape Word uses for a "Watermark" (diagonal, light grey). */
+    private String watermarkPara(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String t = XlsxWriter.xml(text);
+        int len = Math.max(4, text.length());
+        int wPt = Math.min(520, 60 + len * 48), hPt = Math.round(wPt * 0.22f);
+        return "<w:p><w:r><w:rPr><w:noProof/></w:rPr><w:pict>"
+                + "<v:shapetype id=\"_x0000_t136\" coordsize=\"21600,21600\" o:spt=\"136\" adj=\"10800\" path=\"m@7,l@8,m@5,21600l@6,21600e\">"
+                + "<v:formulas><v:f eqn=\"sum #0 0 10800\"/><v:f eqn=\"prod #0 2 1\"/><v:f eqn=\"sum 21600 0 @1\"/><v:f eqn=\"sum 0 0 @2\"/><v:f eqn=\"sum 21600 0 @3\"/>"
+                + "<v:f eqn=\"if @0 @3 0\"/><v:f eqn=\"if @0 21600 @1\"/><v:f eqn=\"if @0 0 @2\"/><v:f eqn=\"if @0 @4 21600\"/><v:f eqn=\"mid @5 @6\"/><v:f eqn=\"mid @8 @5\"/>"
+                + "<v:f eqn=\"mid @7 @8\"/><v:f eqn=\"mid @6 @7\"/><v:f eqn=\"sum @6 0 @5\"/></v:formulas>"
+                + "<v:path textpathok=\"t\" o:connecttype=\"custom\" o:connectlocs=\"@9,0;@10,10800;@11,21600;@12,10800\" o:connectangles=\"270,180,90,0\"/>"
+                + "<v:textpath on=\"t\" fitshape=\"t\"/><v:handles><v:h position=\"#0,bottomRight\" xrange=\"6629,14971\"/></v:handles><o:lock v:ext=\"edit\" text=\"t\" shapetype=\"t\"/></v:shapetype>"
+                + "<v:shape id=\"PowerPlusWaterMarkObject1\" o:spid=\"_x0000_s2049\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;margin-top:0;width:" + wPt + "pt;height:" + hPt
+                + "pt;rotation:315;z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\" fillcolor=\"silver\" stroked=\"f\">"
+                + "<v:fill opacity=\".5\"/><v:textpath style=\"font-family:&quot;Calibri&quot;;font-size:1pt\" string=\"" + t + "\"/><w10:wrap anchorx=\"margin\" anchory=\"margin\"/></v:shape></w:pict></w:r></w:p>";
     }
 
     /** Header/footer paragraphs; numberPos >= 0 adds a PAGE field paragraph (0 left, 1 centre, 2 right). */
@@ -184,7 +206,9 @@ public class DocxWriter {
     private String documentXml(DocModel doc) {
         StringBuilder sb = new StringBuilder(HEAD);
         sb.append("<w:document xmlns:w=\"").append(W).append("\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"")
-                .append(" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><w:body>");
+                .append(" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">");
+        if (doc.pageColor != 0) sb.append("<w:background w:color=\"").append(String.format(java.util.Locale.ROOT, "%06X", doc.pageColor & 0xFFFFFF)).append("\"/>");
+        sb.append("<w:body>");
         java.util.List<DocModel.Para> ps = doc.paras;
         for (int i = 0; i < ps.size(); i++) {
             DocModel.Para p = ps.get(i);
@@ -202,6 +226,16 @@ public class DocxWriter {
                 .append("<w:pgMar w:top=\"").append(doc.marginTop * 20).append("\" w:right=\"").append(doc.marginRight * 20)
                 .append("\" w:bottom=\"").append(doc.marginBottom * 20).append("\" w:left=\"").append(doc.marginLeft * 20)
                 .append("\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>");
+        if (doc.pageBorder > 0) {
+            String val = new String[]{"single", "single", "double", "thick", "dashed", "dotted"}[Math.min(5, doc.pageBorder)];
+            String col = String.format(java.util.Locale.ROOT, "%06X", doc.borderColor & 0xFFFFFF);
+            sb.append("<w:pgBorders w:offsetFrom=\"page\">");
+            for (String side : new String[]{"top", "left", "bottom", "right"}) {
+                sb.append("<w:").append(side).append(" w:val=\"").append(val).append("\" w:sz=\"").append(doc.pageBorder == 3 ? 18 : 8)
+                        .append("\" w:space=\"24\" w:color=\"").append(col).append("\"/>");
+            }
+            sb.append("</w:pgBorders>");
+        }
         if (doc.lineNumbers) sb.append("<w:lnNumType w:countBy=\"1\" w:restart=\"continuous\"/>");
         if (doc.columns > 1) sb.append("<w:cols w:num=\"").append(doc.columns).append("\" w:space=\"720\"/>");
         sb.append("</w:sectPr></w:body></w:document>");

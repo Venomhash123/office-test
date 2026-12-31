@@ -320,3 +320,8 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Typing below a table: the paragraph under a table no longer inherits the table (an invisible marker keeps it separate); Enter in an empty last row leaves the table; Table tools has "Type below the table" and "Turn this row into text".
 - Tables wider than the editor are scaled to fit (no more cut-off at the right).
 - Draw table has numbered steps (box, rows, columns, undo) and a live row x column count; Chart asks which numeric column to plot and inserts below the table; icon grid dialog has a fixed height.
+
+## Word: Design tab
+- **Themes** (25 named themes), **Colors** (12 palettes), **Fonts** (11 heading/body pairs): applied as direct formatting to headings (Title, Heading 1-9) and body text.
+- **Effects**: paragraph spacing presets (Basic, Compact, Relaxed, Double, Book) or reset.
+- **Watermark** (presets or custom text), **Page color**, **Page borders** (single, double, thick, dashed, dotted + colour): saved in DOCX (`w:background`, `w:pgBorders`, VML watermark in the header), drawn in Print layout and PDF export; the editor shows a light preview.

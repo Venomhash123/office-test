@@ -225,6 +225,7 @@ final class PageRenderer {
         ParaSpans.unit = 1f;
         ParaSpans.maxWidth = colW;
         try {
+            drawBackground(c);
             for (Block b : blocks) {
                 if (b.page != index) continue;
                 float ox = pg.marginLeft + b.x, oy = pg.marginTop + b.y;
@@ -243,6 +244,39 @@ final class PageRenderer {
         } finally {
             ParaSpans.unit = Float.NaN;
             ParaSpans.maxWidth = Float.NaN;
+        }
+    }
+
+    /** Page colour, watermark and page border (Design tab), drawn before the text. */
+    private void drawBackground(Canvas c) {
+        if (pg.pageColor != 0) {
+            Paint f = new Paint();
+            f.setColor(0xFF000000 | pg.pageColor);
+            c.drawRect(0, 0, pg.pageW, pg.pageH, f);
+        }
+        if (pg.watermark != null && !pg.watermark.isEmpty()) {
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setColor(0x40808080);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setFakeBoldText(true);
+            p.setTextSize(100f);
+            float tw = p.measureText(pg.watermark);
+            float diag = (float) Math.sqrt((double) pg.pageW * pg.pageW + (double) pg.pageH * pg.pageH);
+            p.setTextSize(Math.max(20f, 100f * Math.min(1f, diag * 0.7f / Math.max(1f, tw))));
+            c.save();
+            c.rotate(-45, pg.pageW / 2f, pg.pageH / 2f);
+            c.drawText(pg.watermark, pg.pageW / 2f, pg.pageH / 2f + p.getTextSize() / 3, p);
+            c.restore();
+        }
+        if (pg.pageBorder > 0) {
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setColor(0xFF000000 | pg.borderColor);
+            p.setStrokeWidth(pg.pageBorder == 3 ? 2.25f : 1f);
+            if (pg.pageBorder == 4) p.setPathEffect(new android.graphics.DashPathEffect(new float[]{6, 4}, 0));
+            if (pg.pageBorder == 5) p.setPathEffect(new android.graphics.DashPathEffect(new float[]{1.5f, 3f}, 0));
+            c.drawRect(24, 24, pg.pageW - 24, pg.pageH - 24, p);
+            if (pg.pageBorder == 2) c.drawRect(28, 28, pg.pageW - 28, pg.pageH - 28, p);
         }
     }
 }
