@@ -30,7 +30,32 @@ public final class MhtIO {
         Part top = split(data, 0, data.length);
         Part html = find(top);
         if (html == null) return HtmlIO.read(top.body);
-        return HtmlIO.fromHtml(decodeText(html));
+        java.util.Map<String, byte[]> res = new java.util.HashMap<>();
+        collectImages(top, res);
+        return HtmlIO.fromHtml(decodeText(html), res);
+    }
+
+    private static void collectImages(Part p, java.util.Map<String, byte[]> res) {
+        String ct = p.header("content-type").toLowerCase(Locale.ROOT);
+        if (ct.startsWith("multipart/")) {
+            String b = param(p.header("content-type"), "boundary");
+            if (b == null) return;
+            for (Part c : parts(p.body, b)) collectImages(c, res);
+            return;
+        }
+        if (!ct.startsWith("image/")) return;
+        String enc = p.header("content-transfer-encoding").toLowerCase(Locale.ROOT);
+        byte[] raw = p.body;
+        if (enc.equals("base64")) raw = b64(new String(raw, StandardCharsets.ISO_8859_1));
+        else if (enc.equals("quoted-printable")) raw = qpDecode(raw);
+        String id = p.header("content-id").trim();
+        if (id.startsWith("<") && id.endsWith(">")) id = id.substring(1, id.length() - 1);
+        if (!id.isEmpty()) {
+            res.put("cid:" + id, raw);
+            res.put(id, raw);
+        }
+        String loc = p.header("content-location").trim();
+        if (!loc.isEmpty()) res.put(loc, raw);
     }
 
     private static Part find(Part p) {

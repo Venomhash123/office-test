@@ -2,6 +2,8 @@ package com.officelite.app.word;
 
 import android.content.DialogInterface;
 import android.view.View;
+import android.view.ViewGroup;
+import android.graphics.RectF;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.pdf.PdfDocument;
@@ -268,6 +270,7 @@ public class WordActivity extends AppCompatActivity {
         docHeader = null;
         docFooter = null;
         docPageNum = 0;
+        updateHfBars();
         docName = "Untitled";
         dirty = false;
         updateTitle();
@@ -349,6 +352,7 @@ public class WordActivity extends AppCompatActivity {
             docHeader = m.header;
             docFooter = m.footer;
             docPageNum = m.pageNumber;
+            updateHfBars();
             loading = true;
             editor.setText(DocBridge.toSpannable(m));
             loading = false;
@@ -1352,7 +1356,7 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void tableTools() {
-        final String[] names = {"Insert row above", "Insert row below", "Insert column left", "Insert column right", "Delete row", "Delete column", "Delete table", "Column width…"};
+        final String[] names = {"Insert row above", "Insert row below", "Insert column left", "Insert column right", "Delete row", "Delete column", "Delete table", "Column width…", "Auto-fit columns"};
         new AlertDialog.Builder(this).setTitle("Table tools").setItems(names, (d, w) -> {
             switch (w) {
                 case 0: addRow(false); break;
@@ -1362,7 +1366,8 @@ public class WordActivity extends AppCompatActivity {
                 case 4: deleteRow(); break;
                 case 5: deleteColumn(); break;
                 case 6: deleteTable(); break;
-                default: columnWidth();
+                case 7: columnWidth(); break;
+                default: autoFit();
             }
         }).show();
     }
@@ -1610,6 +1615,17 @@ public class WordActivity extends AppCompatActivity {
             return;
         }
         String url = l.getURL();
+        if (url.startsWith("#")) {
+            for (ParaSpans.Mark m : allMarks()) {
+                if (m.name.equals(url.substring(1))) {
+                    editor.requestFocus();
+                    editor.setSelection(Math.min(editor.length(), editor.getText().getSpanStart(m)));
+                    return;
+                }
+            }
+            Toast.makeText(this, "Bookmark \"" + url.substring(1) + "\" not found", Toast.LENGTH_SHORT).show();
+            return;
+        }
         String low = url.toLowerCase(java.util.Locale.ROOT);
         if (!(low.startsWith("http://") || low.startsWith("https://") || low.startsWith("mailto:") || low.startsWith("tel:"))) {
             Toast.makeText(this, "Only web, mail and phone links are opened", Toast.LENGTH_SHORT).show();
@@ -1629,6 +1645,440 @@ public class WordActivity extends AppCompatActivity {
         editor.getText().removeSpan(l);
         dirty = true;
         editor.invalidate();
+    }
+
+    // ------------------------------------------------- bookmarks / comments
+
+    private String cleanBookmarkName(String s) {
+        StringBuilder b = new StringBuilder();
+        for (char ch : s.trim().toCharArray()) b.append(Character.isLetterOrDigit(ch) ? ch : '_');
+        String r = b.toString();
+        if (r.isEmpty()) return null;
+        if (!Character.isLetter(r.charAt(0))) r = "b" + r;
+        return r.length() > 40 ? r.substring(0, 40) : r;
+    }
+
+    private ParaSpans.Mark[] allMarks() {
+        Editable ed = editor.getText();
+        ParaSpans.Mark[] ms = ed.getSpans(0, ed.length(), ParaSpans.Mark.class);
+        java.util.Arrays.sort(ms, (a, b) -> ed.getSpanStart(a) - ed.getSpanStart(b));
+        return ms;
+    }
+
+    private void bookmarkMenu() {
+        final String[] names = {"Add bookmark here", "Go to bookmark", "Delete bookmark"};
+        new AlertDialog.Builder(this).setTitle("Bookmark").setItems(names, (d, w) -> {
+            if (w == 0) addBookmark();
+            else pickBookmark(w == 1 ? "Go to bookmark" : "Delete bookmark", m -> {
+                if (w == 1) {
+                    editor.requestFocus();
+                    editor.setSelection(Math.min(editor.length(), editor.getText().getSpanStart(m)));
+                } else {
+                    pushUndo(true);
+                    editor.getText().removeSpan(m);
+                    dirty = true;
+                }
+            });
+        }).show();
+    }
+
+    private interface MarkPick {
+        void picked(ParaSpans.Mark m);
+    }
+
+    private void pickBookmark(String title, final MarkPick cb) {
+        final ParaSpans.Mark[] ms = allMarks();
+        if (ms.length == 0) {
+            Toast.makeText(this, "No bookmarks yet", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] n = new String[ms.length];
+        for (int i = 0; i < ms.length; i++) n[i] = ms[i].name;
+        new AlertDialog.Builder(this).setTitle(title).setItems(n, (d, w) -> cb.picked(ms[w])).show();
+    }
+
+    private void addBookmark() {
+        final int[] r = selStart() != selEnd() ? new int[]{selStart(), selEnd()} : new int[]{paraStart(selStart()), paraEnd(selStart())};
+        if (r[1] <= r[0]) {
+            Toast.makeText(this, "Select some text or put the cursor in a line with text", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final EditText et = new EditText(this);
+        et.setHint("Bookmark name (letters, digits, _)");
+        new AlertDialog.Builder(this).setTitle("Add bookmark").setView(et)
+                .setPositiveButton("OK", (d, w) -> {
+                    String nm = cleanBookmarkName(et.getText().toString());
+                    if (nm == null) return;
+                    pushUndo(true);
+                    Editable ed = editor.getText();
+                    for (ParaSpans.Mark m : allMarks()) if (m.name.equals(nm)) ed.removeSpan(m);
+                    ed.setSpan(new ParaSpans.Mark(nm), r[0], Math.min(r[1], ed.length()), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    dirty = true;
+                    Toast.makeText(this, "Bookmark \"" + nm + "\" added", Toast.LENGTH_SHORT).show();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void crossReference() {
+        pickBookmark("Cross-reference to", m -> {
+            Editable ed = editor.getText();
+            int s = ed.getSpanStart(m), e = ed.getSpanEnd(m);
+            String label = ed.subSequence(s, Math.min(e, s + 40)).toString().replace('\n', ' ').trim();
+            if (label.isEmpty()) label = m.name;
+            pushUndo(true);
+            int at = selStart();
+            ed.replace(at, selEnd(), label);
+            ed.setSpan(new ParaSpans.Link("#" + m.name), at, at + label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            dirty = true;
+            editor.invalidate();
+            Toast.makeText(this, "Cross-reference inserted (Open link jumps to it)", Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void newComment() {
+        final int[] r = selStart() != selEnd() ? new int[]{selStart(), selEnd()} : formatRange();
+        if (r[1] <= r[0]) {
+            Toast.makeText(this, "Select the text to comment on", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final EditText et = new EditText(this);
+        et.setHint("Comment");
+        et.setMinLines(2);
+        new AlertDialog.Builder(this).setTitle("New comment").setView(et)
+                .setPositiveButton("Add", (d, w) -> {
+                    String t = et.getText().toString().trim();
+                    if (t.isEmpty()) return;
+                    pushUndo(true);
+                    Editable ed = editor.getText();
+                    for (ParaSpans.Note n : ed.getSpans(r[0], r[1], ParaSpans.Note.class)) ed.removeSpan(n);
+                    ed.setSpan(new ParaSpans.Note(t), r[0], Math.min(r[1], ed.length()), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    dirty = true;
+                    editor.invalidate();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void showComments() {
+        final Editable ed = editor.getText();
+        final ParaSpans.Note[] ns = ed.getSpans(0, ed.length(), ParaSpans.Note.class);
+        if (ns.length == 0) {
+            Toast.makeText(this, "No comments in this document", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        java.util.Arrays.sort(ns, (a, b) -> ed.getSpanStart(a) - ed.getSpanStart(b));
+        String[] items = new String[ns.length];
+        for (int i = 0; i < ns.length; i++) {
+            int s = ed.getSpanStart(ns[i]), e = Math.min(ed.getSpanEnd(ns[i]), s + 30);
+            items[i] = "\u201C" + ed.subSequence(s, e).toString().replace('\n', ' ') + "\u201D  " + ns[i].text;
+        }
+        new AlertDialog.Builder(this).setTitle("Comments").setItems(items, (d, w) -> {
+            final ParaSpans.Note n = ns[w];
+            editor.requestFocus();
+            editor.setSelection(Math.min(ed.length(), ed.getSpanStart(n)), Math.min(ed.length(), ed.getSpanEnd(n)));
+            new AlertDialog.Builder(this).setTitle("Comment").setMessage(n.text)
+                    .setPositiveButton("Delete", (d2, w2) -> {
+                        pushUndo(true);
+                        ed.removeSpan(n);
+                        dirty = true;
+                        editor.invalidate();
+                    }).setNegativeButton("Close", null).show();
+        }).show();
+    }
+
+    // ------------------------------------------- charts, SmartArt, WordArt
+
+    private void insertGenerated(byte[] png, int wPx, int hPx, int maxPt) {
+        int wPt = Math.min(maxPt, Math.max(40, Math.round(wPx * 0.45f)));
+        int hPt = Math.max(10, Math.round(wPt * hPx / (float) wPx));
+        insertImage(png, "png", wPt, hPt);
+    }
+
+    /** Rows of {label, value text} from the table at the cursor or from the selected lines. */
+    private List<String[]> dataRows() {
+        List<String[]> rows = new ArrayList<>();
+        Editable ed = editor.getText();
+        ParaSpans.Row row = rowAtCursor();
+        String all;
+        if (row != null) {
+            int start = tableStart(paraStart(selStart()), row.id);
+            int n = tableRows(start, row.id);
+            StringBuilder sb = new StringBuilder();
+            int ps = start;
+            for (int i = 0; i < n; i++) {
+                int pe = paraEnd(ps);
+                sb.append(ed.subSequence(ps, pe)).append('\n');
+                ps = pe + 1;
+            }
+            all = sb.toString();
+        } else if (selStart() != selEnd()) {
+            all = ed.subSequence(selStart(), selEnd()).toString();
+        } else {
+            return rows;
+        }
+        java.util.regex.Pattern tail = java.util.regex.Pattern.compile("^(.*\\S)\\s+(-?[\\d.,]+)\\s*%?$");
+        for (String line : all.split("\n")) {
+            if (line.trim().isEmpty()) continue;
+            String[] c = line.split("\t");
+            if (c.length < 2) {
+                java.util.regex.Matcher m = tail.matcher(line.trim());
+                if (m.matches()) c = new String[]{m.group(1), m.group(2)};
+                else c = new String[]{line.trim(), ""};
+            }
+            rows.add(new String[]{c[0].trim(), c[1].trim()});
+        }
+        return rows;
+    }
+
+    private static double parseNum(String s) {
+        try {
+            return Double.parseDouble(s.replace(",", "").replace("%", "").trim());
+        } catch (NumberFormatException e) {
+            return Double.NaN;
+        }
+    }
+
+    private void chartDialog() {
+        final List<String[]> rows = dataRows();
+        if (rows.isEmpty()) {
+            Toast.makeText(this, "Put the cursor in a table (label, value columns) or select lines like \"Feeder 1<tab>120\"", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String[] kinds = {"Column chart", "Bar chart", "Line chart", "Pie chart"};
+        new AlertDialog.Builder(this).setTitle("Chart").setItems(kinds, (d, w) -> {
+            List<String> labels = new ArrayList<>();
+            List<Double> vals = new ArrayList<>();
+            String title = null;
+            for (int i = 0; i < rows.size(); i++) {
+                double v = parseNum(rows.get(i)[1]);
+                if (Double.isNaN(v)) {
+                    if (i == 0) title = rows.get(i)[1].isEmpty() ? rows.get(i)[0] : rows.get(i)[1];
+                    continue;
+                }
+                labels.add(rows.get(i)[0]);
+                vals.add(v);
+            }
+            if (vals.isEmpty()) {
+                Toast.makeText(this, "No numbers found in the second column", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (vals.size() > 40) {
+                labels = labels.subList(0, 40);
+                vals = vals.subList(0, 40);
+            }
+            double[] arr = new double[vals.size()];
+            for (int i = 0; i < arr.length; i++) arr[i] = vals.get(i);
+            byte[] png = GenArt.chart(w, title, labels, arr);
+            insertGenerated(png, 900, 560, 450);
+        }).show();
+    }
+
+    private void smartArtDialog() {
+        final String[] kinds = {"Process (boxes with arrows)", "Vertical list", "Cycle", "Hierarchy (first line on top)"};
+        new AlertDialog.Builder(this).setTitle("SmartArt").setItems(kinds, (d, w) -> {
+            final EditText et = new EditText(this);
+            et.setMinLines(4);
+            et.setGravity(android.view.Gravity.TOP);
+            et.setHint("One item per line (max 10)");
+            if (selStart() != selEnd()) et.setText(editor.getText().subSequence(selStart(), selEnd()).toString());
+            new AlertDialog.Builder(this).setTitle(kinds[w]).setView(et).setPositiveButton("Insert", (d2, w2) -> {
+                List<String> items = new ArrayList<>();
+                for (String l : et.getText().toString().split("\n")) if (!l.trim().isEmpty()) items.add(l.trim());
+                if (items.isEmpty()) return;
+                int[] sz = new int[2];
+                byte[] png = GenArt.smartArt(w, items, sz);
+                insertGenerated(png, sz[0], sz[1], 420);
+            }).setNegativeButton("Cancel", null).show();
+        }).show();
+    }
+
+    private void wordArtDialog() {
+        final EditText et = new EditText(this);
+        et.setHint("WordArt text");
+        if (selStart() != selEnd()) et.setText(editor.getText().subSequence(selStart(), selEnd()).toString().replace('\n', ' '));
+        final String[] styles = {"Gradient", "Outline", "Shadow", "Plain bold"};
+        final android.widget.Spinner sp = new android.widget.Spinner(this);
+        sp.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, styles));
+        final android.widget.Spinner cs = new android.widget.Spinner(this);
+        cs.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, COLOR_NAMES));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(40, 20, 40, 0);
+        box.addView(et);
+        box.addView(sp);
+        box.addView(cs);
+        new AlertDialog.Builder(this).setTitle("WordArt (inserted as a picture)").setView(box).setPositiveButton("Insert", (d, w) -> {
+            String t = et.getText().toString().trim();
+            if (t.isEmpty()) return;
+            int col = COLORS[cs.getSelectedItemPosition()] == 0 ? 0x4472C4 : COLORS[cs.getSelectedItemPosition()];
+            int[] sz = new int[2];
+            byte[] png = GenArt.wordArt(t, sp.getSelectedItemPosition(), col, sz);
+            insertGenerated(png, sz[0], sz[1], 450);
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    // ------------------------------------------------ draw table / auto-fit
+
+    private final class DrawTableView extends View {
+        RectF box;
+        final List<Float> hl = new ArrayList<>(), vl = new ArrayList<>();
+        float dx, dy;
+        final android.graphics.Paint pa = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        DrawTableView(android.content.Context c) {
+            super(c);
+            pa.setStrokeWidth(4);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            c.drawColor(0xFFF8F9FA);
+            pa.setColor(0xFF1A56B0);
+            pa.setStyle(android.graphics.Paint.Style.STROKE);
+            if (box == null) {
+                pa.setStyle(android.graphics.Paint.Style.FILL);
+                pa.setTextSize(34);
+                pa.setColor(0xFF5F6368);
+                c.drawText("Drag a rectangle for the table,", 20, 60, pa);
+                c.drawText("then swipe across it to add lines", 20, 105, pa);
+                return;
+            }
+            c.drawRect(box, pa);
+            for (float y : hl) c.drawLine(box.left, y, box.right, y, pa);
+            for (float x : vl) c.drawLine(x, box.top, x, box.bottom, pa);
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent e) {
+            switch (e.getAction()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    dx = e.getX();
+                    dy = e.getY();
+                    return true;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    if (box == null) {
+                        box = new RectF(Math.min(dx, e.getX()), Math.min(dy, e.getY()), Math.max(dx, e.getX()), Math.max(dy, e.getY()));
+                        invalidate();
+                    }
+                    return true;
+                case android.view.MotionEvent.ACTION_UP:
+                    if (box == null) return true;
+                    float ax = e.getX() - dx, ay = e.getY() - dy;
+                    if (box.width() > 0 && Math.abs(ax) > box.width() * 0.5f && Math.abs(ay) < Math.abs(ax) * 0.4f && dy > box.top + 12 && dy < box.bottom - 12) {
+                        addLine(hl, dy, box.top, box.bottom);
+                    } else if (Math.abs(ay) > box.height() * 0.5f && Math.abs(ax) < Math.abs(ay) * 0.4f && dx > box.left + 12 && dx < box.right - 12) {
+                        addLine(vl, dx, box.left, box.right);
+                    }
+                    invalidate();
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        void addLine(List<Float> l, float v, float lo, float hi) {
+            for (float o : l) if (Math.abs(o - v) < 24) return;
+            if (l.size() < (l == hl ? 59 : 7)) l.add(v);
+        }
+    }
+
+    private void drawTable() {
+        final DrawTableView v = new DrawTableView(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 700));
+        new AlertDialog.Builder(this).setTitle("Draw table").setView(v)
+                .setPositiveButton("Create", (d, w) -> {
+                    if (v.box == null) return;
+                    int r = v.hl.size() + 1, c = v.vl.size() + 1;
+                    String[][] cells = new String[r][c];
+                    for (String[] row : cells) java.util.Arrays.fill(row, "");
+                    insertTable(cells);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void autoFit() {
+        tableOp((start, rows, id, widths, cr, cc) -> {
+            Editable ed = editor.getText();
+            int[] w = new int[widths.length];
+            int ps = start;
+            for (int i = 0; i < rows; i++) {
+                int pe = paraEnd(ps);
+                String[] cells = ed.subSequence(ps, pe).toString().split("\t", -1);
+                for (int c = 0; c < w.length && c < cells.length; c++) w[c] = Math.max(w[c], cells[c].length());
+                ps = pe + 1;
+            }
+            int total = 0;
+            for (int c = 0; c < w.length; c++) {
+                w[c] = Math.max(40, Math.min(220, Math.round(w[c] * 6.2f) + 18));
+                total += w[c];
+            }
+            if (total > 450) for (int c = 0; c < w.length; c++) w[c] = Math.max(30, w[c] * 450 / total);
+            retable(start, rows, id, w);
+        });
+    }
+
+    // ------------------------------------------------------- all icons grid
+
+    private void iconGrid() {
+        final String[] names = {"Arrows", "Math", "Technical", "Shapes", "Symbols", "Dingbats", "Currency", "Letter-like", "Pictographs", "Faces", "Transport", "More emoji"};
+        final int[][] ranges = {{0x2190, 0x21FF}, {0x2200, 0x22FF}, {0x2300, 0x23FF}, {0x25A0, 0x25FF}, {0x2600, 0x26FF}, {0x2700, 0x27BF},
+                {0x20A0, 0x20CF}, {0x2100, 0x214F}, {0x1F300, 0x1F5FF}, {0x1F600, 0x1F64F}, {0x1F680, 0x1F6FF}, {0x1F900, 0x1F9FF}};
+        new AlertDialog.Builder(this).setTitle("Icons").setItems(names, (d, w) -> {
+            final List<String> found = new ArrayList<>();
+            android.graphics.Paint pt = new android.graphics.Paint();
+            for (int cp = ranges[w][0]; cp <= ranges[w][1]; cp++) {
+                String s = new String(Character.toChars(cp));
+                if (Character.isDefined(cp) && pt.hasGlyph(s)) found.add(s);
+            }
+            if (found.isEmpty()) {
+                Toast.makeText(this, "This phone has no font for that group", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final android.widget.GridView gv = new android.widget.GridView(this);
+            gv.setNumColumns(6);
+            final AlertDialog[] dlg = new AlertDialog[1];
+            gv.setAdapter(new android.widget.BaseAdapter() {
+                public int getCount() {
+                    return found.size();
+                }
+
+                public Object getItem(int i) {
+                    return found.get(i);
+                }
+
+                public long getItemId(int i) {
+                    return i;
+                }
+
+                public View getView(int i, View cv, ViewGroup parent) {
+                    TextView t = cv instanceof TextView ? (TextView) cv : new TextView(WordActivity.this);
+                    t.setText(found.get(i));
+                    t.setTextSize(26);
+                    t.setGravity(android.view.Gravity.CENTER);
+                    t.setPadding(0, 14, 0, 14);
+                    return t;
+                }
+            });
+            gv.setOnItemClickListener((p, v2, i, id) -> {
+                insertText(found.get(i));
+                if (dlg[0] != null) dlg[0].dismiss();
+            });
+            dlg[0] = new AlertDialog.Builder(this).setTitle(names[w] + " (" + found.size() + ")").setView(gv).setNegativeButton("Close", null).show();
+        }).show();
+    }
+
+    // ------------------------------------------- header / footer in editor
+
+    private void updateHfBars() {
+        TextView h = findViewById(R.id.hdrBar), f = findViewById(R.id.ftrBar);
+        if (h == null || f == null) return;
+        String ht = docHeader == null ? "" : docHeader.replace('\n', ' ');
+        String ft = docFooter == null ? "" : docFooter.replace('\n', ' ');
+        String num = "  \u2022 page number";
+        if (docPageNum == 3) ht = ht + num;
+        else if (docPageNum >= 1) ft = ft + num;
+        h.setText("Header: " + ht);
+        f.setText("Footer: " + ft);
+        h.setVisibility(ht.trim().isEmpty() ? View.GONE : View.VISIBLE);
+        f.setVisibility(ft.trim().isEmpty() ? View.GONE : View.VISIBLE);
+        h.setOnClickListener(v -> headerFooterDialog());
+        f.setOnClickListener(v -> headerFooterDialog());
     }
 
     // header / footer / page number
@@ -1655,7 +2105,8 @@ public class WordActivity extends AppCompatActivity {
                     docFooter = ft.getText().toString().trim().isEmpty() ? null : ft.getText().toString().trim();
                     docPageNum = codes[sp.getSelectedItemPosition()];
                     dirty = true;
-                    Toast.makeText(this, "Saved in the file and printed in the PDF; not shown while editing", Toast.LENGTH_LONG).show();
+                    updateHfBars();
+                    Toast.makeText(this, "Header and footer saved (shown above and below the page)", Toast.LENGTH_SHORT).show();
                 }).setNegativeButton("Cancel", null).show();
     }
 
@@ -1699,7 +2150,7 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void iconsMenu() {
-        final String[] cats = {"Electrical and units", "Arrows", "Math", "Currency", "Shapes", "Icons"};
+        final String[] cats = {"Electrical and units", "Arrows", "Math", "Currency", "Shapes", "Icons", "All icons (grid, 500+)"};
         final String[][] sets = {
                 {"\u26A1", "\u03A9", "\u00B5", "\u00B0C", "\u2248", "\u223F", "\u23DA", "kV", "kW", "MW", "kVA", "MVA", "Hz", "A", "\u2300", "\u2264", "\u2265", "\u00B1"},
                 {"\u2190", "\u2191", "\u2192", "\u2193", "\u2194", "\u2195", "\u21D2", "\u21D0", "\u21D4", "\u21BB", "\u21BA", "\u27A4", "\u2B06", "\u2B07"},
@@ -1708,8 +2159,13 @@ public class WordActivity extends AppCompatActivity {
                 {"\u25A0", "\u25A1", "\u25CF", "\u25CB", "\u25B2", "\u25B3", "\u25BC", "\u25C6", "\u25C7", "\u2605", "\u2606", "\u2665", "\u2660", "\u2663", "\u2666"},
                 {"\u2714", "\u2718", "\u2713", "\u2717", "\u26A0", "\u2699", "\u2709", "\u260E", "\u2602", "\u2600", "\u2601", "\u2702", "\u2708", "\u270F", "\u2753", "\u2757", "\uD83D\uDD0C", "\uD83D\uDCA1", "\uD83D\uDD27", "\uD83D\uDCDE", "\uD83D\uDCC5", "\uD83D\uDD52", "\uD83C\uDFED", "\uD83D\uDD25", "\uD83D\uDCA7", "\uD83D\uDEA7"}
         };
-        new AlertDialog.Builder(this).setTitle("Symbols and icons").setItems(cats, (d, w) ->
-                new AlertDialog.Builder(this).setTitle(cats[w]).setItems(sets[w], (d2, k) -> insertText(sets[w][k])).show()).show();
+        new AlertDialog.Builder(this).setTitle("Symbols and icons").setItems(cats, (d, w) -> {
+            if (w == 6) {
+                iconGrid();
+                return;
+            }
+            new AlertDialog.Builder(this).setTitle(cats[w]).setItems(sets[w], (d2, k) -> insertText(sets[w][k])).show();
+        }).show();
     }
 
     // ----------------------------------------------------------------- ribbon
@@ -1770,16 +2226,25 @@ public class WordActivity extends AppCompatActivity {
         insert.button("Table…", this::insertTableDialog);
         insert.button("Quick tables", this::quickTables);
         insert.button("Text to table", this::convertToTable);
+        insert.button("Draw table", this::drawTable);
         insert.button("Table tools", this::tableTools);
         insert.separator();
         insert.button("Picture", () -> pickImageLauncher.launch("image/*"));
         insert.button("Picture size", this::pictureSize);
         insert.button("Shapes", this::chooseShape);
         insert.button("Icons", this::iconsMenu);
+        insert.button("Chart", this::chartDialog);
+        insert.button("SmartArt", this::smartArtDialog);
+        insert.button("WordArt", this::wordArtDialog);
         insert.separator();
         insert.button("Hyperlink", this::hyperlinkDialog);
         insert.button("Open link", this::openLink);
         insert.button("Remove link", this::removeLink);
+        insert.button("Bookmark", this::bookmarkMenu);
+        insert.button("Cross-reference", this::crossReference);
+        insert.separator();
+        insert.button("New comment", this::newComment);
+        insert.button("Comments", this::showComments);
         insert.separator();
         insert.button("Header & footer", this::headerFooterDialog);
         insert.button("Page number", this::quickPageNumber);

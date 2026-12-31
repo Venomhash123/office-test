@@ -39,6 +39,7 @@ public class DocxReader {
     private final Map<String, Style> styles = new HashMap<>();
     private Map<String, byte[]> files = new HashMap<>();
     private final Map<String, String[]> relMap = new HashMap<>(); // id -> {target, "External"|""}
+    private final Map<String, String> commentText = new HashMap<>();
     private int tableCounter;
     private int imageBytes;
 
@@ -76,6 +77,25 @@ public class DocxReader {
         relMap.clear();
         tableCounter = 0;
         imageBytes = 0;
+        commentText.clear();
+        byte[] cmXml = files.get("word/comments.xml");
+        if (cmXml != null) {
+            try {
+                NodeList cl = parse(cmXml).getElementsByTagName("w:comment");
+                for (int i = 0; i < cl.getLength(); i++) {
+                    Element ce = (Element) cl.item(i);
+                    StringBuilder ct = new StringBuilder();
+                    NodeList cps = ce.getElementsByTagName("w:p");
+                    for (int k = 0; k < cps.getLength(); k++) {
+                        if (k > 0) ct.append('\n');
+                        ct.append(cps.item(k).getTextContent());
+                    }
+                    if (ct.length() > 0) commentText.put(ce.getAttribute("w:id"), ct.toString());
+                }
+            } catch (IOException ignored) {
+                // comments are skipped
+            }
+        }
         byte[] relXml = files.get("word/_rels/document.xml.rels");
         if (relXml != null) {
             try {
@@ -131,9 +151,10 @@ public class DocxReader {
         while ((e = zip.getNextEntry()) != null) {
             String name = e.getName();
             boolean media = name.startsWith("word/media/");
+            boolean cm = name.equals("word/comments.xml");
             if (e.isDirectory() || !(name.equals("word/document.xml") || name.equals("word/styles.xml")
                     || name.equals("word/vbaProject.bin") || name.equals("[Content_Types].xml") || name.equals("word/_rels/document.xml.rels")
-                    || media || (name.startsWith("word/header") && name.endsWith(".xml")) || (name.startsWith("word/footer") && name.endsWith(".xml")))) continue;
+                    || media || cm || (name.startsWith("word/header") && name.endsWith(".xml")) || (name.startsWith("word/footer") && name.endsWith(".xml")))) continue;
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[16384];
             int n;
@@ -319,6 +340,32 @@ public class DocxReader {
         }
     }
 
+    /** state: {bookmark name, comment id, bookmark id}; records the state in force at every w:r. */
+    private void collectMarks(Node n, String[] st, java.util.IdentityHashMap<Element, String[]> out) {
+        for (Node c = n.getFirstChild(); c != null; c = c.getNextSibling()) {
+            if (c.getNodeType() != Node.ELEMENT_NODE) continue;
+            Element e = (Element) c;
+            String nm = e.getNodeName();
+            if (nm.equals("w:bookmarkStart")) {
+                String name = e.getAttribute("w:name");
+                if (!name.isEmpty() && !name.startsWith("_")) {
+                    st[0] = name;
+                    st[2] = e.getAttribute("w:id");
+                }
+            } else if (nm.equals("w:bookmarkEnd")) {
+                if (e.getAttribute("w:id").equals(st[2])) st[0] = null;
+            } else if (nm.equals("w:commentRangeStart")) {
+                st[1] = e.getAttribute("w:id");
+            } else if (nm.equals("w:commentRangeEnd")) {
+                if (e.getAttribute("w:id").equals(st[1])) st[1] = null;
+            } else if (nm.equals("w:r")) {
+                if (st[0] != null || st[1] != null) out.put(e, new String[]{st[0], st[1]});
+            } else {
+                collectMarks(e, st, out);
+            }
+        }
+    }
+
     private void readParagraph(Element p, DocModel model, Object unused) {
         DocModel.Para para = new DocModel.Para();
         Style pstyle = new Style();
@@ -369,10 +416,17 @@ public class DocxReader {
         model.paras.add(para);
         DocModel.Para current = para;
 
+        java.util.IdentityHashMap<Element, String[]> marks = new java.util.IdentityHashMap<>();
+        collectMarks(p, new String[]{null, null, null}, marks);
         NodeList runs = p.getElementsByTagName("w:r");
         for (int i = 0; i < runs.getLength(); i++) {
             Element r = (Element) runs.item(i);
             DocModel.Run base = new DocModel.Run();
+            String[] mk = marks.get(r);
+            if (mk != null) {
+                base.bookmark = mk[0];
+                if (mk[1] != null) base.comment = commentText.get(mk[1]);
+            }
             Node par = r.getParentNode();
             if (par != null && par.getNodeName().equals("w:hyperlink")) {
                 Element h = (Element) par;

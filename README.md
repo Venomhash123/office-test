@@ -295,3 +295,10 @@ Underline styles (double, dotted, dashed, wavy, thick) are drawn by the editor a
 ### Word: Insert tab
 Real tables (docx round trip: rows, columns, widths), Insert table dialog, quick tables (15-feeder report, list, schedule, shift log), text to table, table tools (rows, columns, column width), pictures (png/jpeg/gif, resized for the phone, saved in the file), shapes (drawn as pictures), hyperlinks (http, https, mailto, tel), page break, blank page, cover page, header, footer and page number (saved in .docx, printed in the PDF export), text box (bordered paragraph), drop cap, equations as text, symbols and icons.
 Table cells are one line each (text that is longer than the cell pushes into the next column). Picture, table and link formatting is kept in .docx; other formats keep the text only.
+
+## Word: limits fixed (Insert tab, round 2)
+- Tables, pictures, hyperlinks, strike, sub/superscript and page breaks now also read and write in HTML, MHT, EPUB, ODT, RTF and Word 2003 XML (not only docx).
+- Bookmarks, cross-references (internal links; Open link jumps) and comments (docx comments.xml) added. Other formats keep the text but not bookmarks/comments.
+- Chart (column, bar, line, pie from a table or selected lines), SmartArt (process, list, cycle, hierarchy) and WordArt are drawn with Canvas and inserted as pictures (not editable objects).
+- Draw table (drag a rectangle, swipe lines), table Auto-fit columns, icon grid from the phone's own fonts (hundreds of symbols/emoji), header and footer shown above/below the editor.
+- Real limits that stay: paragraph Justify is not drawn in the editor (EditText, API 24), Select similar picks one range, no object selection; Word/Excel compatibility is checked with LibreOffice only.

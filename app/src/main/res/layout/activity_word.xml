@@ -28,6 +28,19 @@
         android:layout_height="wrap_content"
         android:background="#F8F9FA" />
 
+    <TextView
+        android:id="@+id/hdrBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:layout_marginEnd="8dp"
+        android:background="#F1F3F4"
+        android:gravity="start"
+        android:padding="4dp"
+        android:textColor="#5F6368"
+        android:textSize="11sp"
+        android:visibility="gone" />
+
     <com.officelite.app.word.RichEditText
         android:id="@+id/editor"
         android:layout_width="match_parent"
@@ -42,6 +55,19 @@
         android:scrollbars="vertical"
         android:textColor="#000000"
         android:textColorHint="#9AA0A6" />
+
+    <TextView
+        android:id="@+id/ftrBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:layout_marginEnd="8dp"
+        android:background="#F1F3F4"
+        android:gravity="start"
+        android:padding="4dp"
+        android:textColor="#5F6368"
+        android:textSize="11sp"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/statusText"

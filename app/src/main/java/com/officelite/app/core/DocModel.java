@@ -22,6 +22,10 @@ public class DocModel {
         public boolean strike;
         /** Hyperlink target (http, https, mailto, tel or #bookmark); null for none. */
         public String link;
+        /** Bookmark name that covers this run (docx w:bookmarkStart); null for none. */
+        public String bookmark;
+        /** Review comment attached to this run; null for none. */
+        public String comment;
         /** Underline kind when underline is set: 0 single, 1 double, 2 dotted, 3 dashed, 4 wavy, 5 thick. */
         public int ulStyle;
         /** 1 superscript, -1 subscript, 0 normal. */
@@ -36,7 +40,7 @@ public class DocModel {
 
         public boolean sameStyle(Run o) {
             return bold == o.bold && italic == o.italic && underline == o.underline
-                    && java.util.Objects.equals(link, o.link) && ulStyle == o.ulStyle && strike == o.strike && script == o.script
+                    && java.util.Objects.equals(link, o.link) && java.util.Objects.equals(bookmark, o.bookmark) && java.util.Objects.equals(comment, o.comment) && ulStyle == o.ulStyle && strike == o.strike && script == o.script
                     && sizePt == o.sizePt && color == o.color && highlight == o.highlight
                     && (font == null ? o.font == null : font.equals(o.font));
         }
@@ -53,6 +57,8 @@ public class DocModel {
             r.strike = strike;
             r.ulStyle = ulStyle;
             r.link = link;
+            r.bookmark = bookmark;
+            r.comment = comment;
             r.script = script;
             return r;
         }

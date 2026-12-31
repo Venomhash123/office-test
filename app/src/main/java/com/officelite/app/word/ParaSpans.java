@@ -276,4 +276,32 @@ final class ParaSpans {
             // opened from the "Open link" button
         }
     }
+
+    /** Marks the extent of a bookmark; draws nothing. */
+    static final class Mark extends android.text.style.CharacterStyle {
+        final String name;
+
+        Mark(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint tp) {
+            // invisible marker
+        }
+    }
+
+    /** A review comment: the commented text gets a light amber background. */
+    static final class Note extends android.text.style.CharacterStyle implements android.text.style.UpdateAppearance {
+        final String text;
+
+        Note(String text) {
+            this.text = text;
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint tp) {
+            tp.bgColor = 0x66FFD54F;
+        }
+    }
 }

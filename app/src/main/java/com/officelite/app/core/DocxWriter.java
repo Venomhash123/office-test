@@ -30,7 +30,8 @@ public class DocxWriter {
     private final java.util.List<byte[]> media = new java.util.ArrayList<>();
     private final java.util.List<String> mediaNames = new java.util.ArrayList<>();
     private final java.util.Set<String> mediaExts = new java.util.LinkedHashSet<>();
-    private int linkCount, imageCount;
+    private int linkCount, imageCount, bmCount;
+    private final java.util.List<String> comments = new java.util.ArrayList<>();
 
     private static final String REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 
@@ -41,6 +42,8 @@ public class DocxWriter {
         mediaExts.clear();
         linkCount = 0;
         imageCount = 0;
+        bmCount = 0;
+        comments.clear();
         boolean macro = (variant.equals("docm") || variant.equals("dotm")) && doc.vba != null;
         String body = documentXml(doc);
         boolean hasHeader = doc.header != null && !doc.header.isEmpty() || doc.pageNumber == 3;
@@ -48,6 +51,7 @@ public class DocxWriter {
         StringBuilder rl = new StringBuilder();
         rl.append("<Relationship Id=\"rId1\" Type=\"").append(REL).append("styles\" Target=\"styles.xml\"/>");
         if (macro) rl.append("<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>");
+        if (!comments.isEmpty()) rl.append("<Relationship Id=\"rIdCmt\" Type=\"").append(REL).append("comments\" Target=\"comments.xml\"/>");
         if (hasHeader) rl.append("<Relationship Id=\"rIdHdr\" Type=\"").append(REL).append("header\" Target=\"header1.xml\"/>");
         if (hasFooter) rl.append("<Relationship Id=\"rIdFtr\" Type=\"").append(REL).append("footer\" Target=\"footer1.xml\"/>");
         for (String[] r : rels) {
@@ -67,6 +71,7 @@ public class DocxWriter {
         for (String e : mediaExts) ct.append("<Default Extension=\"").append(e).append("\" ContentType=\"image/").append(e.equals("jpg") ? "jpeg" : e).append("\"/>");
         ct.append("<Override PartName=\"/word/document.xml\" ContentType=\"").append(mainType(variant)).append("\"/>")
                 .append("<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>");
+        if (!comments.isEmpty()) ct.append("<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>");
         if (hasHeader) ct.append("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>");
         if (hasFooter) ct.append("<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>");
         ct.append("</Types>");
@@ -100,6 +105,19 @@ public class DocxWriter {
                 + "<w:pPrDefault><w:pPr><w:spacing w:after=\"120\" w:line=\"264\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
                 + "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
                 + styleDefs() + "</w:styles>");
+        if (!comments.isEmpty()) {
+            StringBuilder cx = new StringBuilder(HEAD + "<w:comments xmlns:w=\"" + W + "\">");
+            for (int i = 0; i < comments.size(); i++) {
+                cx.append("<w:comment w:id=\"").append(i).append("\" w:author=\"OfficeLite\" w:initials=\"OL\">");
+                for (String line : comments.get(i).split("\n", -1)) {
+                    cx.append("<w:p><w:r>");
+                    appendText(cx, line);
+                    cx.append("</w:r></w:p>");
+                }
+                cx.append("</w:comment>");
+            }
+            put(zip, "word/comments.xml", cx.append("</w:comments>").toString());
+        }
         put(zip, "word/document.xml", body);
         zip.finish();
     }
@@ -265,8 +283,28 @@ public class DocxWriter {
         if (jc != null) pp.append("<w:jc w:val=\"").append(jc).append("\"/>");
         if (pp.length() > 0) sb.append("<w:pPr>").append(pp).append("</w:pPr>");
         if (p.image != null && p.image.data != null) appendImage(sb, p.image);
+        String openBm = null;
+        int openBmId = 0, openCm = -1;
+        String openCmText = null;
         for (DocModel.Run r : p.runs) {
             if (r.text.isEmpty()) continue;
+            if (!java.util.Objects.equals(openBm, r.bookmark)) {
+                if (openBm != null) sb.append("<w:bookmarkEnd w:id=\"").append(openBmId).append("\"/>");
+                openBm = r.bookmark;
+                if (openBm != null) {
+                    openBmId = ++bmCount;
+                    sb.append("<w:bookmarkStart w:id=\"").append(openBmId).append("\" w:name=\"").append(XlsxWriter.xml(openBm)).append("\"/>");
+                }
+            }
+            if (!java.util.Objects.equals(openCmText, r.comment)) {
+                if (openCmText != null) sb.append("<w:commentRangeEnd w:id=\"").append(openCm).append("\"/><w:r><w:commentReference w:id=\"").append(openCm).append("\"/></w:r>");
+                openCmText = r.comment;
+                if (openCmText != null) {
+                    openCm = comments.size();
+                    comments.add(openCmText);
+                    sb.append("<w:commentRangeStart w:id=\"").append(openCm).append("\"/>");
+                }
+            }
             String linkId = null;
             if (r.link != null && !r.link.isEmpty()) {
                 if (r.link.startsWith("#")) {
@@ -300,6 +338,8 @@ public class DocxWriter {
             sb.append("</w:r>");
             if (r.link != null && !r.link.isEmpty()) sb.append("</w:hyperlink>");
         }
+        if (openBm != null) sb.append("<w:bookmarkEnd w:id=\"").append(openBmId).append("\"/>");
+        if (openCmText != null) sb.append("<w:commentRangeEnd w:id=\"").append(openCm).append("\"/><w:r><w:commentReference w:id=\"").append(openCm).append("\"/></w:r>");
         sb.append("</w:p>");
     }
 

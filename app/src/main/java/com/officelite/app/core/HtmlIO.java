@@ -86,6 +86,17 @@ public final class HtmlIO {
         int align = -1;
         boolean list, ordered;
         int counter;
+        int tableId;
+    }
+
+    private static boolean inCell(List<Frame> st) {
+        for (Frame f : st) if (f.tag.equals("td") || f.tag.equals("th")) return true;
+        return false;
+    }
+
+    private static int tableOf(List<Frame> st) {
+        for (int k = st.size() - 1; k >= 0; k--) if (st.get(k).tableId > 0) return st.get(k).tableId;
+        return 0;
     }
 
     /** Charset named in a meta tag, or null. */
@@ -101,6 +112,10 @@ public final class HtmlIO {
     }
 
     public static DocModel read(byte[] bytes) {
+        return read(bytes, null);
+    }
+
+    public static DocModel read(byte[] bytes, Map<String, byte[]> resources) {
         String cs = declaredCharset(bytes);
         String text;
         if (cs != null && !cs.equals("utf-8")) {
@@ -112,7 +127,7 @@ public final class HtmlIO {
         } else {
             text = TxtIO.decode(bytes);
         }
-        return fromHtml(text);
+        return fromHtml(text, resources);
     }
 
     private static boolean isBlock(String t) {
@@ -127,6 +142,11 @@ public final class HtmlIO {
     }
 
     public static DocModel fromHtml(String html) {
+        return fromHtml(html, null);
+    }
+
+    public static DocModel fromHtml(String html, Map<String, byte[]> resources) {
+        int tableCounter = 0;
         DocBuilder d = new DocBuilder();
         List<Frame> st = new ArrayList<>();
         Frame root = new Frame();
@@ -191,8 +211,9 @@ public final class HtmlIO {
                     }
                     if (isBlock(tag) || tag.equals("td") || tag.equals("th")) {
                         if (tag.equals("pre")) pre = false;
-                        if (!tag.equals("table") || true) {
-                            if (!tag.equals("td") && !tag.equals("th")) d.closePara();
+                        if (!tag.equals("td") && !tag.equals("th")) {
+                            if (!inCell(st) || tag.equals("tr") || tag.equals("table")) d.closePara();
+                            else if (d.cur != null && !d.cur.runs.isEmpty() && !endsWithSpace(d.cur)) d.text(" ", null);
                         }
                     }
                     needSpace = false;
@@ -211,6 +232,29 @@ public final class HtmlIO {
                     continue;
                 }
                 if (tag.equals("img")) {
+                    String src = at.get("src");
+                    byte[] data = null;
+                    if (src != null) {
+                        String s2 = unescape(src).trim();
+                        if (s2.regionMatches(true, 0, "data:image", 0, 10)) {
+                            int comma = s2.indexOf(',');
+                            if (comma > 0 && s2.substring(0, comma).toLowerCase(Locale.ROOT).contains("base64")) data = MhtIO.b64(s2.substring(comma + 1));
+                        } else if (resources != null) {
+                            data = lookup(resources, s2);
+                        }
+                    }
+                    DocModel.Image im = null;
+                    if (data != null && !inCell(st)) {
+                        int wp = pxToPt(at.get("width")), hp = pxToPt(at.get("height"));
+                        im = ImageInfo.toImage(data, wp, hp);
+                    }
+                    if (im != null) {
+                        d.closePara();
+                        DocModel.Para ip = d.para(DocModel.LEFT);
+                        ip.image = im;
+                        d.closePara();
+                        continue;
+                    }
                     String alt = at.get("alt");
                     if (alt != null && !alt.isEmpty()) d.text("[" + unescape(alt) + "]", st.get(st.size() - 1).style);
                     continue;
@@ -226,6 +270,19 @@ public final class HtmlIO {
                     case "b": case "strong": f.style.bold = true; break;
                     case "i": case "em": case "cite": case "dfn": case "var": f.style.italic = true; break;
                     case "u": case "ins": f.style.underline = true; break;
+                    case "s": case "strike": case "del": f.style.strike = true; break;
+                    case "sub": f.style.script = -1; break;
+                    case "sup": f.style.script = 1; break;
+                    case "a": {
+                        String href = at.get("href");
+                        if (href != null) {
+                            String h = unescape(href).trim();
+                            String lh = h.toLowerCase(Locale.ROOT);
+                            if (lh.startsWith("http://") || lh.startsWith("https://") || lh.startsWith("mailto:") || lh.startsWith("tel:") || lh.startsWith("#")) f.style.link = h;
+                        }
+                        break;
+                    }
+                    case "table": f.tableId = ++tableCounter; break;
                     case "mark": f.style.highlight = 0xFFFF00; break;
                     case "code": case "tt": case "kbd": case "samp": f.style.font = "Courier New"; break;
                     case "h1": f.style.bold = true; f.style.sizePt = 24; blockSize = 1; break;
@@ -266,7 +323,16 @@ public final class HtmlIO {
                     st.remove(st.size() - 1);
                     continue;
                 }
-                if (isBlock(tag)) {
+                String stl0 = at.get("style");
+                if (stl0 != null && stl0.toLowerCase(Locale.ROOT).replace(" ", "").contains("page-break-before:always") && !inCell(st)) {
+                    d.closePara();
+                    d.para(DocModel.LEFT).pageBreak = true;
+                    d.closePara();
+                }
+                boolean cellInner = inCell(st.subList(0, st.size() - 1)) && !tag.equals("td") && !tag.equals("th") && !tag.equals("tr") && !tag.equals("table");
+                if (cellInner && isBlock(tag)) {
+                    if (d.cur != null && !d.cur.runs.isEmpty() && !endsWithSpace(d.cur)) d.text(" ", null);
+                } else if (isBlock(tag)) {
                     if (tag.equals("li")) {
                         Frame list = null;
                         for (int k = st.size() - 2; k > 0; k--) if (st.get(k).list) { list = st.get(k); break; }
@@ -284,12 +350,20 @@ public final class HtmlIO {
                     } else if (tag.equals("tr")) {
                         d.closePara();
                         d.para(DocModel.LEFT);
+                        d.cur.tableId = tableOf(st);
                     } else {
                         d.closePara();
                         d.para(f.align < 0 ? DocModel.LEFT : f.align);
                     }
                 }
-                if ((tag.equals("td") || tag.equals("th")) && d.cur != null && !d.cur.runs.isEmpty()) d.text("\t", null);
+                if (tag.equals("td") || tag.equals("th")) {
+                    for (int k = st.size() - 2; k >= 0; k--) {
+                        if (st.get(k).tag.equals("tr")) {
+                            if (st.get(k).counter++ > 0 && d.cur != null) d.text("\t", null);
+                            break;
+                        }
+                    }
+                }
                 needSpace = false;
                 continue;
             }
@@ -323,8 +397,56 @@ public final class HtmlIO {
         }
         // drop trailing empty paragraphs created by closing tags
         DocModel m = d.done();
-        while (m.paras.size() > 1 && m.paras.get(m.paras.size() - 1).runs.isEmpty()) m.paras.remove(m.paras.size() - 1);
+        tidy(m);
         return m;
+    }
+
+    private static boolean special(DocModel.Para p) {
+        return p.tableId > 0 || p.pageBreak || p.image != null;
+    }
+
+    /** Drops empty paragraphs that only come from block tags around tables, pictures and page breaks (and leading/trailing ones). */
+    static void tidy(DocModel m) {
+        java.util.List<DocModel.Para> ps = m.paras;
+        for (int i = ps.size() - 1; i >= 0; i--) {
+            DocModel.Para p = ps.get(i);
+            if (special(p) || !p.runs.isEmpty() || ps.size() == 1) continue;
+            boolean prevSpecial = i > 0 && special(ps.get(i - 1)), nextSpecial = i + 1 < ps.size() && special(ps.get(i + 1));
+            if (i == 0 || i == ps.size() - 1 || prevSpecial || nextSpecial) ps.remove(i);
+        }
+        if (ps.isEmpty()) ps.add(new DocModel.Para());
+    }
+
+    /** Finds an embedded picture by exact name, cid: id or file name. */
+    static byte[] lookup(Map<String, byte[]> res, String src) {
+        byte[] d = res.get(src);
+        if (d == null) d = res.get(src.replace("cid:", ""));
+        if (d == null) d = res.get("cid:" + src);
+        if (d == null) {
+            String base = baseName(src);
+            for (Map.Entry<String, byte[]> e : res.entrySet()) {
+                if (!base.isEmpty() && baseName(e.getKey()).equals(base)) return e.getValue();
+            }
+        }
+        return d;
+    }
+
+    private static String baseName(String s) {
+        int q = s.indexOf('?');
+        if (q >= 0) s = s.substring(0, q);
+        int k = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        return k >= 0 ? s.substring(k + 1) : s;
+    }
+
+    private static int pxToPt(String v) {
+        if (v == null) return 0;
+        try {
+            String t = v.trim().toLowerCase(Locale.ROOT).replace("px", "");
+            if (t.endsWith("%")) return 0;
+            return Math.round(Float.parseFloat(t) * 0.75f);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static boolean endsWithSpace(DocModel.Para p) {
@@ -409,7 +531,16 @@ public final class HtmlIO {
         if (fs != null) f.style.italic = fs.toLowerCase(Locale.ROOT).startsWith("italic") || fs.toLowerCase(Locale.ROOT).startsWith("oblique");
         String td = d.get("text-decoration");
         if (td == null) td = d.get("text-decoration-line");
-        if (td != null) f.style.underline = td.toLowerCase(Locale.ROOT).contains("underline");
+        if (td != null) {
+            f.style.underline = td.toLowerCase(Locale.ROOT).contains("underline");
+            if (td.toLowerCase(Locale.ROOT).contains("line-through")) f.style.strike = true;
+        }
+        String va = d.get("vertical-align");
+        if (va != null) {
+            String lv = va.toLowerCase(Locale.ROOT);
+            if (lv.equals("super")) f.style.script = 1;
+            else if (lv.equals("sub")) f.style.script = -1;
+        }
         int col = Css.color(d.get("color"));
         if (col >= 0) f.style.color = col;
         int bg = Css.color(d.get("background-color"));
@@ -427,6 +558,11 @@ public final class HtmlIO {
 
     /** A complete HTML page (xhtml = true gives well-formed XHTML for EPUB). */
     public static String write(DocModel m, String title, boolean xhtml) {
+        return write(m, title, xhtml, null);
+    }
+
+    /** images != null collects the pictures as {file name, bytes} and links them as images/NAME instead of data URIs. */
+    public static String write(DocModel m, String title, boolean xhtml, java.util.List<Object[]> images) {
         StringBuilder b = new StringBuilder();
         if (xhtml) {
             b.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n");
@@ -435,42 +571,104 @@ public final class HtmlIO {
         }
         b.append("<head><meta charset=\"utf-8\"/><title>").append(escape(title)).append("</title>")
                 .append("<style>body{font-family:Calibri,Arial,sans-serif;font-size:11pt;line-height:1.35}p{margin:0 0 6pt 0}</style></head>\n<body>\n");
-        body(b, m);
+        body(b, m, images);
         b.append("</body>\n</html>\n");
         return b.toString();
     }
 
-    /** The paragraphs as HTML (no page wrapper). */
+    /** The paragraphs as HTML (no page wrapper): tables, pictures (data URIs), links and page breaks included. */
     public static void body(StringBuilder b, DocModel m) {
-        for (DocModel.Para p : m.paras) {
+        body(b, m, null);
+    }
+
+    public static void body(StringBuilder b, DocModel m, java.util.List<Object[]> images) {
+        java.util.List<DocModel.Para> ps = m.paras;
+        for (int i = 0; i < ps.size(); i++) {
+            DocModel.Para p = ps.get(i);
+            if (p.tableId > 0) {
+                int j = i;
+                while (j < ps.size() && ps.get(j).tableId == p.tableId) j++;
+                b.append("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\" style=\"border-collapse:collapse\">\n");
+                for (int k = i; k < j; k++) {
+                    b.append("<tr>");
+                    for (java.util.List<DocModel.Run> cell : DocxWriter.cells(ps.get(k))) {
+                        b.append("<td>");
+                        DocModel.Para cp = new DocModel.Para();
+                        cp.runs.addAll(cell);
+                        runs(b, cp);
+                        b.append("</td>");
+                    }
+                    b.append("</tr>\n");
+                }
+                b.append("</table>\n");
+                i = j - 1;
+                continue;
+            }
+            if (p.pageBreak) {
+                b.append("<div style=\"page-break-before:always\"></div>\n");
+                continue;
+            }
+            if (p.image != null && p.image.data != null) {
+                String ext = p.image.ext == null ? "png" : p.image.ext.equals("jpg") ? "jpeg" : p.image.ext;
+                b.append("<p");
+                if (p.align != DocModel.LEFT) b.append(" style=\"text-align:").append(p.align == DocModel.CENTER ? "center" : "right").append("\"");
+                b.append("><img alt=\"\" width=\"").append(Math.round(p.image.wPt / 0.75f)).append("\" height=\"").append(Math.round(p.image.hPt / 0.75f))
+                        .append("\" src=\"");
+                if (images != null) {
+                    String fn = "img" + (images.size() + 1) + "." + (ext.equals("jpeg") ? "jpg" : ext);
+                    images.add(new Object[]{fn, p.image.data});
+                    b.append("images/").append(fn);
+                } else {
+                    b.append("data:image/").append(ext).append(";base64,").append(ImageInfo.b64(p.image.data));
+                }
+                b.append("\"/></p>\n");
+                continue;
+            }
+            StringBuilder ps0 = new StringBuilder();
+            if (p.align != DocModel.LEFT) ps0.append("text-align:").append(p.align == DocModel.CENTER ? "center" : p.align == DocModel.RIGHT ? "right" : "justify").append(';');
+            if (p.indentPt > 0) ps0.append("margin-left:").append(p.indentPt).append("pt;");
+            if (p.spacingPct > 0 && p.spacingPct != 100) ps0.append("line-height:").append(p.spacingPct / 100f).append(';');
+            if (p.shade != 0) ps0.append("background-color:#").append(Css.hex(p.shade)).append(';');
+            if (p.border) ps0.append("border:1px solid #000;");
             b.append("<p");
-            if (p.align != DocModel.LEFT) {
-                b.append(" style=\"text-align:").append(p.align == DocModel.CENTER ? "center" : p.align == DocModel.RIGHT ? "right" : "justify").append("\"");
-            }
+            if (ps0.length() > 0) b.append(" style=\"").append(ps0).append("\"");
             b.append(">");
-            boolean any = false;
-            for (DocModel.Run r : p.runs) {
-                if (r.text.isEmpty()) continue;
-                any = true;
-                StringBuilder css = new StringBuilder();
-                if (r.sizePt > 0) css.append("font-size:").append(r.sizePt).append("pt;");
-                if (r.color != 0) css.append("color:#").append(Css.hex(r.color)).append(';');
-                if (r.highlight != 0) css.append("background-color:#").append(Css.hex(r.highlight)).append(';');
-                if (r.font != null && !r.font.isEmpty()) css.append("font-family:'").append(escape(r.font).replace("'", "")).append("';");
-                boolean span = css.length() > 0;
-                if (span) b.append("<span style=\"").append(css).append("\">");
-                if (r.bold) b.append("<b>");
-                if (r.italic) b.append("<i>");
-                if (r.underline) b.append("<u>");
-                String t = escape(r.text).replace("\t", "&#9;");
-                b.append(t.replace("  ", " &#160;"));
-                if (r.underline) b.append("</u>");
-                if (r.italic) b.append("</i>");
-                if (r.bold) b.append("</b>");
-                if (span) b.append("</span>");
-            }
-            if (!any) b.append("&#160;");
+            runs(b, p);
             b.append("</p>\n");
         }
+    }
+
+    private static void runs(StringBuilder b, DocModel.Para p) {
+        boolean any = false;
+        for (DocModel.Run r : p.runs) {
+            if (r.text.isEmpty()) continue;
+            any = true;
+            StringBuilder css = new StringBuilder();
+            if (r.sizePt > 0) css.append("font-size:").append(r.sizePt).append("pt;");
+            if (r.color != 0) css.append("color:#").append(Css.hex(r.color)).append(';');
+            if (r.highlight != 0) css.append("background-color:#").append(Css.hex(r.highlight)).append(';');
+            if (r.font != null && !r.font.isEmpty()) css.append("font-family:'").append(escape(r.font).replace("'", "")).append("';");
+            boolean span = css.length() > 0;
+            boolean link = r.link != null && !r.link.isEmpty();
+            if (link) b.append("<a href=\"").append(escape(r.link)).append("\">");
+            if (span) b.append("<span style=\"").append(css).append("\">");
+            if (r.bold) b.append("<b>");
+            if (r.italic) b.append("<i>");
+            if (r.underline) b.append("<u>");
+            if (r.strike) b.append("<s>");
+            if (r.script > 0) b.append("<sup>");
+            if (r.script < 0) b.append("<sub>");
+            String t = escape(r.text).replace("\t", "&#9;");
+            b.append(t.replace("  ", " &#160;"));
+            if (r.script < 0) b.append("</sub>");
+            if (r.script > 0) b.append("</sup>");
+            if (r.strike) b.append("</s>");
+            if (r.underline) b.append("</u>");
+            if (r.italic) b.append("</i>");
+            if (r.bold) b.append("</b>");
+            if (span) b.append("</span>");
+            if (link) b.append("</a>");
+        }
+        if (!any) b.append("&#160;");
     }
 }

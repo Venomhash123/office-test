@@ -72,7 +72,7 @@ public final class EpubIO {
             ZipEntry e;
             while ((e = z.getNextEntry()) != null) {
                 String n = e.getName().toLowerCase();
-                if (e.isDirectory() || !(n.endsWith(".xml") || n.endsWith(".opf") || n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm") || n.endsWith(".ncx"))) continue;
+                if (e.isDirectory() || !(n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".gif") || n.endsWith(".xml") || n.endsWith(".opf") || n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm") || n.endsWith(".ncx"))) continue;
                 ByteArrayOutputStream o = new ByteArrayOutputStream();
                 byte[] buf = new byte[16384];
                 int k;
@@ -118,12 +118,21 @@ public final class EpubIO {
             String path = manifest.get(((Element) spine.item(i)).getAttribute("idref"));
             byte[] ch = path == null ? null : files.get(path);
             if (ch == null) continue;
-            DocModel c = HtmlIO.read(ch);
+            DocModel c = HtmlIO.read(ch, images(files));
             result.paras.addAll(c.paras);
             result.paras.add(new DocModel.Para());
         }
         if (result.paras.isEmpty()) result.paras.add(new DocModel.Para());
         return result;
+    }
+
+    private static java.util.Map<String, byte[]> images(java.util.Map<String, byte[]> files) {
+        java.util.Map<String, byte[]> res = new java.util.HashMap<>();
+        for (java.util.Map.Entry<String, byte[]> e : files.entrySet()) {
+            String k = e.getKey().toLowerCase(java.util.Locale.ROOT);
+            if (k.endsWith(".png") || k.endsWith(".jpg") || k.endsWith(".jpeg") || k.endsWith(".gif")) res.put(e.getKey(), e.getValue());
+        }
+        return res;
     }
 
     private static void stored(ZipOutputStream z, String name, byte[] data) throws IOException {
@@ -148,6 +157,14 @@ public final class EpubIO {
     public static void write(DocModel m, String title, OutputStream out) throws IOException {
         String id = "urn:uuid:" + java.util.UUID.nameUUIDFromBytes((title + m.plainText().length()).getBytes(StandardCharsets.UTF_8));
         String t = HtmlIO.escape(title);
+        java.util.List<Object[]> imgs = new java.util.ArrayList<>();
+        String chapter = HtmlIO.write(m, title, true, imgs);
+        StringBuilder imgItems = new StringBuilder();
+        for (int i = 0; i < imgs.size(); i++) {
+            String fn = (String) imgs.get(i)[0];
+            String mt = fn.endsWith(".png") ? "image/png" : fn.endsWith(".gif") ? "image/gif" : "image/jpeg";
+            imgItems.append("<item id=\"i").append(i + 1).append("\" href=\"images/").append(fn).append("\" media-type=\"").append(mt).append("\"/>");
+        }
         ZipOutputStream z = new ZipOutputStream(out);
         stored(z, "mimetype", "application/epub+zip".getBytes(StandardCharsets.US_ASCII));
         put(z, "META-INF/container.xml", "<?xml version=\"1.0\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
@@ -157,13 +174,18 @@ public final class EpubIO {
                 + "<meta property=\"dcterms:modified\">2000-01-01T00:00:00Z</meta></metadata><manifest>"
                 + "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>"
                 + "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>"
-                + "<item id=\"c1\" href=\"chapter1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine toc=\"ncx\"><itemref idref=\"c1\"/></spine></package>");
+                + "<item id=\"c1\" href=\"chapter1.xhtml\" media-type=\"application/xhtml+xml\"/>" + imgItems + "</manifest><spine toc=\"ncx\"><itemref idref=\"c1\"/></spine></package>");
         put(z, "OEBPS/nav.xhtml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>" + t
                 + "</title></head><body><nav epub:type=\"toc\"><ol><li><a href=\"chapter1.xhtml\">" + t + "</a></li></ol></nav></body></html>");
         put(z, "OEBPS/toc.ncx", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head><meta name=\"dtb:uid\" content=\"" + id
                 + "\"/></head><docTitle><text>" + t + "</text></docTitle><navMap><navPoint id=\"n1\" playOrder=\"1\"><navLabel><text>" + t
                 + "</text></navLabel><content src=\"chapter1.xhtml\"/></navPoint></navMap></ncx>");
-        put(z, "OEBPS/chapter1.xhtml", HtmlIO.write(m, title, true));
+        put(z, "OEBPS/chapter1.xhtml", chapter);
+        for (Object[] im : imgs) {
+            z.putNextEntry(new ZipEntry("OEBPS/images/" + im[0]));
+            z.write((byte[]) im[1]);
+            z.closeEntry();
+        }
         z.finish();
     }
 }
