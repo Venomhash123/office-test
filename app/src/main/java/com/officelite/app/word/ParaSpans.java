@@ -34,14 +34,21 @@ final class ParaSpans {
     /** Left indent in points (1 pt = SCALE dp, like font sizes). */
     static final class Indent implements LeadingMarginSpan {
         final int pt;
+        /** First-line offset: positive indents the first line, negative hangs it. */
+        final int firstPt;
 
         Indent(int pt) {
+            this(pt, 0);
+        }
+
+        Indent(int pt, int firstPt) {
             this.pt = pt;
+            this.firstPt = firstPt;
         }
 
         @Override
         public int getLeadingMargin(boolean first) {
-            return Math.round(pt * unit());
+            return Math.max(0, Math.round((pt + (first ? firstPt : 0)) * unit()));
         }
 
         @Override
@@ -302,6 +309,42 @@ final class ParaSpans {
         @Override
         public void updateDrawState(android.text.TextPaint tp) {
             tp.bgColor = 0x66FFD54F;
+        }
+    }
+
+    /** Right indent (kept in the file and used for PDF; the editor itself cannot draw a right margin). */
+    static final class RightIndent implements android.text.style.ParagraphStyle {
+        final int pt;
+
+        RightIndent(int pt) {
+            this.pt = pt;
+        }
+    }
+
+    /** Space before the first line and after the last line of a paragraph (points; -1 = default). */
+    static final class Gap implements LineHeightSpan {
+        final int before, after;
+
+        Gap(int before, int after) {
+            this.before = before;
+            this.after = after;
+        }
+
+        @Override
+        public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight, android.graphics.Paint.FontMetricsInt fm) {
+            if (!(text instanceof android.text.Spanned)) return;
+            android.text.Spanned sp = (android.text.Spanned) text;
+            int ss = sp.getSpanStart(this), se = sp.getSpanEnd(this);
+            if (before > 0 && start <= ss) {
+                int b = Math.round(before * unit());
+                fm.ascent -= b;
+                fm.top -= b;
+            }
+            if (after > 0 && end >= se) {
+                int a = Math.round(after * unit());
+                fm.descent += a;
+                fm.bottom += a;
+            }
         }
     }
 }

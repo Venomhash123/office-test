@@ -128,6 +128,7 @@ public class DocxReader {
             }
         }
         if (model.paras.isEmpty()) model.paras.add(new DocModel.Para());
+        readPageSetup(d, model);
         readHeaderFooter(d, model);
         return model;
     }
@@ -151,7 +152,7 @@ public class DocxReader {
         while ((e = zip.getNextEntry()) != null) {
             String name = e.getName();
             boolean media = name.startsWith("word/media/");
-            boolean cm = name.equals("word/comments.xml");
+            boolean cm = name.equals("word/comments.xml") || name.equals("word/settings.xml");
             if (e.isDirectory() || !(name.equals("word/document.xml") || name.equals("word/styles.xml")
                     || name.equals("word/vbaProject.bin") || name.equals("[Content_Types].xml") || name.equals("word/_rels/document.xml.rels")
                     || media || cm || (name.startsWith("word/header") && name.endsWith(".xml")) || (name.startsWith("word/footer") && name.endsWith(".xml")))) continue;
@@ -381,6 +382,9 @@ public class DocxReader {
             }
             Element ind = child(ppr, "w:ind");
             if (ind != null) {
+                para.rightPt = Math.max(0, Math.min(500, twips(ind, "w:right", twips(ind, "w:end", 0))));
+                int fl = twips(ind, "w:firstLine", 0), hg = twips(ind, "w:hanging", 0);
+                para.firstPt = Math.max(-300, Math.min(300, hg > 0 ? -hg : fl));
                 String l = ind.getAttribute("w:left").isEmpty() ? ind.getAttribute("w:start") : ind.getAttribute("w:left");
                 try {
                     if (!l.isEmpty()) para.indentPt = Math.max(0, Math.min(500, Integer.parseInt(l.trim()) / 20));
@@ -389,6 +393,12 @@ public class DocxReader {
                 }
             }
             Element spc = child(ppr, "w:spacing");
+            if (spc != null) {
+                para.beforePt = twips(spc, "w:before", -1);
+                para.afterPt = twips(spc, "w:after", -1);
+                if (para.beforePt < 0) para.beforePt = -1;
+                if (para.afterPt < 0) para.afterPt = -1;
+            }
             if (spc != null && !spc.getAttribute("w:line").isEmpty() && (spc.getAttribute("w:lineRule").isEmpty() || spc.getAttribute("w:lineRule").equals("auto"))) {
                 try {
                     para.spacingPct = Math.max(50, Math.min(400, Integer.parseInt(spc.getAttribute("w:line").trim()) * 100 / 240));
@@ -563,6 +573,54 @@ public class DocxReader {
             im.hPt = 150;
         }
         return im;
+    }
+
+    private static int twips(Element e, String attr, int defPt) {
+        String v = e == null ? "" : e.getAttribute(attr);
+        if (v.isEmpty()) return defPt;
+        try {
+            return Math.round(Integer.parseInt(v.trim()) / 20f);
+        } catch (NumberFormatException ex) {
+            return defPt;
+        }
+    }
+
+    private void readPageSetup(Document d, DocModel model) {
+        byte[] set = files.get("word/settings.xml");
+        if (set != null) {
+            try {
+                model.hyphenate = parse(set).getElementsByTagName("w:autoHyphenation").getLength() > 0;
+            } catch (IOException ignored) {
+                // default
+            }
+        }
+        NodeList sects = d.getElementsByTagName("w:sectPr");
+        if (sects.getLength() == 0) return;
+        Element sect = (Element) sects.item(sects.getLength() - 1);
+        Element sz = child(sect, "w:pgSz");
+        if (sz != null) {
+            int w = twips(sz, "w:w", 595), h = twips(sz, "w:h", 842);
+            if (w >= 100 && h >= 100 && w <= 2000 && h <= 2000) {
+                model.pageW = w;
+                model.pageH = h;
+            }
+        }
+        Element mar = child(sect, "w:pgMar");
+        if (mar != null) {
+            model.marginTop = Math.max(0, Math.min(300, twips(mar, "w:top", 72)));
+            model.marginBottom = Math.max(0, Math.min(300, twips(mar, "w:bottom", 72)));
+            model.marginLeft = Math.max(0, Math.min(300, twips(mar, "w:left", 72)));
+            model.marginRight = Math.max(0, Math.min(300, twips(mar, "w:right", 72)));
+        }
+        Element cols = child(sect, "w:cols");
+        if (cols != null && !cols.getAttribute("w:num").isEmpty()) {
+            try {
+                model.columns = Math.max(1, Math.min(4, Integer.parseInt(cols.getAttribute("w:num").trim())));
+            } catch (NumberFormatException ignored) {
+                // one column
+            }
+        }
+        model.lineNumbers = child(sect, "w:lnNumType") != null;
     }
 
     /** Header/footer text of the last section plus a page-number field, if there is one. */

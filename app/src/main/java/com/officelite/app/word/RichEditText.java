@@ -16,6 +16,8 @@ public class RichEditText extends AppCompatEditText {
 
     /** Show/Hide paragraph marks. */
     public boolean showMarks;
+    /** Line numbers in the left margin (Layout > Line numbers). */
+    public boolean showLineNumbers;
     private final android.graphics.Paint markPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 
     public RichEditText(Context context) {
@@ -44,6 +46,7 @@ public class RichEditText extends AppCompatEditText {
     protected void onDraw(android.graphics.Canvas c) {
         super.onDraw(c);
         drawUnderlines(c);
+        drawLineNumbers(c);
         if (!showMarks || getLayout() == null) return;
         android.text.Layout l = getLayout();
         CharSequence t = getText();
@@ -59,6 +62,21 @@ public class RichEditText extends AppCompatEditText {
                 if (t.charAt(k) == '\t') c.drawText("\u2192", getCompoundPaddingLeft() - getScrollX() + l.getPrimaryHorizontal(k), y, markPaint);
             }
         }
+    }
+
+    private void drawLineNumbers(android.graphics.Canvas c) {
+        android.text.Layout l = getLayout();
+        if (!showLineNumbers || l == null) return;
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFF9AA0A6);
+        p.setTextSize(getTextSize() * 0.6f);
+        p.setTextAlign(android.graphics.Paint.Align.RIGHT);
+        android.graphics.Rect clip = new android.graphics.Rect();
+        if (!c.getClipBounds(clip)) return;
+        int top = getCompoundPaddingTop();
+        int first = l.getLineForVertical(Math.max(0, clip.top - top)), last = Math.min(l.getLineCount() - 1, l.getLineForVertical(Math.max(0, clip.bottom - top)));
+        float x = getScrollX() + getCompoundPaddingLeft() - 4;
+        for (int i = first; i <= last; i++) c.drawText(String.valueOf(i + 1), x, top + l.getLineBaseline(i), p);
     }
 
     /** Draws double, dotted, dashed, wavy and thick underlines (Android's own underline is single only). */

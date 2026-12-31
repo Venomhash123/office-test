@@ -302,3 +302,9 @@ Table cells are one line each (text that is longer than the cell pushes into the
 - Chart (column, bar, line, pie from a table or selected lines), SmartArt (process, list, cycle, hierarchy) and WordArt are drawn with Canvas and inserted as pictures (not editable objects).
 - Draw table (drag a rectangle, swipe lines), table Auto-fit columns, icon grid from the phone's own fonts (hundreds of symbols/emoji), header and footer shown above/below the editor.
 - Real limits that stay: paragraph Justify is not drawn in the editor (EditText, API 24), Select similar picks one range, no object selection; Word/Excel compatibility is checked with LibreOffice only.
+
+## Word: Layout tab, shared touch, icon
+- Layout tab: margins (presets and custom), orientation, page size (A4/A3/A5/Letter/Legal), columns, page/section break, line numbers, hyphenation, Paragraph dialog (left/right indent, first line/hanging, space before/after, line spacing), picture rotate/flip/crop/position, move up/down, selection pane. Page setup is saved in docx (sectPr, settings) and used by PDF export (columns, line numbers, margins, size).
+- Limits: right indent, columns and page size are not drawn in the editor (EditText); pictures are in line with text (no floating wrap, no group/ungroup); one page setup for the whole document (section break starts a new page only).
+- `util/PinchZoom` is shared by Word and Slides (text size by pinch); Sheets has its own cell zoom.
+- App icon added (adaptive + legacy mipmaps).

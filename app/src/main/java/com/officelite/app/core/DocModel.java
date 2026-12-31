@@ -68,6 +68,12 @@ public class DocModel {
         public int align = LEFT;
         /** Left indent in points. */
         public int indentPt;
+        /** Right indent in points. */
+        public int rightPt;
+        /** First-line indent (positive) or hanging indent (negative), points. */
+        public int firstPt;
+        /** Space before/after in points; -1 means the document default. */
+        public int beforePt = -1, afterPt = -1;
         /** Line spacing in percent (100 = single); 0 means default. */
         public int spacingPct;
         /** Paragraph shading RGB; 0 means none. */
@@ -106,6 +112,13 @@ public class DocModel {
     public String header, footer;
     /** Page number: 0 none, 1 footer centre, 2 footer right, 3 header right, 4 footer left. */
     public int pageNumber;
+    /** Page size in points (portrait A4 by default); landscape simply has width > height. */
+    public int pageW = 595, pageH = 842;
+    /** Page margins in points. */
+    public int marginTop = 72, marginBottom = 72, marginLeft = 72, marginRight = 72;
+    /** Text columns (1-4), line numbering and automatic hyphenation. */
+    public int columns = 1;
+    public boolean lineNumbers, hyphenate;
 
     /** Which Word package type the document came from / is saved as: docx, docm, dotx or dotm. */
     public String variant = "docx";

@@ -70,6 +70,15 @@ public class SlidesActivity extends AppCompatActivity {
         slideView = findViewById(R.id.slideView);
         editTitle = findViewById(R.id.editTitle);
         editBody = findViewById(R.id.editBody);
+        com.officelite.app.util.PinchZoom.attach(editBody, new com.officelite.app.util.PinchZoom.Listener() {
+            float sp = 16f;
+
+            @Override
+            public void onZoom(float f) {
+                sp = com.officelite.app.util.PinchZoom.clamp(sp * f, 10f, 40f);
+                editBody.setTextSize(sp);
+            }
+        });
         counter = findViewById(R.id.slideCounter);
 
         editTitle.addTextChangedListener(new SimpleWatcher() {

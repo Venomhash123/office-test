@@ -83,7 +83,9 @@ public final class DocBridge {
             DocModel.Para dp = m.paras.get(i);
             if (pe > ps) {
                 if (dp.style != null) sb.setSpan(new ParaSpans.Named(dp.style), ps, pe, Spanned.SPAN_PARAGRAPH);
-                if (dp.indentPt > 0) sb.setSpan(new ParaSpans.Indent(dp.indentPt), ps, pe, Spanned.SPAN_PARAGRAPH);
+                if (dp.indentPt > 0 || dp.firstPt != 0) sb.setSpan(new ParaSpans.Indent(Math.max(0, dp.indentPt), dp.firstPt), ps, pe, Spanned.SPAN_PARAGRAPH);
+                if (dp.rightPt > 0) sb.setSpan(new ParaSpans.RightIndent(dp.rightPt), ps, pe, Spanned.SPAN_PARAGRAPH);
+                if (dp.beforePt > 0 || dp.afterPt > 0) sb.setSpan(new ParaSpans.Gap(dp.beforePt, dp.afterPt), ps, pe, Spanned.SPAN_PARAGRAPH);
                 if (dp.spacingPct > 0 && dp.spacingPct != 100) sb.setSpan(new ParaSpans.Spacing(dp.spacingPct), ps, pe, Spanned.SPAN_PARAGRAPH);
                 if (dp.tableId > 0) {
                     int cols = 1;
@@ -155,6 +157,20 @@ public final class DocBridge {
             for (ParaSpans.Indent a : e.getSpans(ps, spanLimit, ParaSpans.Indent.class)) {
                 if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
                     p.indentPt = a.pt;
+                    p.firstPt = a.firstPt;
+                    break;
+                }
+            }
+            for (ParaSpans.RightIndent a : e.getSpans(ps, spanLimit, ParaSpans.RightIndent.class)) {
+                if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
+                    p.rightPt = a.pt;
+                    break;
+                }
+            }
+            for (ParaSpans.Gap a : e.getSpans(ps, spanLimit, ParaSpans.Gap.class)) {
+                if (e.getSpanStart(a) <= ps && e.getSpanEnd(a) > ps) {
+                    p.beforePt = a.before;
+                    p.afterPt = a.after;
                     break;
                 }
             }

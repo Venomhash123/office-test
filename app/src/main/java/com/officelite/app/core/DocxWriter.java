@@ -51,6 +51,7 @@ public class DocxWriter {
         StringBuilder rl = new StringBuilder();
         rl.append("<Relationship Id=\"rId1\" Type=\"").append(REL).append("styles\" Target=\"styles.xml\"/>");
         if (macro) rl.append("<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>");
+        if (doc.hyphenate) rl.append("<Relationship Id=\"rIdSet\" Type=\"").append(REL).append("settings\" Target=\"settings.xml\"/>");
         if (!comments.isEmpty()) rl.append("<Relationship Id=\"rIdCmt\" Type=\"").append(REL).append("comments\" Target=\"comments.xml\"/>");
         if (hasHeader) rl.append("<Relationship Id=\"rIdHdr\" Type=\"").append(REL).append("header\" Target=\"header1.xml\"/>");
         if (hasFooter) rl.append("<Relationship Id=\"rIdFtr\" Type=\"").append(REL).append("footer\" Target=\"footer1.xml\"/>");
@@ -71,6 +72,7 @@ public class DocxWriter {
         for (String e : mediaExts) ct.append("<Default Extension=\"").append(e).append("\" ContentType=\"image/").append(e.equals("jpg") ? "jpeg" : e).append("\"/>");
         ct.append("<Override PartName=\"/word/document.xml\" ContentType=\"").append(mainType(variant)).append("\"/>")
                 .append("<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>");
+        if (doc.hyphenate) ct.append("<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
         if (!comments.isEmpty()) ct.append("<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>");
         if (hasHeader) ct.append("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>");
         if (hasFooter) ct.append("<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>");
@@ -105,6 +107,7 @@ public class DocxWriter {
                 + "<w:pPrDefault><w:pPr><w:spacing w:after=\"120\" w:line=\"264\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
                 + "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
                 + styleDefs() + "</w:styles>");
+        if (doc.hyphenate) put(zip, "word/settings.xml", HEAD + "<w:settings xmlns:w=\"" + W + "\"><w:autoHyphenation/></w:settings>");
         if (!comments.isEmpty()) {
             StringBuilder cx = new StringBuilder(HEAD + "<w:comments xmlns:w=\"" + W + "\">");
             for (int i = 0; i < comments.size(); i++) {
@@ -194,9 +197,14 @@ public class DocxWriter {
             }
             appendPara(sb, p, false);
         }
-        sb.append("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>")
-                .append("<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>")
-                .append("</w:sectPr></w:body></w:document>");
+        sb.append("<w:sectPr><w:pgSz w:w=\"").append(doc.pageW * 20).append("\" w:h=\"").append(doc.pageH * 20).append("\"")
+                .append(doc.pageW > doc.pageH ? " w:orient=\"landscape\"" : "").append("/>")
+                .append("<w:pgMar w:top=\"").append(doc.marginTop * 20).append("\" w:right=\"").append(doc.marginRight * 20)
+                .append("\" w:bottom=\"").append(doc.marginBottom * 20).append("\" w:left=\"").append(doc.marginLeft * 20)
+                .append("\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>");
+        if (doc.lineNumbers) sb.append("<w:lnNumType w:countBy=\"1\" w:restart=\"continuous\"/>");
+        if (doc.columns > 1) sb.append("<w:cols w:num=\"").append(doc.columns).append("\" w:space=\"720\"/>");
+        sb.append("</w:sectPr></w:body></w:document>");
         return sb.toString();
     }
 
@@ -278,8 +286,21 @@ public class DocxWriter {
             pp.append("</w:pBdr>");
         }
         if (p.shade != 0) pp.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"").append(String.format("%06X", p.shade & 0xFFFFFF)).append("\"/>");
-        if (p.spacingPct > 0 && p.spacingPct != 100) pp.append("<w:spacing w:line=\"").append(p.spacingPct * 240 / 100).append("\" w:lineRule=\"auto\"/>");
-        if (p.indentPt > 0) pp.append("<w:ind w:left=\"").append(p.indentPt * 20).append("\"/>");
+        boolean lineSp = p.spacingPct > 0 && p.spacingPct != 100;
+        if (lineSp || p.beforePt >= 0 || p.afterPt >= 0) {
+            pp.append("<w:spacing");
+            if (p.beforePt >= 0) pp.append(" w:before=\"").append(p.beforePt * 20).append("\"");
+            if (p.afterPt >= 0) pp.append(" w:after=\"").append(p.afterPt * 20).append("\"");
+            if (lineSp) pp.append(" w:line=\"").append(p.spacingPct * 240 / 100).append("\" w:lineRule=\"auto\"");
+            pp.append("/>");
+        }
+        if (p.indentPt > 0 || p.rightPt > 0 || p.firstPt != 0) {
+            pp.append("<w:ind w:left=\"").append(Math.max(0, p.indentPt) * 20).append("\"");
+            if (p.rightPt > 0) pp.append(" w:right=\"").append(p.rightPt * 20).append("\"");
+            if (p.firstPt > 0) pp.append(" w:firstLine=\"").append(p.firstPt * 20).append("\"");
+            else if (p.firstPt < 0) pp.append(" w:hanging=\"").append(-p.firstPt * 20).append("\"");
+            pp.append("/>");
+        }
         if (jc != null) pp.append("<w:jc w:val=\"").append(jc).append("\"/>");
         if (pp.length() > 0) sb.append("<w:pPr>").append(pp).append("</w:pPr>");
         if (p.image != null && p.image.data != null) appendImage(sb, p.image);

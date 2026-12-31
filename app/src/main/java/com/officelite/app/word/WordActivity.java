@@ -171,6 +171,10 @@ public class WordActivity extends AppCompatActivity {
         setSupportActionBar(tb);
 
         editor = findViewById(R.id.editor);
+        com.officelite.app.util.PinchZoom.attach(editor, f -> {
+            baseSp = com.officelite.app.util.PinchZoom.clamp(baseSp * f, 10f, 32f);
+            editor.setTextSize(baseSp);
+        });
         chrome = findViewById(R.id.ribbonHost);
         statusText = findViewById(R.id.statusText);
 
@@ -270,6 +274,7 @@ public class WordActivity extends AppCompatActivity {
         docHeader = null;
         docFooter = null;
         docPageNum = 0;
+        resetPage();
         updateHfBars();
         docName = "Untitled";
         dirty = false;
@@ -352,6 +357,7 @@ public class WordActivity extends AppCompatActivity {
             docHeader = m.header;
             docFooter = m.footer;
             docPageNum = m.pageNumber;
+            copyPage(m);
             updateHfBars();
             loading = true;
             editor.setText(DocBridge.toSpannable(m));
@@ -437,6 +443,15 @@ public class WordActivity extends AppCompatActivity {
             dm.header = docHeader;
             dm.footer = docFooter;
             dm.pageNumber = docPageNum;
+            dm.pageW = pg.pageW;
+            dm.pageH = pg.pageH;
+            dm.marginTop = pg.marginTop;
+            dm.marginBottom = pg.marginBottom;
+            dm.marginLeft = pg.marginLeft;
+            dm.marginRight = pg.marginRight;
+            dm.columns = pg.columns;
+            dm.lineNumbers = pg.lineNumbers;
+            dm.hyphenate = pg.hyphenate;
             WordFormats.write(dm, docType, docName, out);
             dirty = false;
             updateTitle();
@@ -469,8 +484,11 @@ public class WordActivity extends AppCompatActivity {
         PdfDocument pdf = new PdfDocument();
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Cannot write file");
-            final int pageW = 595, pageH = 842, margin = 48;
-            final int contentW = pageW - 2 * margin, contentH = pageH - 2 * margin;
+            final int pageW = pg.pageW, pageH = pg.pageH, margin = pg.marginLeft;
+            final int mTop = pg.marginTop, mLeft = pg.marginLeft;
+            final int nCols = Math.max(1, pg.columns), colGap = 18;
+            final int fullW = pageW - pg.marginLeft - pg.marginRight;
+            final int contentW = Math.max(60, (fullW - colGap * (nCols - 1)) / nCols), contentH = Math.max(60, pageH - pg.marginTop - pg.marginBottom);
 
             SpannableStringBuilder text = new SpannableStringBuilder(editor.getText());
             // Editor sizes are in dp (pt * SCALE); the PDF canvas is in points.
@@ -493,35 +511,49 @@ public class WordActivity extends AppCompatActivity {
             TextPaint paint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
             paint.setColor(Color.BLACK);
             paint.setTextSize(DocBridge.DEFAULT_PT);
-            StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, contentW).build();
+            StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, contentW)
+                    .setHyphenationFrequency(pg.hyphenate ? Layout.HYPHENATION_FREQUENCY_NORMAL : Layout.HYPHENATION_FREQUENCY_NONE).build();
 
             int lines = layout.getLineCount();
             int line = 0, pageNo = 1;
+            TextPaint numPaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
+            numPaint.setColor(0xFF888888);
+            numPaint.setTextSize(7);
+            numPaint.setTextAlign(android.graphics.Paint.Align.RIGHT);
             do {
-                int top = layout.getLineTop(line);
-                int end = line;
-                while (end < lines && layout.getLineBottom(end) - top <= contentH) {
-                    if (text.length() > layout.getLineStart(end) && text.charAt(layout.getLineStart(end)) == '\f') {
-                        end++;
-                        break; // a page break ends the page
-                    }
-                    end++;
-                }
-                if (end == line) end++;
-                int height = layout.getLineBottom(end - 1) - top;
-
                 PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(pageW, pageH, pageNo++).create();
                 PdfDocument.Page page = pdf.startPage(info);
                 Canvas c = page.getCanvas();
-                c.save();
-                c.translate(margin, margin);
-                c.clipRect(0, 0, contentW, height);
-                c.translate(0, -top);
-                layout.draw(c);
-                c.restore();
+                boolean pageEnded = false;
+                for (int col = 0; col < nCols && line < lines && !pageEnded; col++) {
+                    int top = layout.getLineTop(line);
+                    int end = line;
+                    while (end < lines && layout.getLineBottom(end) - top <= contentH) {
+                        if (text.length() > layout.getLineStart(end) && text.charAt(layout.getLineStart(end)) == '\f') {
+                            end++;
+                            pageEnded = true;
+                            break; // a page break ends the page
+                        }
+                        end++;
+                    }
+                    if (end == line) end++;
+                    int height = layout.getLineBottom(end - 1) - top;
+                    float x0 = mLeft + col * (contentW + colGap);
+                    c.save();
+                    c.translate(x0, mTop);
+                    c.clipRect(0, 0, contentW, height);
+                    c.translate(0, -top);
+                    layout.draw(c);
+                    c.restore();
+                    if (pg.lineNumbers) {
+                        for (int ln = line; ln < end; ln++) {
+                            c.drawText(String.valueOf(ln + 1), x0 - 6, mTop + layout.getLineBaseline(ln) - top, numPaint);
+                        }
+                    }
+                    line = end;
+                }
                 drawHeaderFooter(c, pageW, pageH, margin, pageNo - 1);
                 pdf.finishPage(page);
-                line = end;
             } while (line < lines);
 
             pdf.writeTo(out);
@@ -724,8 +756,12 @@ public class WordActivity extends AppCompatActivity {
     private void setIndent(int ps, int pt) {
         Editable ed = editor.getText();
         int pe = Math.min(ed.length(), paraEnd(ps) + 1);
-        for (ParaSpans.Indent a : ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Indent.class)) ed.removeSpan(a);
-        if (pt > 0 && pe > ps) ed.setSpan(new ParaSpans.Indent(pt), ps, pe, Spanned.SPAN_PARAGRAPH);
+        int keepFirst = 0;
+        for (ParaSpans.Indent a : ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Indent.class)) {
+            keepFirst = a.firstPt;
+            ed.removeSpan(a);
+        }
+        if ((pt > 0 || keepFirst != 0) && pe > ps) ed.setSpan(new ParaSpans.Indent(pt, keepFirst), ps, pe, Spanned.SPAN_PARAGRAPH);
     }
 
     private void changeIndent(int delta) {
@@ -1647,6 +1683,352 @@ public class WordActivity extends AppCompatActivity {
         editor.invalidate();
     }
 
+    // ------------------------------------------------------------ layout tab
+
+    /** Holds the page setup (size, margins, columns, line numbers, hyphenation) of the open document. */
+    private final DocModel pg = new DocModel();
+
+    private void resetPage() {
+        DocModel d = new DocModel();
+        pg.pageW = d.pageW;
+        pg.pageH = d.pageH;
+        pg.marginTop = d.marginTop;
+        pg.marginBottom = d.marginBottom;
+        pg.marginLeft = d.marginLeft;
+        pg.marginRight = d.marginRight;
+        pg.columns = 1;
+        pg.lineNumbers = false;
+        pg.hyphenate = false;
+        applyPageToEditor();
+    }
+
+    private void copyPage(DocModel from) {
+        pg.pageW = from.pageW;
+        pg.pageH = from.pageH;
+        pg.marginTop = from.marginTop;
+        pg.marginBottom = from.marginBottom;
+        pg.marginLeft = from.marginLeft;
+        pg.marginRight = from.marginRight;
+        pg.columns = from.columns;
+        pg.lineNumbers = from.lineNumbers;
+        pg.hyphenate = from.hyphenate;
+        applyPageToEditor();
+    }
+
+    private void applyPageToEditor() {
+        editor.showLineNumbers = pg.lineNumbers;
+        editor.setHyphenationFrequency(pg.hyphenate ? Layout.HYPHENATION_FREQUENCY_NORMAL : Layout.HYPHENATION_FREQUENCY_NONE);
+        editor.invalidate();
+    }
+
+    private void pageChanged(String msg) {
+        dirty = true;
+        applyPageToEditor();
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    private void marginsDialog() {
+        final String[] names = {"Normal (1\")", "Narrow (0.5\")", "Moderate", "Wide", "Custom\u2026"};
+        new AlertDialog.Builder(this).setTitle("Margins").setItems(names, (d, w) -> {
+            switch (w) {
+                case 0: setMargins(72, 72, 72, 72); break;
+                case 1: setMargins(36, 36, 36, 36); break;
+                case 2: setMargins(72, 72, 54, 54); break;
+                case 3: setMargins(72, 72, 144, 144); break;
+                default: customMargins();
+            }
+        }).show();
+    }
+
+    private void setMargins(int t, int b, int l, int r) {
+        pg.marginTop = t;
+        pg.marginBottom = b;
+        pg.marginLeft = l;
+        pg.marginRight = r;
+        pageChanged("Margins set");
+    }
+
+    private EditText numField(LinearLayout box, String hint, int val) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setText(String.valueOf(val));
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+        TextView lb = new TextView(this);
+        lb.setText(hint);
+        box.addView(lb);
+        box.addView(et);
+        return et;
+    }
+
+    private void customMargins() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(40, 20, 40, 0);
+        final EditText t = numField(box, "Top (points, 72 = 1 inch)", pg.marginTop), b = numField(box, "Bottom", pg.marginBottom),
+                l = numField(box, "Left", pg.marginLeft), r = numField(box, "Right", pg.marginRight);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box);
+        new AlertDialog.Builder(this).setTitle("Custom margins").setView(sv).setPositiveButton("OK", (d, w) -> {
+            int max = 200;
+            setMargins(Math.max(0, Math.min(max, parseInt(t.getText().toString(), 72))), Math.max(0, Math.min(max, parseInt(b.getText().toString(), 72))),
+                    Math.max(0, Math.min(max, parseInt(l.getText().toString(), 72))), Math.max(0, Math.min(max, parseInt(r.getText().toString(), 72))));
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void orientationDialog() {
+        final String[] names = {"Portrait", "Landscape"};
+        new AlertDialog.Builder(this).setTitle("Orientation").setItems(names, (d, w) -> {
+            int lo = Math.min(pg.pageW, pg.pageH), hi = Math.max(pg.pageW, pg.pageH);
+            pg.pageW = w == 0 ? lo : hi;
+            pg.pageH = w == 0 ? hi : lo;
+            pageChanged(names[w] + " page");
+        }).show();
+    }
+
+    private void sizeDialog() {
+        final String[] names = {"A4 (210 \u00D7 297 mm)", "A3", "A5", "Letter (8.5 \u00D7 11 in)", "Legal (8.5 \u00D7 14 in)"};
+        final int[][] sz = {{595, 842}, {842, 1191}, {420, 595}, {612, 792}, {612, 1008}};
+        new AlertDialog.Builder(this).setTitle("Page size").setItems(names, (d, w) -> {
+            boolean land = pg.pageW > pg.pageH;
+            pg.pageW = land ? sz[w][1] : sz[w][0];
+            pg.pageH = land ? sz[w][0] : sz[w][1];
+            pageChanged("Page size set");
+        }).show();
+    }
+
+    private void columnsDialog() {
+        final String[] names = {"One", "Two", "Three"};
+        new AlertDialog.Builder(this).setTitle("Columns (shown in PDF and saved in docx)").setItems(names, (d, w) -> {
+            pg.columns = w + 1;
+            pageChanged(pg.columns + " column(s)");
+        }).show();
+    }
+
+    private void breaksDialog() {
+        final String[] names = {"Page break", "Section break (next page)"};
+        new AlertDialog.Builder(this).setTitle("Breaks").setItems(names, (d, w) -> {
+            insertPageBreak();
+            if (w == 1) Toast.makeText(this, "New page started. Page setup applies to the whole document", Toast.LENGTH_LONG).show();
+        }).show();
+    }
+
+    private void toggleLineNumbers() {
+        pg.lineNumbers = !pg.lineNumbers;
+        pageChanged(pg.lineNumbers ? "Line numbers on" : "Line numbers off");
+    }
+
+    private void toggleHyphenation() {
+        pg.hyphenate = !pg.hyphenate;
+        pageChanged(pg.hyphenate ? "Hyphenation on" : "Hyphenation off");
+    }
+
+    private void paragraphDialog() {
+        Editable ed = editor.getText();
+        int ps0 = paraStart(selStart());
+        int left = 0, first = 0, right = 0, before = 0, after = 0, pct = 100;
+        int lim = Math.min(ed.length(), ps0 + 1);
+        for (ParaSpans.Indent a : ed.getSpans(ps0, lim, ParaSpans.Indent.class)) {
+            left = a.pt;
+            first = a.firstPt;
+        }
+        for (ParaSpans.RightIndent a : ed.getSpans(ps0, lim, ParaSpans.RightIndent.class)) right = a.pt;
+        for (ParaSpans.Gap a : ed.getSpans(ps0, lim, ParaSpans.Gap.class)) {
+            before = Math.max(0, a.before);
+            after = Math.max(0, a.after);
+        }
+        for (ParaSpans.Spacing a : ed.getSpans(ps0, lim, ParaSpans.Spacing.class)) pct = a.pct;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(40, 20, 40, 0);
+        final EditText eL = numField(box, "Left indent (pt)", left), eR = numField(box, "Right indent (pt, saved and in PDF)", right);
+        final android.widget.Spinner sp = new android.widget.Spinner(this);
+        final String[] spec = {"Special: none", "Special: first line", "Special: hanging"};
+        sp.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, spec));
+        sp.setSelection(first > 0 ? 1 : first < 0 ? 2 : 0);
+        box.addView(sp);
+        final EditText eBy = numField(box, "Special by (pt)", Math.abs(first)), eB = numField(box, "Space before (pt)", before),
+                eA = numField(box, "Space after (pt)", after), eP = numField(box, "Line spacing (%, 100 = single)", pct);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box);
+        new AlertDialog.Builder(this).setTitle("Paragraph").setView(sv).setPositiveButton("OK", (d, w) -> {
+            int l = Math.max(0, Math.min(400, parseInt(eL.getText().toString(), 0)));
+            int r = Math.max(0, Math.min(400, parseInt(eR.getText().toString(), 0)));
+            int by = Math.max(0, Math.min(300, parseInt(eBy.getText().toString(), 0)));
+            int f = sp.getSelectedItemPosition() == 1 ? by : sp.getSelectedItemPosition() == 2 ? -Math.min(by, l) : 0;
+            int bf = Math.max(0, Math.min(200, parseInt(eB.getText().toString(), 0)));
+            int af = Math.max(0, Math.min(200, parseInt(eA.getText().toString(), 0)));
+            int pc = Math.max(50, Math.min(400, parseInt(eP.getText().toString(), 100)));
+            pushUndo(true);
+            Editable e2 = editor.getText();
+            for (int st : paragraphStarts()) {
+                int pe = Math.min(e2.length(), paraEnd(st) + 1);
+                if (pe <= st) continue;
+                int lim2 = Math.min(e2.length(), st + 1);
+                for (ParaSpans.Indent a : e2.getSpans(st, lim2, ParaSpans.Indent.class)) e2.removeSpan(a);
+                for (ParaSpans.RightIndent a : e2.getSpans(st, lim2, ParaSpans.RightIndent.class)) e2.removeSpan(a);
+                for (ParaSpans.Gap a : e2.getSpans(st, lim2, ParaSpans.Gap.class)) e2.removeSpan(a);
+                for (ParaSpans.Spacing a : e2.getSpans(st, lim2, ParaSpans.Spacing.class)) e2.removeSpan(a);
+                if (l > 0 || f != 0) e2.setSpan(new ParaSpans.Indent(l, f), st, pe, Spanned.SPAN_PARAGRAPH);
+                if (r > 0) e2.setSpan(new ParaSpans.RightIndent(r), st, pe, Spanned.SPAN_PARAGRAPH);
+                if (bf > 0 || af > 0) e2.setSpan(new ParaSpans.Gap(bf, af), st, pe, Spanned.SPAN_PARAGRAPH);
+                if (pc != 100) e2.setSpan(new ParaSpans.Spacing(pc), st, pe, Spanned.SPAN_PARAGRAPH);
+            }
+            dirty = true;
+            editor.requestLayout();
+            editor.invalidate();
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    // ---- arrange: pictures and paragraphs
+
+    private ParaSpans.Img imageHere() {
+        Editable ed = editor.getText();
+        int ps = paraStart(selStart());
+        for (ParaSpans.Img i : ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Img.class)) return i;
+        Toast.makeText(this, "Place the cursor on a picture first", Toast.LENGTH_SHORT).show();
+        return null;
+    }
+
+    private void replaceImage(ParaSpans.Img old, android.graphics.Bitmap nb, int wPt, int hPt) {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        boolean jpg = old.ext.equals("jpg") || old.ext.equals("jpeg");
+        nb.compress(jpg ? android.graphics.Bitmap.CompressFormat.JPEG : android.graphics.Bitmap.CompressFormat.PNG, jpg ? 90 : 100, bo);
+        nb.recycle();
+        pushUndo(true);
+        Editable ed = editor.getText();
+        int s = ed.getSpanStart(old), e = ed.getSpanEnd(old);
+        ed.removeSpan(old);
+        ed.setSpan(new ParaSpans.Img(bo.toByteArray(), jpg ? "jpg" : "png", Math.max(5, wPt), Math.max(5, hPt)), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        dirty = true;
+        editor.requestLayout();
+        editor.invalidate();
+    }
+
+    private android.graphics.Bitmap bitmapOf(ParaSpans.Img im) {
+        android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeByteArray(im.data, 0, im.data.length);
+        if (b == null) Toast.makeText(this, "Could not read this picture", Toast.LENGTH_SHORT).show();
+        return b;
+    }
+
+    private void rotateMenu() {
+        final ParaSpans.Img im = imageHere();
+        if (im == null) return;
+        final String[] names = {"Rotate right 90\u00B0", "Rotate left 90\u00B0", "Rotate 180\u00B0", "Flip horizontal", "Flip vertical"};
+        new AlertDialog.Builder(this).setTitle("Rotate").setItems(names, (d, w) -> {
+            android.graphics.Bitmap b = bitmapOf(im);
+            if (b == null) return;
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            boolean swap = false;
+            switch (w) {
+                case 0: m.postRotate(90); swap = true; break;
+                case 1: m.postRotate(-90); swap = true; break;
+                case 2: m.postRotate(180); break;
+                case 3: m.postScale(-1, 1); break;
+                default: m.postScale(1, -1);
+            }
+            android.graphics.Bitmap nb = android.graphics.Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+            b.recycle();
+            replaceImage(im, nb, swap ? im.hPt : im.wPt, swap ? im.wPt : im.hPt);
+        }).show();
+    }
+
+    private void cropDialog() {
+        final ParaSpans.Img im = imageHere();
+        if (im == null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(40, 20, 40, 0);
+        final EditText l = numField(box, "Crop left (%)", 0), t = numField(box, "Crop top (%)", 0), r = numField(box, "Crop right (%)", 0), b2 = numField(box, "Crop bottom (%)", 0);
+        new AlertDialog.Builder(this).setTitle("Crop picture").setView(box).setPositiveButton("Crop", (d, w) -> {
+            int pl = Math.max(0, Math.min(90, parseInt(l.getText().toString(), 0))), pt = Math.max(0, Math.min(90, parseInt(t.getText().toString(), 0)));
+            int pr = Math.max(0, Math.min(90, parseInt(r.getText().toString(), 0))), pb = Math.max(0, Math.min(90, parseInt(b2.getText().toString(), 0)));
+            if (pl + pr >= 95 || pt + pb >= 95) {
+                Toast.makeText(this, "Too much cropped", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            android.graphics.Bitmap b = bitmapOf(im);
+            if (b == null) return;
+            int x = b.getWidth() * pl / 100, y = b.getHeight() * pt / 100;
+            int cw = b.getWidth() - x - b.getWidth() * pr / 100, ch = b.getHeight() - y - b.getHeight() * pb / 100;
+            android.graphics.Bitmap nb = android.graphics.Bitmap.createBitmap(b, x, y, Math.max(1, cw), Math.max(1, ch));
+            replaceImage(im, nb, Math.round(im.wPt * (100 - pl - pr) / 100f), Math.round(im.hPt * (100 - pt - pb) / 100f));
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void positionMenu() {
+        final String[] names = {"Left", "Centre", "Right"};
+        new AlertDialog.Builder(this).setTitle("Position / align (pictures are in line with text)").setItems(names, (d, w) ->
+                setAlign(w == 0 ? Layout.Alignment.ALIGN_NORMAL : w == 1 ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_OPPOSITE)).show();
+    }
+
+    /** Moves the paragraph at the cursor (a picture, table row or text) up or down one paragraph. */
+    private void moveParagraph(int dir) {
+        Editable ed = editor.getText();
+        int ps = paraStart(selStart()), pe = paraEnd(ps);
+        if (dir < 0 && ps == 0 || dir > 0 && pe >= ed.length()) return;
+        pushUndo(true);
+        if (dir < 0) {
+            int ps2 = paraStart(ps - 1);
+            CharSequence moving = new SpannableStringBuilder(ed.subSequence(ps, pe));
+            CharSequence other = new SpannableStringBuilder(ed.subSequence(ps2, ps - 1));
+            SpannableStringBuilder swap = new SpannableStringBuilder(moving).append('\n').append(other);
+            ed.replace(ps2, pe, swap);
+            editor.setSelection(ps2);
+        } else {
+            int pe2 = paraEnd(pe + 1);
+            CharSequence moving = new SpannableStringBuilder(ed.subSequence(ps, pe));
+            CharSequence other = new SpannableStringBuilder(ed.subSequence(pe + 1, pe2));
+            SpannableStringBuilder swap = new SpannableStringBuilder(other).append('\n').append(moving);
+            ed.replace(ps, pe2, swap);
+            editor.setSelection(ps + other.length() + 1);
+        }
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private void selectionPane() {
+        final Editable ed = editor.getText();
+        final List<int[]> pos = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        int pic = 0, tbl = 0, box = 0, cm = 0;
+        int seenTable = -1;
+        int p = 0;
+        while (p <= ed.length()) {
+            int pe = paraEnd(p);
+            ParaSpans.Img[] imgs = ed.getSpans(p, Math.min(ed.length(), p + 1), ParaSpans.Img.class);
+            if (imgs.length > 0) {
+                names.add("Picture " + (++pic) + "  (" + imgs[0].wPt + " \u00D7 " + imgs[0].hPt + " pt)");
+                pos.add(new int[]{p, pe});
+            }
+            int id = rowIdAt(p);
+            if (id > 0 && id != seenTable) {
+                seenTable = id;
+                names.add("Table " + (++tbl) + "  (" + tableRows(p, id) + " rows)");
+                pos.add(new int[]{p, paraEnd(p)});
+            } else if (id <= 0) {
+                seenTable = -1;
+            }
+            if (pe > p && ed.getSpans(p, Math.min(ed.length(), p + 1), ParaSpans.Box.class).length > 0 && id <= 0 && imgs.length == 0) {
+                names.add("Box / shaded text " + (++box));
+                pos.add(new int[]{p, pe});
+            }
+            if (pe >= ed.length()) break;
+            p = pe + 1;
+        }
+        for (ParaSpans.Note n : ed.getSpans(0, ed.length(), ParaSpans.Note.class)) {
+            names.add("Comment " + (++cm) + ": " + n.text);
+            pos.add(new int[]{ed.getSpanStart(n), ed.getSpanEnd(n)});
+        }
+        if (names.isEmpty()) {
+            Toast.makeText(this, "No pictures, tables, boxes or comments in this document", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Selection pane").setItems(names.toArray(new String[0]), (d, w) -> {
+            editor.requestFocus();
+            editor.setSelection(Math.min(ed.length(), pos.get(w)[0]), Math.min(ed.length(), Math.max(pos.get(w)[0], pos.get(w)[1])));
+        }).show();
+    }
+
     // ------------------------------------------------- bookmarks / comments
 
     private String cleanBookmarkName(String s) {
@@ -2258,6 +2640,28 @@ public class WordActivity extends AppCompatActivity {
         insert.button("Symbol", this::chooseSymbol);
         insert.button("Line", () -> insertText("\n──────────────────\n"));
         insert.button("Tab", () -> insertText("\t"));
+
+        Ribbon.Page layoutTab = ribbon.page("Layout");
+        layoutTab.button("Margins", this::marginsDialog);
+        layoutTab.button("Orientation", this::orientationDialog);
+        layoutTab.button("Size", this::sizeDialog);
+        layoutTab.button("Columns", this::columnsDialog);
+        layoutTab.button("Breaks", this::breaksDialog);
+        layoutTab.button("Line numbers", this::toggleLineNumbers);
+        layoutTab.button("Hyphenation", this::toggleHyphenation);
+        layoutTab.separator();
+        layoutTab.button("Paragraph\u2026", this::paragraphDialog);
+        layoutTab.button("Spacing", this::lineSpacing);
+        layoutTab.button("\u2190 Indent", () -> changeIndent(-1));
+        layoutTab.button("Indent \u2192", () -> changeIndent(1));
+        layoutTab.separator();
+        layoutTab.button("Position", this::positionMenu);
+        layoutTab.button("Move up", () -> moveParagraph(-1));
+        layoutTab.button("Move down", () -> moveParagraph(1));
+        layoutTab.button("Selection pane", this::selectionPane);
+        layoutTab.button("Rotate / flip", this::rotateMenu);
+        layoutTab.button("Crop", this::cropDialog);
+        layoutTab.button("Picture size", this::pictureSize);
 
         Ribbon.Page edit = ribbon.page("Edit");
         edit.button("Select all", () -> editor.selectAll());
