@@ -739,7 +739,14 @@ public class XlsxWriter {
         }
         int fillId = 0;
         if (cell.bgColor() != 0) {
-            fillId = fills.indexOf(cell.bgColor());
+            fillId = -1;
+            // slots 0 (none) and 1 (gray125) are reserved; a white fill (-1) must not match the placeholder
+            for (int fi = 2; fi < fills.size(); fi++) {
+                if (fills.get(fi) == cell.bgColor()) {
+                    fillId = fi;
+                    break;
+                }
+            }
             if (fillId < 0) {
                 fills.add(cell.bgColor());
                 fillId = fills.size() - 1;
@@ -835,7 +842,7 @@ public class XlsxWriter {
         for (int i = 0; i < fills.size(); i++) {
             int col = fills.get(i);
             if (i == 0) sb.append("<fill><patternFill patternType=\"none\"/></fill>");
-            else if (col == -1) sb.append("<fill><patternFill patternType=\"gray125\"/></fill>");
+            else if (i == 1) sb.append("<fill><patternFill patternType=\"gray125\"/></fill>");
             else sb.append("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"")
                     .append(String.format("%08X", col | 0xFF000000))
                     .append("\"/><bgColor indexed=\"64\"/></patternFill></fill>");

@@ -312,3 +312,6 @@ Table cells are one line each (text that is longer than the cell pushes into the
 
 ## Print layout (View > Print layout)
 Pages are laid out by `PageRenderer` (also used for PDF export): page size and margins, columns, right indents, justified paragraphs (Android 8+), line numbers, headers/footers and pictures that float left/right with text wrapped beside them (Layout > Wrap text; saved in docx as wp:anchor). The draft editor stays a plain text editor, so these show in Print layout and PDF, not while typing.
+
+## Fix: white cell fill saved as "gray125" (black in MobiOffice)
+A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter, so cells were written with fillId=1 (the reserved gray125 pattern) and some apps drew them black. Slots 0 and 1 are now reserved and never matched against real colours.
