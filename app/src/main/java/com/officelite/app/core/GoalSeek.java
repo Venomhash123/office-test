@@ -27,7 +27,7 @@ public final class GoalSeek {
         return t.computedNumber;
     }
 
-    static String fmt(double x) {
+    public static String fmt(double x) {
         if (x == Math.rint(x) && Math.abs(x) < 1e15) return Long.toString((long) x);
         return Double.toString(x);
     }
