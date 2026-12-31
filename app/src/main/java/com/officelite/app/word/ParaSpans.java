@@ -203,6 +203,11 @@ final class ParaSpans {
             this.hPt = hPt;
         }
 
+        /** Decodes the picture now (call from a worker thread so the first draw does not stall). */
+        void prepare() {
+            getDrawable();
+        }
+
         @Override
         public android.graphics.drawable.Drawable getDrawable() {
             if (drawable == null) {
@@ -212,9 +217,12 @@ final class ParaSpans {
                         o.inJustDecodeBounds = true;
                         android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
                         int sample = 1;
-                        while (o.outWidth / sample > 1400) sample *= 2;
+                        // large photos are shrunk while reading (about screen size is enough in the editor)
+                        while (o.outWidth / sample > 1100 || (long) (o.outWidth / sample) * (o.outHeight / sample) > 1_500_000L) sample *= 2;
+                        boolean opaque = ext != null && (ext.equalsIgnoreCase("jpg") || ext.equalsIgnoreCase("jpeg"));
                         o = new android.graphics.BitmapFactory.Options();
                         o.inSampleSize = sample;
+                        if (opaque) o.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
                         bmp = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
                     } catch (Throwable t) {
                         bmp = null;

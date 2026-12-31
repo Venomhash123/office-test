@@ -319,20 +319,34 @@ public class WordActivity extends AppCompatActivity {
 
     private void loadNow(final Uri uri) {
         final String shownName = FileUtil.displayName(this, uri);
-        final AlertDialog wait = new AlertDialog.Builder(this).setMessage("Opening " + shownName + " …").setCancelable(false).create();
+        final com.officelite.app.util.LoadDialog wait = new com.officelite.app.util.LoadDialog(this, "Opening", shownName);
         wait.show();
         new Thread(() -> {
             WordFormats.Loaded ld = null;
             String err = null;
+            SpannableStringBuilder built = null;
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("Cannot open file");
+                wait.update(5, "Reading the file");
                 ld = WordFormats.read(in, shownName);
+                if (ld.type != WordFormats.Type.PDF) {
+                    // text, formatting and pictures are prepared here, off the UI thread, so the screen never freezes
+                    wait.update(40, "Building the page");
+                    built = DocBridge.toSpannable(ld.doc);
+                    ParaSpans.Img[] imgs = built.getSpans(0, built.length(), ParaSpans.Img.class);
+                    for (int i = 0; i < imgs.length; i++) {
+                        imgs[i].prepare();
+                        wait.update(60 + 38 * (i + 1) / imgs.length, "Pictures " + (i + 1) + " of " + imgs.length);
+                    }
+                }
+                wait.update(99, "Showing");
             } catch (OutOfMemoryError oom) {
                 err = "The file is too big for this phone's memory.";
             } catch (Exception ex) {
                 err = friendly(ex);
             }
             final WordFormats.Loaded fl = ld;
+            final SpannableStringBuilder fb = built;
             final String fe = err;
             runOnUiThread(() -> {
                 try {
@@ -348,7 +362,7 @@ public class WordActivity extends AppCompatActivity {
                     openPdf(uri);
                     return;
                 }
-                showLoaded(fl, uri, shownName);
+                showLoaded(fl, uri, shownName, fb);
             });
         }).start();
     }
@@ -359,7 +373,7 @@ public class WordActivity extends AppCompatActivity {
         return "Could not open file: " + (m.isEmpty() ? ex.getClass().getSimpleName() : m);
     }
 
-    private void showLoaded(WordFormats.Loaded ld, Uri uri, String shownName) {
+    private void showLoaded(WordFormats.Loaded ld, Uri uri, String shownName, SpannableStringBuilder prebuilt) {
         try {
             DocModel m = ld.doc;
             docType = ld.type;
@@ -371,7 +385,7 @@ public class WordActivity extends AppCompatActivity {
             copyPage(m);
             updateHfBars();
             loading = true;
-            editor.setText(DocBridge.toSpannable(m));
+            editor.setText(prebuilt != null ? prebuilt : DocBridge.toSpannable(m));
             loading = false;
             mono = ld.type == WordFormats.Type.TXT;
             applyMono();

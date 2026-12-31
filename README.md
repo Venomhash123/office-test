@@ -325,3 +325,9 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - **Themes** (25 named themes), **Colors** (12 palettes), **Fonts** (11 heading/body pairs): applied as direct formatting to headings (Title, Heading 1-9) and body text.
 - **Effects**: paragraph spacing presets (Basic, Compact, Relaxed, Double, Book) or reset.
 - **Watermark** (presets or custom text), **Page color**, **Page borders** (single, double, thick, dashed, dotted + colour): saved in DOCX (`w:background`, `w:pgBorders`, VML watermark in the header), drawn in Print layout and PDF export; the editor shows a light preview.
+
+## Speed and export fixes
+- Values-only sheet extract: formulas that give "" are written as empty cells (no empty text values).
+- Switching sheets: reading, calculating and conditional-format preparation run on a worker thread behind the progress dialog (percent, stage text, spinning circle). Conditional-format results are cached per sheet.
+- The background formula-graph build works in small slices and no longer reads unopened sheets on the UI thread.
+- Word open: text, formatting and pictures are prepared off the UI thread with a progress dialog; large pictures are shrunk while decoding (JPEG uses less memory).

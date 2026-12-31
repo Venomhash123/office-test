@@ -132,11 +132,12 @@ public class SpreadsheetView extends View {
             if (workbook == null) return;
             boolean done;
             try {
-                done = engine.buildGraphStep(workbook, 8);
+                done = engine.buildGraphStep(workbook, 4);
             } catch (RuntimeException e) {
                 return; // an edit will build it when needed
             }
-            if (!done) uiHandler.postDelayed(this, 16);
+            // small slices with pauses: scrolling must stay smooth while this runs; it waits (does not read) for sheets not opened yet
+            if (!done && !engine.graphBlocked()) uiHandler.postDelayed(this, 40);
         }
     };
 
@@ -555,6 +556,51 @@ public class SpreadsheetView extends View {
 
     public Sheet getSheet() {
         return sheet;
+    }
+
+    public interface Progress {
+        void update(int percent, String text);
+    }
+
+    /** True when showing this sheet needs work (formulas to calculate, conditional formats to evaluate) that is best done off the UI thread. */
+    public boolean needsWarm(Workbook wb, Sheet s) {
+        if (wb.needsRecalc) return true;
+        if (!s.condRules.isEmpty()) {
+            CfStore st = cfStores.get(s);
+            return st == null || st.version != s.version() || st.map.isEmpty();
+        }
+        return false;
+    }
+
+    /**
+     * Does the slow part of showing a sheet on the calling (worker) thread: calculates formulas if needed and
+     * evaluates the conditional formats of the used area, so that the first draw and the first scrolls are quick.
+     * The UI thread must not touch the workbook meanwhile (the wait dialog is modal).
+     */
+    public void warm(Workbook wb, Sheet s, Progress p) {
+        try {
+            if (wb.needsRecalc) {
+                if (p != null) p.update(55, "Calculating formulas\u2026");
+                engine.recalculate(wb);
+            }
+            if (!s.condRules.isEmpty()) {
+                if (p != null) p.update(75, "Preparing formats\u2026");
+                int maxR = Math.min(s.rowCount - 1, s.usedMaxRow() + 40), maxC = Math.min(s.colCount - 1, s.usedMaxCol() + 8);
+                CfStore st = cfStoreFor(s);
+                int budget = 40000;
+                for (int r = 0; r <= maxR && budget > 0; r++) {
+                    for (int c = 0; c <= maxC && budget > 0; c++, budget--) {
+                        long k = Sheet.key(r, c);
+                        if (st.map.containsKey(k)) continue;
+                        CondFormat.Result res = CondFormat.evaluate(wb, s, r, c);
+                        st.map.put(k, res == null ? NO_CF : res);
+                    }
+                    if (p != null && (r & 7) == 0) p.update(75 + 24 * r / Math.max(1, maxR), null);
+                }
+            }
+        } catch (RuntimeException e) {
+            // the normal draw path will compute what is missing
+        }
     }
 
     public Workbook getWorkbook() {
@@ -2125,9 +2171,26 @@ public class SpreadsheetView extends View {
 
     // ---- conditional formatting ----
 
-    private final Map<Long, CondFormat.Result> cfCache = new HashMap<>();
-    private int cfVersion = -1;
-    private Sheet cfSheet;
+    private static final class CfStore {
+        final Map<Long, CondFormat.Result> map = new HashMap<>();
+        int version = -1;
+    }
+
+    /** One conditional-format cache per sheet, so going back to a sheet does not start from zero. */
+    private final Map<Sheet, CfStore> cfStores = new java.util.WeakHashMap<>();
+
+    private CfStore cfStoreFor(Sheet sh) {
+        CfStore st = cfStores.get(sh);
+        if (st == null) {
+            st = new CfStore();
+            cfStores.put(sh, st);
+        }
+        if (st.version != sh.version()) {
+            st.map.clear();
+            st.version = sh.version();
+        }
+        return st;
+    }
     private static final CondFormat.Result NO_CF = new CondFormat.Result();
     private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path iconPath = new Path();
@@ -2190,17 +2253,13 @@ public class SpreadsheetView extends View {
 
     private CondFormat.Result cfAt(int r, int c) {
         if (sheet == null || sheet.condRules.isEmpty()) return null;
-        if (cfSheet != sheet || cfVersion != sheet.version()) {
-            cfCache.clear();
-            cfSheet = sheet;
-            cfVersion = sheet.version();
-        }
+        Map<Long, CondFormat.Result> cfCache = cfStoreFor(sheet).map;
         long k = Sheet.key(r, c);
         CondFormat.Result res = cfCache.get(k);
         if (res == null) {
             res = CondFormat.evaluate(workbook, sheet, r, c);
             if (res == null) res = NO_CF;
-            if (cfCache.size() > 20000) cfCache.clear();
+            if (cfCache.size() > 40000) cfCache.clear();
             cfCache.put(k, res);
         }
         return res == NO_CF ? null : res;

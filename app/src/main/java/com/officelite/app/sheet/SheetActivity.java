@@ -2638,21 +2638,25 @@ public class SheetActivity extends AppCompatActivity {
 
     private void switchTo(int index) {
         final Sheet target = workbook.sheets.get(index);
-        if (target.isLoaded()) {
+        if (target.isLoaded() && !grid.needsWarm(workbook, target)) {
             grid.setData(workbook, target);
             rebuildTabs();
             return;
         }
-        // the cells of this sheet are still in the file: read them on a worker thread, with a progress dialog
-        final LoadDialog wait = new LoadDialog(this, "Loading sheet", target.name);
+        // reading the cells and calculating happen on a worker thread, with a progress dialog and a spinner that keeps turning
+        final boolean lazy = !target.isLoaded();
+        final LoadDialog wait = new LoadDialog(this, lazy ? "Loading sheet" : "Preparing sheet", target.name);
         wait.show();
-        if (reader != null) reader.progress = wait::update;
-        AppLog.i("sheet", "lazy load " + target.name + " " + AppLog.mem());
+        if (reader != null && lazy) reader.progress = (p, t) -> wait.update(Math.min(50, p / 2), t);
+        AppLog.i("sheet", "switch " + target.name + " lazy=" + lazy + " " + AppLog.mem());
         new Thread(() -> {
             Throwable err = null;
             final long t0 = System.currentTimeMillis();
             try {
-                target.ensureLoaded();
+                if (lazy) target.ensureLoaded();
+                wait.update(52, "Reading done");
+                grid.warm(workbook, target, wait::update);
+                wait.update(100, "Drawing " + target.name);
             } catch (Throwable e) {
                 err = e;
             }
@@ -2665,12 +2669,10 @@ public class SheetActivity extends AppCompatActivity {
                     return;
                 }
                 try {
-                    wait.setTitle("Preparing\u2026");
-                    wait.indeterminate("Drawing " + target.name);
                     grid.setData(workbook, target);
                     grid.runAfterNextDraw(wait::dismiss);
                     rebuildTabs();
-                    AppLog.i("sheet", "loaded " + target.name + " in " + (System.currentTimeMillis() - t0) + " ms " + AppLog.mem());
+                    AppLog.i("sheet", "ready " + target.name + " in " + (System.currentTimeMillis() - t0) + " ms " + AppLog.mem());
                 } catch (Throwable e) {
                     wait.dismiss();
                     showError("Could not show sheet " + target.name, e);

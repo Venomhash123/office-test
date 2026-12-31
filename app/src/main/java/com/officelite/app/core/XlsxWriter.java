@@ -518,6 +518,11 @@ public class XlsxWriter {
                         .append(ClipboardManager.plain(cell.computedNumber)).append("</v></c>");
                 return;
             }
+            if (cell.computedText == null || cell.computedText.isEmpty()) {
+                // the formula gives nothing (""): keep only the look of the cell, not an empty text value
+                sb.append("<c r=\"").append(ref).append("\"").append(s).append("/>");
+                return;
+            }
             inline(sb, ref, s, cell.computedText);
             return;
         }

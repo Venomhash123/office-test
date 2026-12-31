@@ -144,6 +144,12 @@ public class FormulaEngine {
     private Set<Cell> stale; // non-null during an incremental recalculation: only these cells are re-evaluated
     private DepGraph graph;
     private GraphBuilder builder;
+    private boolean blocked;
+
+    /** True when the idle graph build is waiting for a sheet that has not been loaded yet. */
+    public boolean graphBlocked() {
+        return blocked;
+    }
 
     // ---------------- public API ----------------
 
@@ -1072,10 +1078,16 @@ public class FormulaEngine {
         }
 
         /** Returns true when the whole graph is built. */
-        boolean step(long untilNanos) {
+        boolean step(long untilNanos, boolean allowLoad) {
+            blocked = false;
             while (sheetIdx < w.sheets.size()) {
                 Sheet sh = w.sheets.get(sheetIdx);
                 if (keys == null) {
+                    if (!allowLoad && !sh.isLoaded()) {
+                        // reading it now would parse the whole sheet on the UI thread: wait until the user opens it
+                        blocked = true;
+                        return false;
+                    }
                     keys = new ArrayList<>(sh.snapshotKeys());
                     pos = 0;
                 }
@@ -1105,13 +1117,17 @@ public class FormulaEngine {
      * Returns true when it is complete.
      */
     public boolean buildGraphStep(Workbook w, int budgetMs) {
+        return buildGraphStep(w, budgetMs, false);
+    }
+
+    public boolean buildGraphStep(Workbook w, int budgetMs, boolean allowLoad) {
         wb = w;
         if (graphReady(w)) return true;
         if (builder == null || builder.w != w || !builder.g.matches(w)) {
             graph = null;
             builder = new GraphBuilder(w);
         }
-        if (builder.step(System.nanoTime() + budgetMs * 1_000_000L)) {
+        if (builder.step(System.nanoTime() + budgetMs * 1_000_000L, allowLoad)) {
             graph = builder.g;
             builder = null;
             return true;
@@ -1121,7 +1137,7 @@ public class FormulaEngine {
 
     private boolean ensureGraph(Workbook w) {
         try {
-            while (!buildGraphStep(w, 1000)) {
+            while (!buildGraphStep(w, 1000, true)) {
                 // keep going: the user edited before the idle build finished
             }
             return true;

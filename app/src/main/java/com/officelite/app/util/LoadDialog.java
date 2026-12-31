@@ -22,10 +22,19 @@ public final class LoadDialog {
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (20 * d);
         box.setPadding(pad, (int) (8 * d), pad, (int) (8 * d));
+        LinearLayout head = new LinearLayout(a);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        // a spinning circle: it keeps turning because the work happens on another thread
+        ProgressBar spin = new ProgressBar(a);
+        spin.setIndeterminate(true);
+        head.addView(spin, new LinearLayout.LayoutParams((int) (32 * d), (int) (32 * d)));
         TextView name = new TextView(a);
         name.setText(detail);
         name.setTextSize(14);
-        box.addView(name);
+        name.setPadding((int) (12 * d), 0, 0, 0);
+        head.addView(name);
+        box.addView(head);
         bar = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
         bar.setIndeterminate(true);
