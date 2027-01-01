@@ -40,6 +40,7 @@ public class DocxReader {
     private Map<String, byte[]> files = new HashMap<>();
     private final Map<String, String[]> relMap = new HashMap<>(); // id -> {target, "External"|""}
     private final Map<String, String> commentText = new HashMap<>();
+    private final Map<String, String> noteText = new HashMap<>();
     private int tableCounter;
     private int imageBytes;
 
@@ -72,12 +73,82 @@ public class DocxReader {
         return readDocument(docXml, new HashMap<String, byte[]>(), new DocModel());
     }
 
+    private void readNotes(String part, String tag, String prefix) {
+        byte[] x = files.get(part);
+        if (x == null) return;
+        try {
+            NodeList nl = parse(x).getElementsByTagName(tag);
+            for (int i = 0; i < nl.getLength(); i++) {
+                Element e = (Element) nl.item(i);
+                String type = e.getAttribute("w:type");
+                if (!type.isEmpty() && !type.equals("normal")) continue;
+                StringBuilder sb = new StringBuilder();
+                NodeList ps = e.getElementsByTagName("w:p");
+                for (int k = 0; k < ps.getLength(); k++) {
+                    if (k > 0) sb.append('\n');
+                    sb.append(ps.item(k).getTextContent());
+                }
+                String t = sb.toString();
+                if (t.startsWith(" ")) t = t.substring(1);
+                noteText.put(prefix + e.getAttribute("w:id"), t);
+            }
+        } catch (IOException ignored) {
+            // notes are skipped
+        }
+    }
+
+    private void readSources(DocModel model) {
+        model.sources.clear();
+        byte[] x = files.get("customXml/item1.xml");
+        if (x == null) return;
+        try {
+            Document d = parse(x);
+            NodeList ss = d.getElementsByTagName("b:Source");
+            for (int i = 0; i < ss.getLength(); i++) {
+                Element e = (Element) ss.item(i);
+                DocModel.Source s = new DocModel.Source();
+                s.tag = textOf(e, "Tag");
+                s.type = textOf(e, "SourceType");
+                if (s.type.isEmpty()) s.type = "Book";
+                s.title = textOf(e, "Title");
+                s.year = textOf(e, "Year");
+                s.publisher = textOf(e, "Publisher");
+                s.url = textOf(e, "URL");
+                s.pages = textOf(e, "Pages");
+                NodeList last = e.getElementsByTagName("b:Last");
+                StringBuilder au = new StringBuilder();
+                for (int k = 0; k < last.getLength(); k++) {
+                    if (k > 0) au.append("; ");
+                    au.append(last.item(k).getTextContent());
+                }
+                s.author = au.toString();
+                if (!s.tag.isEmpty()) model.sources.add(s);
+            }
+            String st = d.getDocumentElement().getAttribute("StyleName");
+            if (st.equals("APA") || st.equals("MLA") || st.equals("Chicago")) model.citeStyle = st;
+        } catch (IOException | RuntimeException ignored) {
+            // sources are skipped
+        }
+    }
+
+    private static String textOf(Element parent, String local) {
+        NodeList l = parent.getElementsByTagName("b:" + local);
+        for (int i = 0; i < l.getLength(); i++) {
+            if (l.item(i).getParentNode() == parent) return l.item(i).getTextContent();
+        }
+        return "";
+    }
+
     private DocModel readDocument(byte[] docXml, Map<String, byte[]> filesIn, DocModel model) throws IOException {
         this.files = filesIn;
         relMap.clear();
         tableCounter = 0;
         imageBytes = 0;
         commentText.clear();
+        noteText.clear();
+        readNotes("word/footnotes.xml", "w:footnote", "f");
+        readNotes("word/endnotes.xml", "w:endnote", "e");
+        readSources(model);
         byte[] cmXml = files.get("word/comments.xml");
         if (cmXml != null) {
             try {
@@ -152,7 +223,8 @@ public class DocxReader {
         while ((e = zip.getNextEntry()) != null) {
             String name = e.getName();
             boolean media = name.startsWith("word/media/");
-            boolean cm = name.equals("word/comments.xml") || name.equals("word/settings.xml");
+            boolean cm = name.equals("word/comments.xml") || name.equals("word/settings.xml") || name.equals("word/footnotes.xml")
+                    || name.equals("word/endnotes.xml") || name.equals("customXml/item1.xml");
             if (e.isDirectory() || !(name.equals("word/document.xml") || name.equals("word/styles.xml")
                     || name.equals("word/vbaProject.bin") || name.equals("[Content_Types].xml") || name.equals("word/_rels/document.xml.rels")
                     || media || cm || (name.startsWith("word/header") && name.endsWith(".xml")) || (name.startsWith("word/footer") && name.endsWith(".xml")))) continue;
@@ -246,7 +318,8 @@ public class DocxReader {
     }
 
     static final java.util.Set<String> KNOWN_STYLES = new java.util.HashSet<>(java.util.Arrays.asList("Title", "Subtitle", "Heading1", "Heading2", "Heading3",
-            "Heading4", "Heading5", "Heading6", "Heading7", "Heading8", "Heading9", "Quote", "IntenseQuote", "ListParagraph", "NoSpacing"));
+            "Heading4", "Heading5", "Heading6", "Heading7", "Heading8", "Heading9", "Quote", "IntenseQuote", "ListParagraph", "NoSpacing",
+            "TOC1", "TOC2", "TOC3", "Caption", "Bibliography", "TableofFigures", "Index1"));
 
     private static int ulKind(String v) {
         switch (v) {
@@ -479,6 +552,16 @@ public class DocxReader {
                     text = n.getTextContent();
                 } else if (nm.equals("w:tab")) {
                     text = "\t";
+                } else if (nm.equals("w:footnoteReference") || nm.equals("w:endnoteReference")) {
+                    boolean fn = nm.equals("w:footnoteReference");
+                    String body = noteText.get((fn ? "f" : "e") + ((Element) n).getAttribute("w:id"));
+                    DocModel.Run fr = base.copyStyle();
+                    fr.text = "1";
+                    fr.script = 1;
+                    fr.foot = body == null ? "" : body;
+                    fr.footKind = fn ? 1 : 2;
+                    current.runs.add(fr);
+                    continue;
                 } else if (nm.equals("w:drawing")) {
                     DocModel.Image im = readImage((Element) n);
                     if (im != null) {

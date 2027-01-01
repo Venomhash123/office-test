@@ -32,6 +32,7 @@ final class PageRenderer {
         int firstLine, endLine, page;
         float x, y, w, h, top;
         int firstNumber; // line number of firstLine (0 = none)
+        int src = -1; // offset in the source text where the paragraph starts
     }
 
     private final List<Block> blocks = new ArrayList<>();
@@ -56,6 +57,12 @@ final class PageRenderer {
             ParaSpans.unit = Float.NaN;
             ParaSpans.maxWidth = Float.NaN;
         }
+    }
+
+    /** Page (1-based) on which the paragraph starting at this offset of the source text begins. */
+    int pageOf(int paraStart) {
+        for (Block b : blocks) if (b.src == paraStart) return b.page + 1;
+        return 1;
     }
 
     int pageCount() {
@@ -125,6 +132,7 @@ final class PageRenderer {
                         anyOnPage = false;
                     }
                     Block b = new Block();
+                    b.src = ps;
                     b.layout = build(slice, paint, (int) Math.ceil(w) + 4, false);
                     b.firstLine = 0;
                     b.endLine = b.layout.getLineCount();
@@ -179,6 +187,7 @@ final class PageRenderer {
                             end = line + 1;
                         }
                         Block b = new Block();
+                        b.src = ps;
                         b.layout = layout;
                         b.firstLine = line;
                         b.endLine = end;

@@ -32,6 +32,7 @@ public class DocxWriter {
     private final java.util.Set<String> mediaExts = new java.util.LinkedHashSet<>();
     private int linkCount, imageCount, bmCount;
     private final java.util.List<String> comments = new java.util.ArrayList<>();
+    private final java.util.List<String> footNotes = new java.util.ArrayList<>(), endNotes = new java.util.ArrayList<>();
 
     private static final String REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 
@@ -44,6 +45,8 @@ public class DocxWriter {
         imageCount = 0;
         bmCount = 0;
         comments.clear();
+        footNotes.clear();
+        endNotes.clear();
         boolean macro = (variant.equals("docm") || variant.equals("dotm")) && doc.vba != null;
         String body = documentXml(doc);
         boolean hasHeader = doc.header != null && !doc.header.isEmpty() || doc.pageNumber == 3 || (doc.watermark != null && !doc.watermark.isEmpty());
@@ -53,6 +56,9 @@ public class DocxWriter {
         if (macro) rl.append("<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>");
         if (doc.hyphenate || doc.pageColor != 0) rl.append("<Relationship Id=\"rIdSet\" Type=\"").append(REL).append("settings\" Target=\"settings.xml\"/>");
         if (!comments.isEmpty()) rl.append("<Relationship Id=\"rIdCmt\" Type=\"").append(REL).append("comments\" Target=\"comments.xml\"/>");
+        if (!footNotes.isEmpty()) rl.append("<Relationship Id=\"rIdFn\" Type=\"").append(REL).append("footnotes\" Target=\"footnotes.xml\"/>");
+        if (!doc.sources.isEmpty()) rl.append("<Relationship Id=\"rIdBib\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/>");
+        if (!endNotes.isEmpty()) rl.append("<Relationship Id=\"rIdEn\" Type=\"").append(REL).append("endnotes\" Target=\"endnotes.xml\"/>");
         if (hasHeader) rl.append("<Relationship Id=\"rIdHdr\" Type=\"").append(REL).append("header\" Target=\"header1.xml\"/>");
         if (hasFooter) rl.append("<Relationship Id=\"rIdFtr\" Type=\"").append(REL).append("footer\" Target=\"footer1.xml\"/>");
         for (String[] r : rels) {
@@ -73,6 +79,9 @@ public class DocxWriter {
         ct.append("<Override PartName=\"/word/document.xml\" ContentType=\"").append(mainType(variant)).append("\"/>")
                 .append("<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>");
         if (doc.hyphenate || doc.pageColor != 0) ct.append("<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
+        if (!footNotes.isEmpty()) ct.append("<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>");
+        if (!endNotes.isEmpty()) ct.append("<Override PartName=\"/word/endnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml\"/>");
+        if (!doc.sources.isEmpty()) ct.append("<Override PartName=\"/customXml/itemProps1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.customXmlProperties+xml\"/>");
         if (!comments.isEmpty()) ct.append("<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/>");
         if (hasHeader) ct.append("<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>");
         if (hasFooter) ct.append("<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>");
@@ -112,6 +121,9 @@ public class DocxWriter {
             put(zip, "word/settings.xml", HEAD + "<w:settings xmlns:w=\"" + W + "\">" + (doc.pageColor != 0 ? "<w:displayBackgroundShape/>" : "")
                     + (doc.hyphenate ? "<w:autoHyphenation/>" : "") + "</w:settings>");
         }
+        putNotes(zip, "footnotes", "footnote", footNotes);
+        putNotes(zip, "endnotes", "endnote", endNotes);
+        if (!doc.sources.isEmpty()) putSources(zip, doc);
         if (!comments.isEmpty()) {
             StringBuilder cx = new StringBuilder(HEAD + "<w:comments xmlns:w=\"" + W + "\">");
             for (int i = 0; i < comments.size(); i++) {
@@ -178,6 +190,13 @@ public class DocxWriter {
         STYLE_DEFS.put("IntenseQuote", new String[]{"Intense Quote", "-1", "22", "2F5496", "1", "1", "1"});
         STYLE_DEFS.put("ListParagraph", new String[]{"List Paragraph", "-1", "22", "000000", "0", "0", "0"});
         STYLE_DEFS.put("NoSpacing", new String[]{"No Spacing", "-1", "22", "000000", "0", "0", "0"});
+        STYLE_DEFS.put("TOC1", new String[]{"toc 1", "-1", "22", "000000", "0", "0", "0"});
+        STYLE_DEFS.put("TOC2", new String[]{"toc 2", "-1", "22", "000000", "0", "0", "0"});
+        STYLE_DEFS.put("TOC3", new String[]{"toc 3", "-1", "22", "000000", "0", "0", "0"});
+        STYLE_DEFS.put("Caption", new String[]{"caption", "-1", "18", "44546A", "1", "1", "0"});
+        STYLE_DEFS.put("Bibliography", new String[]{"Bibliography", "-1", "22", "000000", "0", "0", "0"});
+        STYLE_DEFS.put("TableofFigures", new String[]{"table of figures", "-1", "22", "000000", "0", "0", "0"});
+        STYLE_DEFS.put("Index1", new String[]{"index 1", "-1", "22", "000000", "0", "0", "0"});
     }
 
     private static String styleDefs() {
@@ -195,6 +214,43 @@ public class DocxWriter {
             sb.append("<w:sz w:val=\"").append(d[2]).append("\"/></w:rPr></w:style>");
         }
         return sb.toString();
+    }
+
+    private void putNotes(ZipOutputStream zip, String part, String tag, java.util.List<String> notes) throws IOException {
+        if (notes.isEmpty()) return;
+        StringBuilder x = new StringBuilder(HEAD + "<w:" + part + " xmlns:w=\"" + W + "\">");
+        x.append("<w:").append(tag).append(" w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:").append(tag).append(">");
+        x.append("<w:").append(tag).append(" w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:").append(tag).append(">");
+        for (int i = 0; i < notes.size(); i++) {
+            x.append("<w:").append(tag).append(" w:id=\"").append(i + 1).append("\">");
+            String[] lines = notes.get(i).split("\n", -1);
+            for (int k = 0; k < lines.length; k++) {
+                x.append("<w:p>");
+                if (k == 0) x.append("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:").append(tag).append("Ref/></w:r>");
+                x.append("<w:r><w:t xml:space=\"preserve\">").append(k == 0 ? " " : "").append(XlsxWriter.xml(lines[k])).append("</w:t></w:r></w:p>");
+            }
+            x.append("</w:").append(tag).append(">");
+        }
+        put(zip, "word/" + part + ".xml", x.append("</w:").append(part).append(">").toString());
+    }
+
+    /** Sources in Word's own bibliography format (customXml), so they show up under Manage Sources in Word too. */
+    private void putSources(ZipOutputStream zip, DocModel doc) throws IOException {
+        String B = "http://schemas.openxmlformats.org/officeDocument/2006/bibliography";
+        StringBuilder x = new StringBuilder(HEAD + "<b:Sources SelectedStyle=\"\\" + doc.citeStyle + ".XSL\" StyleName=\"" + doc.citeStyle + "\" xmlns:b=\"" + B + "\" xmlns=\"" + B + "\">");
+        for (DocModel.Source s : doc.sources) {
+            x.append("<b:Source><b:Tag>").append(XlsxWriter.xml(s.tag)).append("</b:Tag><b:SourceType>").append(XlsxWriter.xml(s.type)).append("</b:SourceType>");
+            if (!s.author.isEmpty()) x.append("<b:Author><b:Author><b:NameList><b:Person><b:Last>").append(XlsxWriter.xml(s.author)).append("</b:Last></b:Person></b:NameList></b:Author></b:Author>");
+            if (!s.title.isEmpty()) x.append("<b:Title>").append(XlsxWriter.xml(s.title)).append("</b:Title>");
+            if (!s.year.isEmpty()) x.append("<b:Year>").append(XlsxWriter.xml(s.year)).append("</b:Year>");
+            if (!s.publisher.isEmpty()) x.append("<b:Publisher>").append(XlsxWriter.xml(s.publisher)).append("</b:Publisher>");
+            if (!s.url.isEmpty()) x.append("<b:URL>").append(XlsxWriter.xml(s.url)).append("</b:URL>");
+            if (!s.pages.isEmpty()) x.append("<b:Pages>").append(XlsxWriter.xml(s.pages)).append("</b:Pages>");
+            x.append("</b:Source>");
+        }
+        put(zip, "customXml/item1.xml", x.append("</b:Sources>").toString());
+        put(zip, "customXml/itemProps1.xml", HEAD + "<ds:datastoreItem ds:itemID=\"{5D3E9C1A-1B7F-4B6E-9C11-0F8E2A6B7D10}\" xmlns:ds=\"http://schemas.openxmlformats.org/officeDocument/2006/customXml\"><ds:schemaRefs><ds:schemaRef ds:uri=\"" + B + "\"/></ds:schemaRefs></ds:datastoreItem>");
+        put(zip, "customXml/_rels/item1.xml.rels", HEAD + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps\" Target=\"itemProps1.xml\"/></Relationships>");
     }
 
     private void put(ZipOutputStream zip, String name, String content) throws IOException {
@@ -359,6 +415,14 @@ public class DocxWriter {
                     comments.add(openCmText);
                     sb.append("<w:commentRangeStart w:id=\"").append(openCm).append("\"/>");
                 }
+            }
+            if (r.foot != null) {
+                boolean fn = r.footKind != 2;
+                java.util.List<String> lst = fn ? footNotes : endNotes;
+                lst.add(r.foot);
+                sb.append("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:").append(fn ? "footnote" : "endnote")
+                        .append("Reference w:id=\"").append(lst.size()).append("\"/></w:r>");
+                continue;
             }
             String linkId = null;
             if (r.link != null && !r.link.isEmpty()) {

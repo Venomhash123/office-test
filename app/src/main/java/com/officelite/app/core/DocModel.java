@@ -8,6 +8,75 @@ public class DocModel {
 
     public static final int LEFT = 0, CENTER = 1, RIGHT = 2, JUSTIFY = 3;
 
+    /** A bibliography source (References > Manage Sources). */
+    public static class Source {
+        public String tag = "", type = "Book", author = "", title = "", year = "", publisher = "", url = "", pages = "";
+
+        public Source copy() {
+            Source s = new Source();
+            s.tag = tag;
+            s.type = type;
+            s.author = author;
+            s.title = title;
+            s.year = year;
+            s.publisher = publisher;
+            s.url = url;
+            s.pages = pages;
+            return s;
+        }
+    }
+
+    public final List<Source> sources = new ArrayList<>();
+    /** Citation style: APA, MLA or Chicago. */
+    public String citeStyle = "APA";
+
+    /**
+     * For formats without footnotes: replaces the note markers by plain numbers and adds a "Notes" list at the end.
+     * Works on a copy; the document itself is not changed.
+     */
+    public DocModel withNotesAtEnd() {
+        boolean any = false;
+        for (Para p : paras) for (Run r : p.runs) if (r.foot != null) any = true;
+        if (!any) return this;
+        DocModel c = new DocModel();
+        c.copyPageFrom(this);
+        c.paras.clear();
+        List<String> notes = new ArrayList<>();
+        for (Para p : paras) {
+            Para q = p;
+            boolean has = false;
+            for (Run r : p.runs) if (r.foot != null) has = true;
+            if (has) {
+                q = new Para();
+                q.align = p.align; q.indentPt = p.indentPt; q.rightPt = p.rightPt; q.firstPt = p.firstPt; q.beforePt = p.beforePt;
+                q.afterPt = p.afterPt; q.spacingPct = p.spacingPct; q.shade = p.shade; q.border = p.border; q.style = p.style;
+                q.tableId = p.tableId; q.colWidths = p.colWidths;
+                for (Run r : p.runs) {
+                    Run n = r.copyStyle();
+                    n.text = r.text;
+                    if (r.foot != null) {
+                        notes.add(r.foot);
+                        n.text = String.valueOf(notes.size());
+                        n.foot = null;
+                        n.script = 1;
+                    }
+                    q.runs.add(n);
+                }
+            }
+            c.paras.add(q);
+        }
+        Para h = new Para();
+        h.style = "Heading2";
+        h.runs.add(new Run("Notes"));
+        c.paras.add(h);
+        for (int i = 0; i < notes.size(); i++) {
+            Para n = new Para();
+            n.runs.add(new Run((i + 1) + ". " + notes.get(i)));
+            c.paras.add(n);
+        }
+        return c;
+    }
+
     public static class Run {
         public String text = "";
         public boolean bold, italic, underline;
@@ -30,6 +99,9 @@ public class DocModel {
         public int ulStyle;
         /** 1 superscript, -1 subscript, 0 normal. */
         public int script;
+        /** This run is a footnote / endnote marker and foot holds the note text (footKind 1 footnote, 2 endnote); null for none. */
+        public String foot;
+        public int footKind;
 
         public Run() {
         }
@@ -40,7 +112,7 @@ public class DocModel {
 
         public boolean sameStyle(Run o) {
             return bold == o.bold && italic == o.italic && underline == o.underline
-                    && java.util.Objects.equals(link, o.link) && java.util.Objects.equals(bookmark, o.bookmark) && java.util.Objects.equals(comment, o.comment) && ulStyle == o.ulStyle && strike == o.strike && script == o.script
+                    && java.util.Objects.equals(link, o.link) && java.util.Objects.equals(bookmark, o.bookmark) && java.util.Objects.equals(comment, o.comment) && ulStyle == o.ulStyle && strike == o.strike && script == o.script && foot == null && o.foot == null
                     && sizePt == o.sizePt && color == o.color && highlight == o.highlight
                     && (font == null ? o.font == null : font.equals(o.font));
         }
@@ -59,6 +131,8 @@ public class DocModel {
             r.link = link;
             r.bookmark = bookmark;
             r.comment = comment;
+            r.foot = foot;
+            r.footKind = footKind;
             r.script = script;
             return r;
         }
@@ -134,6 +208,18 @@ public class DocModel {
 
     public DocModel() {
         paras.add(new Para());
+    }
+
+    /** Copies page setup, header/footer and sources (not the paragraphs). */
+    public void copyPageFrom(DocModel o) {
+        header = o.header; footer = o.footer; pageNumber = o.pageNumber;
+        pageW = o.pageW; pageH = o.pageH; marginTop = o.marginTop; marginBottom = o.marginBottom;
+        marginLeft = o.marginLeft; marginRight = o.marginRight; columns = o.columns;
+        lineNumbers = o.lineNumbers; hyphenate = o.hyphenate; pageColor = o.pageColor; watermark = o.watermark;
+        pageBorder = o.pageBorder; borderColor = o.borderColor; variant = o.variant; vba = o.vba;
+        citeStyle = o.citeStyle;
+        sources.clear();
+        for (Source s : o.sources) sources.add(s.copy());
     }
 
     public String plainText() {

@@ -321,6 +321,22 @@ final class ParaSpans {
         }
     }
 
+    /** A footnote (kind 1) or endnote (kind 2) marker: the marker text is its number; text is the note. */
+    static final class Foot extends android.text.style.CharacterStyle {
+        final int kind;
+        final String text;
+
+        Foot(int kind, String text) {
+            this.kind = kind;
+            this.text = text == null ? "" : text;
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint tp) {
+            tp.setColor(0xFF1A56B0);
+        }
+    }
+
     /** A review comment: the commented text gets a light amber background. */
     static final class Note extends android.text.style.CharacterStyle implements android.text.style.UpdateAppearance {
         final String text;

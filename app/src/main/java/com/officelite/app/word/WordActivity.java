@@ -387,6 +387,7 @@ public class WordActivity extends AppCompatActivity {
             loading = true;
             editor.setText(prebuilt != null ? prebuilt : DocBridge.toSpannable(m));
             loading = false;
+            renumberNotes();
             mono = ld.type == WordFormats.Type.TXT;
             applyMono();
             headingParas.clear();
@@ -481,6 +482,9 @@ public class WordActivity extends AppCompatActivity {
             dm.watermark = pg.watermark;
             dm.pageBorder = pg.pageBorder;
             dm.borderColor = pg.borderColor;
+            dm.citeStyle = pg.citeStyle;
+            dm.sources.clear();
+            for (DocModel.Source so : pg.sources) dm.sources.add(so.copy());
             WordFormats.write(dm, docType, docName, out);
             dirty = false;
             updateTitle();
@@ -514,7 +518,7 @@ public class WordActivity extends AppCompatActivity {
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Cannot write file");
             final int pageW = pg.pageW, pageH = pg.pageH, margin = pg.marginLeft;
-            PageRenderer renderer = new PageRenderer(editor.getText(), pg);
+            PageRenderer renderer = new PageRenderer(withNotesList(), pg);
             for (int i = 0; i < renderer.pageCount(); i++) {
                 PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(pageW, pageH, i + 1).create();
                 PdfDocument.Page page = pdf.startPage(info);
@@ -1806,6 +1810,8 @@ public class WordActivity extends AppCompatActivity {
         pg.watermark = null;
         pg.pageBorder = 0;
         pg.borderColor = 0;
+        pg.citeStyle = "APA";
+        pg.sources.clear();
         applyPageToEditor();
     }
 
@@ -1823,6 +1829,9 @@ public class WordActivity extends AppCompatActivity {
         pg.watermark = from.watermark;
         pg.pageBorder = from.pageBorder;
         pg.borderColor = from.borderColor;
+        pg.citeStyle = from.citeStyle;
+        pg.sources.clear();
+        for (DocModel.Source so : from.sources) pg.sources.add(so.copy());
         applyPageToEditor();
     }
 
@@ -1939,6 +1948,893 @@ public class WordActivity extends AppCompatActivity {
             insertPageBreak();
             if (w == 1) Toast.makeText(this, "New page started. Page setup applies to the whole document", Toast.LENGTH_LONG).show();
         }).show();
+    }
+
+    // ---------- References tab ----------
+    private int tocLevels = 3;
+    private boolean tocPages = true, tocDots = true;
+    private static final String[] TOC_IDS = {"TOC1", "TOC2", "TOC3"};
+
+    private void tip(String m) {
+        Toast.makeText(this, m, Toast.LENGTH_SHORT).show();
+    }
+
+    private String paraStyle(int ps) {
+        Editable ed = editor.getText();
+        ParaSpans.Named[] n = ed.getSpans(ps, Math.min(ed.length(), ps + 1), ParaSpans.Named.class);
+        return n.length > 0 ? n[0].id : null;
+    }
+
+    private static boolean idIn(String id, String... ids) {
+        if (id == null) return false;
+        for (String x : ids) if (x.equals(id)) return true;
+        return false;
+    }
+
+    /** First and last+1 offsets of the run of consecutive paragraphs that have one of these styles, or null. */
+    private int[] regionOf(String... ids) {
+        Editable ed = editor.getText();
+        int s = -1, e = -1;
+        for (int st : paragraphStarts()) {
+            if (idIn(paraStyle(st), ids)) {
+                if (s < 0) s = st;
+                e = Math.min(ed.length(), paraEnd(st) + 1);
+            } else if (s >= 0) {
+                break;
+            }
+        }
+        return s < 0 ? null : new int[]{s, e};
+    }
+
+    /** One paragraph (with its trailing newline) for the References features. */
+    private SpannableStringBuilder refPara(String text, String style, int indent, int first, String link, int italicFrom, int italicTo) {
+        SpannableStringBuilder sb = new SpannableStringBuilder(text + "\n");
+        int n = sb.length();
+        if (style != null) sb.setSpan(new ParaSpans.Named(style), 0, n, Spanned.SPAN_PARAGRAPH);
+        if (indent > 0 || first != 0) sb.setSpan(new ParaSpans.Indent(indent, first), 0, n, Spanned.SPAN_PARAGRAPH);
+        int tl = n - 1;
+        if (tl > 0) {
+            if ("Caption".equals(style)) {
+                sb.setSpan(new StyleSpan(Typeface.ITALIC), 0, tl, DocBridge.FLAGS);
+                sb.setSpan(new AbsoluteSizeSpan(Math.round(9 * DocBridge.SCALE), true), 0, tl, DocBridge.FLAGS);
+                sb.setSpan(new ForegroundColorSpan(0xFF44546A), 0, tl, DocBridge.FLAGS);
+            }
+            if (italicTo > italicFrom && italicFrom >= 0 && italicTo <= tl) sb.setSpan(new StyleSpan(Typeface.ITALIC), italicFrom, italicTo, DocBridge.FLAGS);
+            if (link != null) sb.setSpan(new ParaSpans.Link(link), 0, tl, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+
+    private SpannableStringBuilder plainHeading(String text, String style) {
+        SpannableStringBuilder sb = refPara(text, style, 0, 0, null, -1, -1);
+        int tl = sb.length() - 1;
+        if (style == null && tl > 0) {
+            sb.setSpan(new StyleSpan(Typeface.BOLD), 0, tl, DocBridge.FLAGS);
+            sb.setSpan(new AbsoluteSizeSpan(Math.round(16 * DocBridge.SCALE), true), 0, tl, DocBridge.FLAGS);
+            sb.setSpan(new ForegroundColorSpan(0xFF2F5496), 0, tl, DocBridge.FLAGS);
+        }
+        return sb;
+    }
+
+    private PageRenderer pagesNow() {
+        try {
+            return new PageRenderer(editor.getText(), pg);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    /** Inserts a block of finished paragraphs (each ends with a newline) at the cursor, or replaces the region when given. */
+    private void putBlock(SpannableStringBuilder block, int[] region) {
+        Editable ed = editor.getText();
+        if (region != null) {
+            ed.replace(region[0], region[1], block);
+        } else {
+            SpannableStringBuilder b = new SpannableStringBuilder(block);
+            if (b.length() > 0) b.delete(b.length() - 1, b.length());
+            insertParagraphs(b);
+        }
+        dirty = true;
+        editor.invalidate();
+    }
+
+    /** Replaces the text [st,en) but keeps the spans that covered exactly that text (marks, links, superscript ...). */
+    private void swapText(int st, int en, String t) {
+        Editable ed = editor.getText();
+        List<Object> keep = new ArrayList<>();
+        List<Integer> flags = new ArrayList<>();
+        for (Object o : ed.getSpans(st, en, Object.class)) {
+            if (ed.getSpanStart(o) == st && ed.getSpanEnd(o) == en && !(o instanceof android.text.style.ParagraphStyle)
+                    && (ed.getSpanFlags(o) & Spanned.SPAN_COMPOSING) == 0 && o instanceof android.text.style.CharacterStyle) {
+                keep.add(o);
+                flags.add(ed.getSpanFlags(o));
+            }
+        }
+        for (Object o : keep) ed.removeSpan(o);
+        ed.replace(st, en, t);
+        for (int i = 0; i < keep.size(); i++) ed.setSpan(keep.get(i), st, st + t.length(), flags.get(i));
+    }
+
+    // ---- table of contents ----
+
+    private void tocMenu() {
+        final String[] names = {"Automatic Table 1 (with page numbers)", "Automatic Table 2 (links only)", "Custom table\u2026", "Remove table"};
+        new AlertDialog.Builder(this).setTitle("Table of contents").setItems(names, (d, w) -> {
+            if (w == 0) {
+                tocLevels = 3;
+                tocPages = true;
+                tocDots = true;
+                makeToc();
+            } else if (w == 1) {
+                tocLevels = 3;
+                tocPages = false;
+                tocDots = false;
+                makeToc();
+            } else if (w == 2) {
+                customTocDialog();
+            } else {
+                int[] r = regionOf(TOC_IDS);
+                if (r == null) {
+                    tip("There is no table of contents");
+                    return;
+                }
+                pushUndo(true);
+                editor.getText().delete(r[0], r[1]);
+                dirty = true;
+            }
+        }).show();
+    }
+
+    private void customTocDialog() {
+        final android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final android.widget.CheckBox pages = new android.widget.CheckBox(this);
+        pages.setText("Show page numbers");
+        pages.setChecked(tocPages);
+        final android.widget.CheckBox dots = new android.widget.CheckBox(this);
+        dots.setText("Dotted leader before the page number");
+        dots.setChecked(tocDots);
+        final android.widget.RadioGroup lv = new android.widget.RadioGroup(this);
+        String[] labels = {"Heading 1 only", "Heading 1 - 2", "Heading 1 - 3"};
+        for (int i = 0; i < 3; i++) {
+            android.widget.RadioButton rb = new android.widget.RadioButton(this);
+            rb.setText(labels[i]);
+            rb.setId(100 + i + 1);
+            lv.addView(rb);
+        }
+        lv.check(100 + tocLevels);
+        box.addView(pages);
+        box.addView(dots);
+        box.addView(lv);
+        new AlertDialog.Builder(this).setTitle("Custom table of contents").setView(box)
+                .setPositiveButton("Insert", (d, w) -> {
+                    tocPages = pages.isChecked();
+                    tocDots = dots.isChecked() && tocPages;
+                    tocLevels = Math.max(1, Math.min(3, lv.getCheckedRadioButtonId() - 100));
+                    makeToc();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private SpannableStringBuilder tocBlock(PageRenderer pr) {
+        Editable ed = editor.getText();
+        SpannableStringBuilder out = new SpannableStringBuilder();
+        for (ParaSpans.Mark m : allMarks()) {
+            if (!m.name.startsWith("toc_")) continue;
+            String[] parts = m.name.split("_");
+            int lv = parts.length > 2 ? Math.max(1, Math.min(3, Integer.parseInt(parts[2]))) : 1;
+            int s = ed.getSpanStart(m), e = ed.getSpanEnd(m);
+            if (s < 0 || e <= s) continue;
+            String title = ed.subSequence(s, e).toString().replace('\n', ' ').trim();
+            String line = title;
+            if (tocPages) {
+                String pageNo = String.valueOf(pr == null ? 1 : pr.pageOf(paraStart(s)));
+                int dotsN = tocDots ? Math.max(3, 60 - (lv - 1) * 3 - title.length() - pageNo.length()) : 2;
+                StringBuilder sb = new StringBuilder(title).append(' ');
+                for (int i = 0; i < dotsN; i++) sb.append(tocDots ? '.' : ' ');
+                line = sb.append(' ').append(pageNo).toString();
+            }
+            out.append(refPara(line, TOC_IDS[lv - 1], (lv - 1) * 14, 0, "#" + m.name, -1, -1));
+        }
+        return out;
+    }
+
+    private void makeToc() {
+        Editable ed = editor.getText();
+        pushUndo(true);
+        int[] old = regionOf(TOC_IDS);
+        int at = -1;
+        if (old != null) {
+            at = old[0];
+            ed.delete(old[0], old[1]);
+        }
+        for (ParaSpans.Mark m : allMarks()) if (m.name.startsWith("toc_")) ed.removeSpan(m);
+        int n = 0;
+        for (int st : paragraphStarts()) {
+            String id = paraStyle(st);
+            if (id == null || !id.startsWith("Heading") || id.length() != 8) continue;
+            int lv = id.charAt(7) - '0';
+            if (lv < 1 || lv > tocLevels) continue;
+            int pe = paraEnd(st);
+            if (pe <= st || ed.subSequence(st, pe).toString().trim().isEmpty()) continue;
+            ed.setSpan(new ParaSpans.Mark("toc_" + (++n) + "_" + lv), st, pe, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (n == 0) {
+            tip("No headings found. Give lines the Heading 1-3 style first (Home > Styles)");
+            return;
+        }
+        if (at >= 0) {
+            ed.insert(at, tocBlock(pagesNow()));
+        } else {
+            SpannableStringBuilder all = new SpannableStringBuilder();
+            all.append(plainHeading("Contents", null));
+            all.append(tocBlock(pagesNow()));
+            putBlock(all, null);
+        }
+        // the table itself moved the text: numbers are worked out again once it is in place
+        int[] r = regionOf(TOC_IDS);
+        if (r != null) ed.replace(r[0], r[1], tocBlock(pagesNow()));
+        dirty = true;
+        editor.invalidate();
+        tip("Table of contents ready. Tap Update table after changing headings or pages");
+    }
+
+    private void updateFields() {
+        pushUndo(true);
+        renumberCaptions();
+        renumberNotes();
+        int[] r = regionOf(TOC_IDS);
+        if (r != null) {
+            int max = 1;
+            boolean numbers = false;
+            for (int st : paragraphStarts()) {
+                String id = paraStyle(st);
+                if (idIn(id, TOC_IDS)) {
+                    max = Math.max(max, id.charAt(3) - '0');
+                    int pe = paraEnd(st);
+                    numbers = pe > st && Character.isDigit(editor.getText().charAt(pe - 1));
+                }
+            }
+            tocLevels = max;
+            tocPages = numbers;
+            tocDots = numbers && editor.getText().subSequence(r[0], r[1]).toString().contains("...");
+            makeToc();
+        }
+        if (regionOf("TableofFigures") != null) makeFigureTable(figureLabelInTable());
+        if (regionOf("Bibliography") != null) writeBibliography(true);
+        if (regionOf("Index1") != null) makeIndex();
+        tip("Fields updated");
+    }
+
+    // ---- footnotes and endnotes ----
+
+    private static String roman(int n) {
+        String[] r = {"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"};
+        int[] v = {1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1};
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < v.length; i++) while (n >= v[i]) {
+            sb.append(r[i]);
+            n -= v[i];
+        }
+        return sb.toString();
+    }
+
+    private List<ParaSpans.Foot> allNotes() {
+        Editable ed = editor.getText();
+        ParaSpans.Foot[] fs = ed.getSpans(0, ed.length(), ParaSpans.Foot.class);
+        List<ParaSpans.Foot> l = new ArrayList<>(java.util.Arrays.asList(fs));
+        java.util.Collections.sort(l, (a, b) -> ed.getSpanStart(a) - ed.getSpanStart(b));
+        return l;
+    }
+
+    private void renumberNotes() {
+        Editable ed = editor.getText();
+        int fn = 0, en = 0;
+        for (ParaSpans.Foot f : allNotes()) {
+            String label = f.kind == 2 ? roman(++en) : String.valueOf(++fn);
+            int st = ed.getSpanStart(f), e = ed.getSpanEnd(f);
+            if (st < 0 || e <= st) continue;
+            if (!ed.subSequence(st, e).toString().equals(label)) swapText(st, e, label);
+        }
+    }
+
+    private void addNote(final int kind) {
+        final EditText et = new EditText(this);
+        et.setHint(kind == 2 ? "Endnote text" : "Footnote text");
+        et.setMinLines(2);
+        new AlertDialog.Builder(this).setTitle(kind == 2 ? "Insert endnote" : "Insert footnote").setView(et)
+                .setPositiveButton("Insert", (d, w) -> {
+                    String t = et.getText().toString().trim();
+                    if (t.isEmpty()) return;
+                    insertNoteMarker(kind, t);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void insertNoteMarker(int kind, String text) {
+        pushUndo(true);
+        Editable ed = editor.getText();
+        int at = selEnd();
+        ed.insert(at, "1");
+        ed.setSpan(new ParaSpans.Foot(kind, text), at, at + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ed.setSpan(new SuperscriptSpan(), at, at + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        renumberNotes();
+        editor.setSelection(Math.min(ed.length(), ed.getSpanEnd(ed.getSpans(at, at + 1, ParaSpans.Foot.class)[0])));
+        dirty = true;
+        tip(kind == 2 ? "Endnote added (shown as a list at the end in Print layout and PDF)" : "Footnote added");
+    }
+
+    private void nextNote() {
+        List<ParaSpans.Foot> l = allNotes();
+        if (l.isEmpty()) {
+            tip("No footnotes or endnotes yet");
+            return;
+        }
+        Editable ed = editor.getText();
+        ParaSpans.Foot pick = l.get(0);
+        for (ParaSpans.Foot f : l) {
+            if (ed.getSpanStart(f) >= selEnd()) {
+                pick = f;
+                break;
+            }
+        }
+        editor.requestFocus();
+        editor.setSelection(ed.getSpanEnd(pick));
+        editNote(pick);
+    }
+
+    private void showNotes() {
+        final List<ParaSpans.Foot> l = allNotes();
+        if (l.isEmpty()) {
+            tip("No footnotes or endnotes yet");
+            return;
+        }
+        Editable ed = editor.getText();
+        String[] items = new String[l.size()];
+        for (int i = 0; i < items.length; i++) {
+            ParaSpans.Foot f = l.get(i);
+            items[i] = ed.subSequence(ed.getSpanStart(f), ed.getSpanEnd(f)) + (f.kind == 2 ? " (endnote)  " : "  ") + f.text.replace('\n', ' ');
+        }
+        new AlertDialog.Builder(this).setTitle("Notes").setItems(items, (d, w) -> {
+            editor.requestFocus();
+            editor.setSelection(Math.min(editor.length(), ed.getSpanEnd(l.get(w))));
+            editNote(l.get(w));
+        }).setNegativeButton("Close", null).show();
+    }
+
+    private void editNote(final ParaSpans.Foot f) {
+        final EditText et = new EditText(this);
+        et.setText(f.text);
+        et.setMinLines(2);
+        new AlertDialog.Builder(this).setTitle(f.kind == 2 ? "Endnote" : "Footnote").setView(et)
+                .setPositiveButton("Save", (d, w) -> {
+                    Editable ed = editor.getText();
+                    int s = ed.getSpanStart(f), e = ed.getSpanEnd(f);
+                    if (s < 0) return;
+                    pushUndo(true);
+                    ed.removeSpan(f);
+                    ed.setSpan(new ParaSpans.Foot(f.kind, et.getText().toString().trim()), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    dirty = true;
+                }).setNeutralButton("Delete", (d, w) -> {
+                    Editable ed = editor.getText();
+                    int s = ed.getSpanStart(f), e = ed.getSpanEnd(f);
+                    if (s < 0) return;
+                    pushUndo(true);
+                    ed.delete(s, e);
+                    renumberNotes();
+                    dirty = true;
+                }).setNegativeButton("Close", null).show();
+    }
+
+    /** The text for Print layout and PDF: footnotes and endnotes are listed at the end of the document. */
+    private Spanned withNotesList() {
+        List<ParaSpans.Foot> l = allNotes();
+        if (l.isEmpty()) return editor.getText();
+        SpannableStringBuilder sb = new SpannableStringBuilder(editor.getText());
+        sb.append("\nNotes\n");
+        sb.setSpan(new StyleSpan(Typeface.BOLD), sb.length() - 6, sb.length() - 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int fn = 0, en = 0;
+        for (int i = 0; i < l.size(); i++) {
+            ParaSpans.Foot f = l.get(i);
+            String label = f.kind == 2 ? roman(++en) : String.valueOf(++fn);
+            sb.append(label).append(". ").append(f.text.replace('\n', ' '));
+            if (i < l.size() - 1) sb.append('\n');
+        }
+        return sb;
+    }
+
+    // ---- citations, sources, bibliography ----
+
+    private String authorCite(String author) {
+        String[] a = author.split(";");
+        for (int i = 0; i < a.length; i++) {
+            a[i] = a[i].trim();
+            int c = a[i].indexOf(',');
+            if (c > 0) a[i] = a[i].substring(0, c).trim();
+        }
+        if (author.trim().isEmpty()) return "";
+        if (a.length == 1) return a[0];
+        if (a.length == 2) return a[0] + (pg.citeStyle.equals("APA") ? " & " : " and ") + a[1];
+        return a[0] + " et al.";
+    }
+
+    private static String endDot(String s) {
+        s = s.trim();
+        if (s.isEmpty()) return s;
+        char c = s.charAt(s.length() - 1);
+        return c == '.' || c == '?' || c == '!' ? s : s + ".";
+    }
+
+    private String citeText(DocModel.Source s, String page) {
+        String au = authorCite(s.author);
+        if (au.isEmpty()) au = s.title;
+        String yr = s.year.isEmpty() ? "n.d." : s.year;
+        if (pg.citeStyle.equals("MLA")) return "(" + au + (page.isEmpty() ? "" : " " + page) + ")";
+        return "(" + au + ", " + yr + (page.isEmpty() ? "" : ", p. " + page) + ")";
+    }
+
+    /** {entry text, italic from, italic to}. */
+    private Object[] bibEntry(DocModel.Source s) {
+        StringBuilder sb = new StringBuilder();
+        int it0 = -1, it1 = -1;
+        String style = pg.citeStyle;
+        String au = s.author.replace(";", ",").trim();
+        if (!au.isEmpty()) sb.append(endDot(au)).append(' ');
+        if (style.equals("APA")) {
+            sb.append('(').append(s.year.isEmpty() ? "n.d." : s.year).append("). ");
+            it0 = sb.length();
+            sb.append(endDot(s.title));
+            it1 = sb.length();
+            if (!s.publisher.isEmpty()) sb.append(' ').append(endDot(s.publisher));
+        } else {
+            it0 = sb.length();
+            sb.append(endDot(s.title));
+            it1 = sb.length();
+            String pub = s.publisher.isEmpty() ? "" : s.publisher;
+            String yr = s.year;
+            String tail = pub + (!pub.isEmpty() && !yr.isEmpty() ? ", " : "") + yr;
+            if (!tail.isEmpty()) sb.append(' ').append(endDot(tail));
+        }
+        if (!s.pages.isEmpty()) sb.append(" pp. ").append(endDot(s.pages));
+        if (!s.url.isEmpty()) sb.append(' ').append(s.url);
+        return new Object[]{sb.toString().trim(), it0, it1};
+    }
+
+    private void writeBibliography(boolean update) {
+        if (pg.sources.isEmpty()) {
+            tip("Add a source first (Manage sources)");
+            return;
+        }
+        Editable ed = editor.getText();
+        pushUndo(true);
+        List<DocModel.Source> sorted = new ArrayList<>(pg.sources);
+        java.util.Collections.sort(sorted, (a, b) -> {
+            int c = a.author.compareToIgnoreCase(b.author);
+            return c != 0 ? c : a.year.compareTo(b.year);
+        });
+        SpannableStringBuilder body = new SpannableStringBuilder();
+        for (DocModel.Source s : sorted) {
+            Object[] e = bibEntry(s);
+            body.append(refPara((String) e[0], "Bibliography", 36, -36, null, (Integer) e[1], (Integer) e[2]));
+        }
+        String head = pg.citeStyle.equals("APA") ? "References" : pg.citeStyle.equals("MLA") ? "Works Cited" : "Bibliography";
+        int[] r = regionOf("Bibliography");
+        if (r != null) {
+            ed.replace(r[0], r[1], body);
+            // the heading above the entries follows the style
+            int hs = paraStart(Math.max(0, r[0] - 1));
+            String cur = ed.subSequence(hs, Math.max(hs, paraEnd(hs))).toString();
+            if (cur.equals("References") || cur.equals("Works Cited") || cur.equals("Bibliography")) {
+                if (!cur.equals(head)) swapText(hs, hs + cur.length(), head);
+            }
+        } else if (!update) {
+            SpannableStringBuilder all = new SpannableStringBuilder();
+            all.append(plainHeading(head, "Heading1"));
+            all.append(body);
+            putBlock(all, null);
+        }
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private void bibliographyMenu() {
+        final String[] names = {"Insert bibliography", "Update bibliography"};
+        new AlertDialog.Builder(this).setTitle("Bibliography").setItems(names, (d, w) -> {
+            if (w == 1 && regionOf("Bibliography") == null) {
+                tip("There is no bibliography yet");
+                return;
+            }
+            writeBibliography(w == 1);
+        }).show();
+    }
+
+    private void citeStyleMenu() {
+        final String[] names = {"APA", "MLA", "Chicago"};
+        int cur = java.util.Arrays.asList(names).indexOf(pg.citeStyle);
+        new AlertDialog.Builder(this).setTitle("Citation style").setSingleChoiceItems(names, Math.max(0, cur), (d, w) -> {
+            pg.citeStyle = names[w];
+            dirty = true;
+            d.dismiss();
+            if (regionOf("Bibliography") != null) writeBibliography(true);
+            tip(names[w] + " style selected" + (w == 2 ? ": citations are inserted as footnotes" : ""));
+        }).show();
+    }
+
+    private void insertCitation() {
+        if (pg.sources.isEmpty()) {
+            sourceForm(null, () -> insertCitation());
+            return;
+        }
+        final String[] items = new String[pg.sources.size() + 1];
+        for (int i = 0; i < pg.sources.size(); i++) {
+            DocModel.Source s = pg.sources.get(i);
+            items[i] = (s.author.isEmpty() ? s.title : s.author) + " (" + (s.year.isEmpty() ? "n.d." : s.year) + ")  " + s.title;
+        }
+        items[items.length - 1] = "Add new source\u2026";
+        new AlertDialog.Builder(this).setTitle("Insert citation").setItems(items, (d, w) -> {
+            if (w == items.length - 1) {
+                sourceForm(null, () -> insertCitation());
+                return;
+            }
+            final DocModel.Source s = pg.sources.get(w);
+            final EditText pgEt = new EditText(this);
+            pgEt.setHint("Page (optional)");
+            new AlertDialog.Builder(this).setTitle("Citation").setView(pgEt).setPositiveButton("Insert", (d2, w2) -> {
+                String page = pgEt.getText().toString().trim();
+                if (pg.citeStyle.equals("Chicago")) {
+                    String au = s.author.replace(";", ",").trim();
+                    String note = (au.isEmpty() ? "" : au + ", ") + s.title + " (" + (s.publisher.isEmpty() ? "" : s.publisher + ", ") + s.year + ")"
+                            + (page.isEmpty() ? "" : ", " + page) + ".";
+                    insertNoteMarker(1, note);
+                } else {
+                    insertText(citeText(s, page));
+                }
+            }).setNegativeButton("Cancel", null).show();
+        }).show();
+    }
+
+    private void manageSources() {
+        final List<DocModel.Source> l = pg.sources;
+        final String[] items = new String[l.size() + 1];
+        for (int i = 0; i < l.size(); i++) items[i] = l.get(i).tag + "  \u2013  " + l.get(i).author + " " + l.get(i).year + "  " + l.get(i).title;
+        items[l.size()] = "+ Add new source\u2026";
+        new AlertDialog.Builder(this).setTitle("Sources in this document").setItems(items, (d, w) -> {
+            sourceForm(w == l.size() ? null : l.get(w), () -> manageSources());
+        }).setNegativeButton("Close", null).show();
+    }
+
+    private void sourceForm(final DocModel.Source existing, final Runnable after) {
+        final android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = (int) (18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final android.widget.Spinner type = new android.widget.Spinner(this);
+        final String[] types = {"Book", "Journal article", "Website", "Report", "Other"};
+        type.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, types));
+        box.addView(type);
+        final String[] hints = {"Author (last name, or several separated by ;)", "Title", "Year", "Publisher / journal", "Web address (optional)", "Pages (optional)"};
+        final EditText[] f = new EditText[hints.length];
+        for (int i = 0; i < hints.length; i++) {
+            f[i] = new EditText(this);
+            f[i].setHint(hints[i]);
+            f[i].setSingleLine(true);
+            box.addView(f[i]);
+        }
+        if (existing != null) {
+            type.setSelection(Math.max(0, java.util.Arrays.asList(types).indexOf(existing.type)));
+            f[0].setText(existing.author);
+            f[1].setText(existing.title);
+            f[2].setText(existing.year);
+            f[3].setText(existing.publisher);
+            f[4].setText(existing.url);
+            f[5].setText(existing.pages);
+        }
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box);
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(existing == null ? "New source" : "Edit source").setView(sv)
+                .setPositiveButton("Save", (d, w) -> {
+                    String title = f[1].getText().toString().trim();
+                    if (title.isEmpty()) {
+                        tip("A title is needed");
+                        return;
+                    }
+                    DocModel.Source s = existing != null ? existing : new DocModel.Source();
+                    s.type = types[type.getSelectedItemPosition()];
+                    s.author = f[0].getText().toString().trim();
+                    s.title = title;
+                    s.year = f[2].getText().toString().trim();
+                    s.publisher = f[3].getText().toString().trim();
+                    s.url = f[4].getText().toString().trim();
+                    s.pages = f[5].getText().toString().trim();
+                    if (existing == null) {
+                        String base = s.author.replaceAll("[^\\p{L}]", "");
+                        base = (base.length() > 3 ? base.substring(0, 3) : base.isEmpty() ? "Src" : base)
+                                + (s.year.length() >= 2 ? s.year.substring(s.year.length() - 2) : "");
+                        String tag = base;
+                        int n = 1;
+                        boolean clash = true;
+                        while (clash) {
+                            clash = false;
+                            for (DocModel.Source o : pg.sources) if (o.tag.equals(tag)) clash = true;
+                            if (clash) tag = base + (++n);
+                        }
+                        s.tag = tag;
+                        pg.sources.add(s);
+                    }
+                    dirty = true;
+                    if (regionOf("Bibliography") != null) writeBibliography(true);
+                    if (after != null) after.run();
+                }).setNegativeButton("Cancel", null);
+        if (existing != null) {
+            b.setNeutralButton("Delete", (d, w) -> {
+                pg.sources.remove(existing);
+                dirty = true;
+                if (after != null) after.run();
+            });
+        }
+        b.show();
+    }
+
+    // ---- captions, table of figures, cross-references ----
+
+    private static final String[] CAP_LABELS = {"Figure", "Table", "Equation"};
+
+    private void captionDialog() {
+        final android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final android.widget.Spinner label = new android.widget.Spinner(this);
+        label.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, CAP_LABELS));
+        final android.widget.Spinner pos = new android.widget.Spinner(this);
+        pos.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Below the selected line", "Above the selected line"}));
+        final EditText txt = new EditText(this);
+        txt.setHint("Caption text (optional)");
+        box.addView(label);
+        box.addView(txt);
+        box.addView(pos);
+        new AlertDialog.Builder(this).setTitle("Insert caption").setView(box).setPositiveButton("Insert", (d, w) -> {
+            insertCaption(CAP_LABELS[label.getSelectedItemPosition()], txt.getText().toString().trim(), pos.getSelectedItemPosition() == 1);
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void insertCaption(String label, String text, boolean above) {
+        Editable ed = editor.getText();
+        pushUndo(true);
+        int ps = paraStart(selStart());
+        int at = above ? ps : Math.min(ed.length(), paraEnd(selStart()) + 1);
+        String lab = label + " 0";
+        String line = text.isEmpty() ? lab : lab + ": " + text;
+        SpannableStringBuilder p = refPara(line, "Caption", 0, 0, null, -1, -1);
+        if (at >= ed.length()) {
+            ed.insert(ed.length(), "\n");
+            at = ed.length();
+        }
+        ed.insert(at, p);
+        ed.setSpan(new ParaSpans.Mark("cap_" + System.currentTimeMillis() % 100000000L), at, at + lab.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        renumberCaptions();
+        editor.setSelection(Math.min(ed.length(), at + line.length()));
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private List<ParaSpans.Mark> captionMarks() {
+        List<ParaSpans.Mark> l = new ArrayList<>();
+        for (ParaSpans.Mark m : allMarks()) if (m.name.startsWith("cap_")) l.add(m);
+        return l;
+    }
+
+    /** "Figure 3" text of the caption mark, its label word, and updates numbers in order; links to the captions follow. */
+    private void renumberCaptions() {
+        Editable ed = editor.getText();
+        java.util.Map<String, Integer> count = new java.util.HashMap<>();
+        for (ParaSpans.Mark m : captionMarks()) {
+            int s = ed.getSpanStart(m), e = ed.getSpanEnd(m);
+            if (s < 0 || e <= s) continue;
+            String cur = ed.subSequence(s, e).toString();
+            int sp = cur.lastIndexOf(' ');
+            String word = sp > 0 ? cur.substring(0, sp) : cur;
+            int n = count.containsKey(word) ? count.get(word) + 1 : 1;
+            count.put(word, n);
+            String nl = word + " " + n;
+            if (!nl.equals(cur)) {
+                for (android.text.style.URLSpan u : ed.getSpans(0, ed.length(), android.text.style.URLSpan.class)) {
+                    if (u instanceof ParaSpans.Link && u.getURL().equals("#" + m.name)) {
+                        int ls = ed.getSpanStart(u), le = ed.getSpanEnd(u);
+                        if (ls >= 0 && le > ls && ed.subSequence(ls, le).toString().equals(cur)) swapText(ls, le, nl);
+                    }
+                }
+                s = ed.getSpanStart(m);
+                e = ed.getSpanEnd(m);
+                swapText(s, e, nl);
+            }
+        }
+    }
+
+    private String figureLabelInTable() {
+        int[] r = regionOf("TableofFigures");
+        if (r != null) {
+            String t = editor.getText().subSequence(r[0], Math.min(r[1], r[0] + 12)).toString();
+            for (String l : CAP_LABELS) if (t.startsWith(l)) return l;
+        }
+        return "Figure";
+    }
+
+    private void figureTableDialog() {
+        new AlertDialog.Builder(this).setTitle("Table of figures").setItems(CAP_LABELS, (d, w) -> makeFigureTable(CAP_LABELS[w])).show();
+    }
+
+    private SpannableStringBuilder figureBlock(String label, PageRenderer pr) {
+        Editable ed = editor.getText();
+        SpannableStringBuilder out = new SpannableStringBuilder();
+        for (ParaSpans.Mark m : captionMarks()) {
+            int s = ed.getSpanStart(m);
+            if (s < 0) continue;
+            int ps = paraStart(s), pe = paraEnd(s);
+            String line = ed.subSequence(ps, pe).toString().trim();
+            if (!line.startsWith(label + " ")) continue;
+            String pageNo = String.valueOf(pr == null ? 1 : pr.pageOf(ps));
+            int dotsN = Math.max(3, 60 - line.length() - pageNo.length());
+            StringBuilder sb = new StringBuilder(line).append(' ');
+            for (int i = 0; i < dotsN; i++) sb.append('.');
+            out.append(refPara(sb.append(' ').append(pageNo).toString(), "TableofFigures", 0, 0, "#" + m.name, -1, -1));
+        }
+        return out;
+    }
+
+    private void makeFigureTable(String label) {
+        Editable ed = editor.getText();
+        pushUndo(true);
+        renumberCaptions();
+        int[] old = regionOf("TableofFigures");
+        SpannableStringBuilder b = figureBlock(label, pagesNow());
+        if (b.length() == 0) {
+            tip("No " + label.toLowerCase(java.util.Locale.ROOT) + " captions yet (Insert caption first)");
+            return;
+        }
+        if (old != null) {
+            ed.replace(old[0], old[1], b);
+        } else {
+            SpannableStringBuilder all = new SpannableStringBuilder();
+            all.append(plainHeading("Table of " + label + "s", null));
+            all.append(b);
+            putBlock(all, null);
+        }
+        int[] r = regionOf("TableofFigures");
+        if (r != null) ed.replace(r[0], r[1], figureBlock(label, pagesNow()));
+        dirty = true;
+        editor.invalidate();
+    }
+
+    private void captionCrossRef() {
+        final List<ParaSpans.Mark> caps = captionMarks();
+        final Editable ed = editor.getText();
+        final String[] items = new String[caps.size() + 1];
+        for (int i = 0; i < caps.size(); i++) {
+            int s = ed.getSpanStart(caps.get(i));
+            items[i] = ed.subSequence(paraStart(s), Math.min(ed.length(), paraEnd(s))).toString();
+        }
+        items[caps.size()] = "Bookmark\u2026";
+        new AlertDialog.Builder(this).setTitle("Cross-reference to").setItems(items, (d, w) -> {
+            if (w == caps.size()) {
+                crossReference();
+                return;
+            }
+            ParaSpans.Mark m = caps.get(w);
+            String label = ed.subSequence(ed.getSpanStart(m), ed.getSpanEnd(m)).toString();
+            pushUndo(true);
+            int at = selStart();
+            ed.replace(at, selEnd(), label);
+            ed.setSpan(new ParaSpans.Link("#" + m.name), at, at + label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            dirty = true;
+            editor.invalidate();
+            tip("Cross-reference added. Update table renews it after renumbering");
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    // ---- index ----
+
+    private String indexName(String entry) {
+        StringBuilder sb = new StringBuilder("idx_");
+        String e = entry.trim();
+        if (e.length() > 28) e = e.substring(0, 28);
+        for (int i = 0; i < e.length(); i++) sb.append(Character.isLetterOrDigit(e.charAt(i)) ? e.charAt(i) : '_');
+        sb.append('_').append(System.currentTimeMillis() % 1000000L);
+        return sb.toString();
+    }
+
+    private static String indexEntryOf(String name) {
+        int last = name.lastIndexOf('_');
+        return name.substring(4, Math.max(4, last)).replace('_', ' ').trim();
+    }
+
+    private void markIndexEntry() {
+        Editable ed = editor.getText();
+        int s = selStart(), e = selEnd();
+        if (e <= s) {
+            int ps = paraStart(s), pe = paraEnd(s);
+            while (s > ps && Character.isLetterOrDigit(ed.charAt(s - 1))) s--;
+            e = Math.max(e, s);
+            while (e < pe && Character.isLetterOrDigit(ed.charAt(e))) e++;
+        }
+        if (e <= s) {
+            tip("Select the word or phrase to index");
+            return;
+        }
+        final int fs = s, fe = e;
+        final EditText et = new EditText(this);
+        et.setText(ed.subSequence(s, e).toString().replace('\n', ' ').trim());
+        new AlertDialog.Builder(this).setTitle("Mark index entry").setView(et).setPositiveButton("Mark", (d, w) -> {
+            String entry = et.getText().toString().trim();
+            if (entry.isEmpty()) return;
+            pushUndo(true);
+            editor.getText().setSpan(new ParaSpans.Mark(indexName(entry)), fs, fe, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            dirty = true;
+            tip("Entry marked: " + entry);
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void makeIndex() {
+        Editable ed = editor.getText();
+        java.util.TreeMap<String, java.util.TreeSet<Integer>> map = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        int[] old = regionOf("Index1");
+        if (old != null) ed.delete(old[0], old[1]);
+        boolean any = false;
+        for (ParaSpans.Mark m : allMarks()) if (m.name.startsWith("idx_")) any = true;
+        if (!any) {
+            tip("No entries yet. Select a word and tap Mark entry");
+            return;
+        }
+        pushUndo(true);
+        int at = old == null ? -1 : old[0];
+        PageRenderer pr = pagesNow();
+        SpannableStringBuilder out = new SpannableStringBuilder();
+        if (old == null) out.append(plainHeading("Index", null));
+        // page numbers are worked out after the index is in place, so two passes
+        for (int pass = 0; pass < 2; pass++) {
+            map.clear();
+            for (ParaSpans.Mark m : allMarks()) {
+                if (!m.name.startsWith("idx_")) continue;
+                int s = ed.getSpanStart(m);
+                if (s < 0) continue;
+                String key = indexEntryOf(m.name);
+                if (key.isEmpty()) continue;
+                if (!map.containsKey(key)) map.put(key, new java.util.TreeSet<Integer>());
+                map.get(key).add(pr == null ? 1 : pr.pageOf(paraStart(s)));
+            }
+            SpannableStringBuilder body = new SpannableStringBuilder();
+            char letter = 0;
+            for (java.util.Map.Entry<String, java.util.TreeSet<Integer>> en : map.entrySet()) {
+                char c = Character.toUpperCase(en.getKey().charAt(0));
+                if (c != letter) {
+                    letter = c;
+                    SpannableStringBuilder lh = refPara(String.valueOf(c), "Index1", 0, 0, null, -1, -1);
+                    lh.setSpan(new StyleSpan(Typeface.BOLD), 0, lh.length() - 1, DocBridge.FLAGS);
+                    body.append(lh);
+                }
+                StringBuilder sb = new StringBuilder(en.getKey()).append(", ");
+                boolean first = true;
+                for (int p : en.getValue()) {
+                    if (!first) sb.append(", ");
+                    sb.append(p);
+                    first = false;
+                }
+                body.append(refPara(sb.toString(), "Index1", 12, 0, null, -1, -1));
+            }
+            if (pass == 0) {
+                SpannableStringBuilder all = new SpannableStringBuilder(out);
+                all.append(body);
+                if (at >= 0) ed.insert(at, all);
+                else putBlock(all, null);
+                pr = pagesNow();
+            } else {
+                int[] r = regionOf("Index1");
+                if (r != null) ed.replace(r[0], r[1], body);
+            }
+        }
+        dirty = true;
+        editor.invalidate();
+        tip("Index inserted. Update index after editing");
     }
 
     // ---------- Design tab ----------
@@ -2327,7 +3223,7 @@ public class WordActivity extends AppCompatActivity {
     private void showPrintLayout() {
         final PageRenderer r;
         try {
-            r = new PageRenderer(editor.getText(), pg);
+            r = new PageRenderer(withNotesList(), pg);
         } catch (RuntimeException | OutOfMemoryError ex) {
             Toast.makeText(this, "Could not lay out the pages: " + ex.getMessage(), Toast.LENGTH_LONG).show();
             return;
@@ -3184,6 +4080,28 @@ public class WordActivity extends AppCompatActivity {
         design.button("Watermark", this::watermarkDialog);
         design.button("Page color", this::pageColorDialog);
         design.button("Page borders", this::pageBordersDialog);
+
+        Ribbon.Page refs = ribbon.page("References");
+        refs.button("Table of contents", this::tocMenu);
+        refs.button("Update table", this::updateFields);
+        refs.separator();
+        refs.button("Footnote", () -> addNote(1));
+        refs.button("Endnote", () -> addNote(2));
+        refs.button("Next footnote", this::nextNote);
+        refs.button("Show notes", this::showNotes);
+        refs.separator();
+        refs.button("Citation", this::insertCitation);
+        refs.button("Sources", this::manageSources);
+        refs.button("Style", this::citeStyleMenu);
+        refs.button("Bibliography", this::bibliographyMenu);
+        refs.separator();
+        refs.button("Caption", this::captionDialog);
+        refs.button("Table of figures", this::figureTableDialog);
+        refs.button("Cross-reference", this::captionCrossRef);
+        refs.separator();
+        refs.button("Mark entry", this::markIndexEntry);
+        refs.button("Insert index", this::makeIndex);
+        refs.button("Update index", this::makeIndex);
 
         Ribbon.Page edit = ribbon.page("Edit");
         edit.button("Select all", () -> editor.selectAll());

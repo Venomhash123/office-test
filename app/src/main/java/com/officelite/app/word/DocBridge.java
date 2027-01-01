@@ -65,6 +65,7 @@ public final class DocBridge {
                 if (r.link != null && !r.link.isEmpty()) sb.setSpan(new ParaSpans.Link(r.link), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (r.bookmark != null) sb.setSpan(new ParaSpans.Mark(r.bookmark), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (r.comment != null) sb.setSpan(new ParaSpans.Note(r.comment), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (r.foot != null) sb.setSpan(new ParaSpans.Foot(r.footKind, r.foot), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (r.script > 0) sb.setSpan(new SuperscriptSpan(), s, e, FLAGS);
                 if (r.script < 0) sb.setSpan(new SubscriptSpan(), s, e, FLAGS);
                 if (r.sizePt > 0 && r.sizePt != DEFAULT_PT) {
@@ -240,6 +241,9 @@ public final class DocBridge {
                         r.bookmark = ((ParaSpans.Mark) cs).name;
                     } else if (cs instanceof ParaSpans.Note) {
                         r.comment = ((ParaSpans.Note) cs).text;
+                    } else if (cs instanceof ParaSpans.Foot) {
+                        r.foot = ((ParaSpans.Foot) cs).text;
+                        r.footKind = ((ParaSpans.Foot) cs).kind;
                     } else if (cs instanceof ParaSpans.UlKind) {
                         r.underline = true;
                         r.ulStyle = ((ParaSpans.UlKind) cs).kind;
