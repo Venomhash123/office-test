@@ -52,7 +52,12 @@ final class PageRenderer {
         ParaSpans.unit = 1f;
         ParaSpans.maxWidth = colW;
         try {
-            layoutAll(source);
+            collectNotes(source);
+            for (int pass = 0; pass < 3; pass++) {
+                blocks.clear();
+                layoutAll(source);
+                if (!computeReserve(source)) break;
+            }
         } finally {
             ParaSpans.unit = Float.NaN;
             ParaSpans.maxWidth = Float.NaN;
@@ -63,6 +68,95 @@ final class PageRenderer {
     int pageOf(int paraStart) {
         for (Block b : blocks) if (b.src == paraStart) return b.page + 1;
         return 1;
+    }
+
+    // ---- footnotes at the bottom of the page ----
+    private static final class NoteItem {
+        int off, page;
+        String label, text;
+        StaticLayout layout;
+    }
+
+    private final List<NoteItem> notes = new ArrayList<>();
+    private float[] reserve = new float[0];
+
+    private float reserveFor(int page) {
+        return page >= 0 && page < reserve.length ? reserve[page] : 0;
+    }
+
+    private void collectNotes(Spanned source) {
+        notes.clear();
+        ParaSpans.Foot[] fs = source.getSpans(0, source.length(), ParaSpans.Foot.class);
+        java.util.Arrays.sort(fs, (a, b) -> source.getSpanStart(a) - source.getSpanStart(b));
+        int n = 0;
+        for (ParaSpans.Foot f : fs) {
+            if (f.kind != 1) continue;
+            NoteItem it = new NoteItem();
+            it.off = source.getSpanStart(f);
+            it.label = String.valueOf(++n);
+            it.text = f.text.replace('\n', ' ');
+            notes.add(it);
+        }
+    }
+
+    /** Page (0-based) that holds the character at this offset of the source text. */
+    private int pageOfOffset(int off) {
+        Block best = null;
+        for (Block b : blocks) {
+            if (b.src < 0 || b.src > off) continue;
+            int rel = off - b.src;
+            if (rel > b.layout.getText().length()) continue;
+            int line = b.layout.getLineForOffset(Math.min(rel, Math.max(0, b.layout.getText().length() - 1)));
+            if (line >= b.firstLine && line < b.endLine) {
+                best = b;
+                break;
+            }
+        }
+        return best == null ? 0 : best.page;
+    }
+
+    /** Works out how much room each page needs for its footnotes; true when that changed (the text must be laid out again). */
+    private boolean computeReserve(Spanned source) {
+        if (notes.isEmpty()) return false;
+        float[] need = new float[pages + 1];
+        TextPaint np = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        np.setColor(Color.BLACK);
+        np.setTextSize(9);
+        int fullW = pg.pageW - pg.marginLeft - pg.marginRight;
+        float maxReserve = (pg.pageH - pg.marginTop - pg.marginBottom) * 0.5f;
+        for (NoteItem it : notes) {
+            it.page = Math.min(pages - 1, pageOfOffset(it.off));
+            it.layout = StaticLayout.Builder.obtain(it.label + " " + it.text, 0, it.label.length() + 1 + it.text.length(), np, Math.max(60, fullW)).build();
+            need[it.page] += it.layout.getHeight();
+        }
+        boolean changed = reserve.length != need.length;
+        for (int i = 0; i < need.length; i++) {
+            if (need[i] > 0) need[i] = Math.min(maxReserve, need[i] + 10);
+            if (!changed && Math.abs(need[i] - reserve[i]) > 1f) changed = true;
+        }
+        reserve = need;
+        return changed;
+    }
+
+    private void drawNotes(Canvas c, int index) {
+        float top = pg.pageH - pg.marginBottom - reserveFor(index);
+        boolean any = false;
+        float y = top + 8;
+        for (NoteItem it : notes) {
+            if (it.page != index || it.layout == null) continue;
+            if (!any) {
+                Paint line = new Paint();
+                line.setColor(0xFF555555);
+                line.setStrokeWidth(0.5f);
+                c.drawLine(pg.marginLeft, top + 3, pg.marginLeft + (pg.pageW - pg.marginLeft - pg.marginRight) / 3f, top + 3, line);
+                any = true;
+            }
+            c.save();
+            c.translate(pg.marginLeft, y);
+            it.layout.draw(c);
+            c.restore();
+            y += it.layout.getHeight();
+        }
     }
 
     int pageCount() {
@@ -88,7 +182,7 @@ final class PageRenderer {
         paint.setTextSize(DocBridge.DEFAULT_PT);
 
         final int nCols = Math.max(1, pg.columns);
-        final float contentH = Math.max(60, pg.pageH - pg.marginTop - pg.marginBottom);
+        final float fullH = Math.max(60, pg.pageH - pg.marginTop - pg.marginBottom);
         int page = 0, col = 0;
         float y = 0;
         boolean anyOnPage = false;
@@ -122,7 +216,7 @@ final class PageRenderer {
                 if (imgs.length > 0 && imgs[0].floatSide != 0) {
                     ParaSpans.Img im = imgs[0];
                     float w = Math.min(im.wPt, colW * 0.5f), h = im.hPt * (w / im.wPt);
-                    if (y + h > contentH && y > 0) {
+                    if (y + h > fullH - reserveFor(page) && y > 0) {
                         col++;
                         if (col >= nCols) {
                             col = 0;
@@ -170,7 +264,7 @@ final class PageRenderer {
                         if (line >= count) break;
                         float top = layout.getLineTop(line);
                         int end = line;
-                        float avail = contentH - y;
+                        float avail = fullH - reserveFor(page) - y;
                         while (end < count && layout.getLineBottom(end) - top <= avail) end++;
                         if (end == line) {
                             if (y > 0) {
@@ -235,6 +329,7 @@ final class PageRenderer {
         ParaSpans.maxWidth = colW;
         try {
             drawBackground(c);
+            drawNotes(c, index);
             for (Block b : blocks) {
                 if (b.page != index) continue;
                 float ox = pg.marginLeft + b.x, oy = pg.marginTop + b.y;

@@ -333,8 +333,8 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Word open: text, formatting and pictures are prepared off the UI thread with a progress dialog; large pictures are shrunk while decoding (JPEG uses less memory).
 
 ## Word: References tab
-- **Table of contents:** Automatic Table 1 (page numbers + dotted leader), Automatic Table 2 (links only), Custom (levels 1-3, numbers, leader), Remove. Built from Heading 1-3; entries are links; page numbers come from the same layout as Print layout. **Update table** refreshes the table of contents, captions, notes, table of figures, bibliography and index.
-- **Footnotes / endnotes:** saved as real footnotes/endnotes in DOCX (LibreOffice shows them at the page bottom / end). Other formats get a numbered "Notes" list at the end. Next footnote, Show notes (edit/delete).
+- **Table of contents:** Automatic Table 1 (page numbers + dotted leader), Automatic Table 2 (links only), Custom (levels 1-3, numbers, leader), Remove. Built from Heading 1-3; entries are links, saved with a right-aligned dotted tab (as Word does); page numbers come from the same layout as Print layout. **Update table** refreshes the table of contents, captions, notes, table of figures, bibliography and index.
+- **Footnotes / endnotes:** saved as real footnotes/endnotes in DOCX (LibreOffice shows them at the page bottom / end). Print layout and PDF draw footnotes at the bottom of their page (the page text shrinks to make room) and endnotes as a list at the end; other formats get a numbered "Notes" list at the end. Next footnote, Show notes (edit/delete).
 - **Citations:** sources are kept in the file (Word's bibliography part), styles APA / MLA / Chicago (Chicago inserts a footnote). Manage sources, Insert citation, Bibliography (insert/update, hanging indent).
 - **Captions:** Figure / Table / Equation with automatic numbering, Table of figures, Cross-reference (links follow renumbering).
 - **Index:** Mark entry (saved as a bookmark), Insert index (A-Z, page numbers), Update index.

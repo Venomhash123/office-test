@@ -153,6 +153,8 @@ public class DocModel {
         /** Paragraph shading RGB; 0 means none. */
         public int shade;
         public boolean border;
+        /** Right-aligned tab stop with dotted leader at the right margin (table of contents lines: "Title<TAB>page"). */
+        public boolean tocTab;
         /** Built-in style id such as Heading1, Title, Quote; null for Normal. */
         public String style;
         /** Rows of one table are consecutive paragraphs with the same id (> 0); cells are separated by tab characters. */

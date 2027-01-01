@@ -31,6 +31,7 @@ public class DocxWriter {
     private final java.util.List<String> mediaNames = new java.util.ArrayList<>();
     private final java.util.Set<String> mediaExts = new java.util.LinkedHashSet<>();
     private int linkCount, imageCount, bmCount;
+    private int tabPos = 9000;
     private final java.util.List<String> comments = new java.util.ArrayList<>();
     private final java.util.List<String> footNotes = new java.util.ArrayList<>(), endNotes = new java.util.ArrayList<>();
 
@@ -45,6 +46,7 @@ public class DocxWriter {
         imageCount = 0;
         bmCount = 0;
         comments.clear();
+        tabPos = (doc.pageW - doc.marginLeft - doc.marginRight) * 20;
         footNotes.clear();
         endNotes.clear();
         boolean macro = (variant.equals("docm") || variant.equals("dotm")) && doc.vba != null;
@@ -369,6 +371,7 @@ public class DocxWriter {
         }
         StringBuilder pp = new StringBuilder();
         if (p.style != null && STYLE_DEFS.containsKey(p.style)) pp.append("<w:pStyle w:val=\"").append(p.style).append("\"/>");
+        if (p.tocTab) pp.append("<w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"").append(Math.max(2000, tabPos)).append("\"/></w:tabs>");
         if (p.border) {
             pp.append("<w:pBdr>");
             for (String side : new String[]{"top", "left", "bottom", "right"})

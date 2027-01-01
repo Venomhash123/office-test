@@ -2261,7 +2261,7 @@ public class WordActivity extends AppCompatActivity {
         renumberNotes();
         editor.setSelection(Math.min(ed.length(), ed.getSpanEnd(ed.getSpans(at, at + 1, ParaSpans.Foot.class)[0])));
         dirty = true;
-        tip(kind == 2 ? "Endnote added (shown as a list at the end in Print layout and PDF)" : "Footnote added");
+        tip(kind == 2 ? "Endnote added (listed at the end in Print layout and PDF)" : "Footnote added (at the page bottom in Print layout and PDF)");
     }
 
     private void nextNote() {
@@ -2328,16 +2328,15 @@ public class WordActivity extends AppCompatActivity {
 
     /** The text for Print layout and PDF: footnotes and endnotes are listed at the end of the document. */
     private Spanned withNotesList() {
-        List<ParaSpans.Foot> l = allNotes();
+        List<ParaSpans.Foot> all = allNotes();
+        List<ParaSpans.Foot> l = new ArrayList<>();
+        for (ParaSpans.Foot f : all) if (f.kind == 2) l.add(f); // footnotes are drawn at the bottom of their page by PageRenderer
         if (l.isEmpty()) return editor.getText();
         SpannableStringBuilder sb = new SpannableStringBuilder(editor.getText());
-        sb.append("\nNotes\n");
-        sb.setSpan(new StyleSpan(Typeface.BOLD), sb.length() - 6, sb.length() - 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        int fn = 0, en = 0;
+        sb.append("\nEndnotes\n");
+        sb.setSpan(new StyleSpan(Typeface.BOLD), sb.length() - 9, sb.length() - 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         for (int i = 0; i < l.size(); i++) {
-            ParaSpans.Foot f = l.get(i);
-            String label = f.kind == 2 ? roman(++en) : String.valueOf(++fn);
-            sb.append(label).append(". ").append(f.text.replace('\n', ' '));
+            sb.append(roman(i + 1)).append(". ").append(l.get(i).text.replace('\n', ' '));
             if (i < l.size() - 1) sb.append('\n');
         }
         return sb;

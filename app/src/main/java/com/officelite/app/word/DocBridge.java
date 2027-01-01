@@ -52,9 +52,17 @@ public final class DocBridge {
                 sb.setSpan(new ParaSpans.PageBreak(), is, is + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 runList = java.util.Collections.emptyList();
             }
+            int tocLen = src.tocTab ? src.text().length() : 0;
             for (DocModel.Run r : runList) {
                 int s = sb.length();
-                sb.append(r.text.replace('\n', ' '));
+                String rt = r.text.replace('\n', ' ');
+                if (src.tocTab && rt.indexOf('\t') >= 0) {
+                    // a right tab with dotted leader is shown as dots in the editor
+                    StringBuilder dots = new StringBuilder(" ");
+                    for (int k = 0, n2 = Math.max(3, 62 - tocLen - src.indentPt / 5); k < n2; k++) dots.append('.');
+                    rt = rt.replace("\t", dots.append(' ').toString());
+                }
+                sb.append(rt);
                 int e = sb.length();
                 if (e <= s) continue;
                 if (r.bold) sb.setSpan(new StyleSpan(Typeface.BOLD), s, e, FLAGS);
@@ -270,6 +278,15 @@ public final class DocBridge {
                     p.runs.add(r);
                 }
                 i = next;
+            }
+            if (p.style != null && (p.style.startsWith("TOC") || p.style.equals("TableofFigures")) && !p.runs.isEmpty()) {
+                // "Title ..... 3" becomes "Title<TAB>3" with a right tab and dotted leader (as Word does)
+                DocModel.Run lr = p.runs.get(p.runs.size() - 1);
+                java.util.regex.Matcher mt = java.util.regex.Pattern.compile("\\s*\\.{3,}\\s*(\\d+)\\s*$").matcher(lr.text);
+                if (mt.find()) {
+                    lr.text = lr.text.substring(0, mt.start()) + "\t" + mt.group(1);
+                    p.tocTab = true;
+                }
             }
             m.paras.add(p);
             if (nl < 0) break;

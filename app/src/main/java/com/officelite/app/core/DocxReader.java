@@ -482,6 +482,14 @@ public class DocxReader {
             Element pshd = child(ppr, "w:shd");
             if (pshd != null && !pshd.getAttribute("w:fill").isEmpty() && !pshd.getAttribute("w:fill").equals("auto")) para.shade = parseColor(pshd.getAttribute("w:fill"));
             if (child(ppr, "w:pBdr") != null) para.border = true;
+            Element tabs = child(ppr, "w:tabs");
+            if (tabs != null) {
+                NodeList tl = tabs.getElementsByTagName("w:tab");
+                for (int ti = 0; ti < tl.getLength(); ti++) {
+                    Element te = (Element) tl.item(ti);
+                    if (te.getAttribute("w:val").equals("right") && !te.getAttribute("w:leader").isEmpty() && !te.getAttribute("w:leader").equals("none")) para.tocTab = true;
+                }
+            }
             Element ps = child(ppr, "w:pStyle");
             if (ps != null) {
                 String id = ps.getAttribute("w:val");
