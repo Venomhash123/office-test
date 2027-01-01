@@ -338,3 +338,6 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - **Citations:** sources are kept in the file (Word's bibliography part), styles APA / MLA / Chicago (Chicago inserts a footnote). Manage sources, Insert citation, Bibliography (insert/update, hanging indent).
 - **Captions:** Figure / Table / Equation with automatic numbering, Table of figures, Cross-reference (links follow renumbering).
 - **Index:** Mark entry (saved as a bookmark), Insert index (A-Z, page numbers), Update index.
+
+## Scrolling
+- Cell error checks (the small green triangles) are no longer computed while drawing: they run in short slices after scrolling stops, and each sheet keeps its results until it is edited.

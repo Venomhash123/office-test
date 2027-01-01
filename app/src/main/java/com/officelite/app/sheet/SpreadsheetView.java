@@ -2198,11 +2198,31 @@ public class SpreadsheetView extends View {
 
     // ---- error checking (green triangles) ----
     private int errorRules = ErrorCheck.DEFAULT_RULES;
-    private final Map<Long, Integer> ecCache = new HashMap<>();
-    private int ecVersion = -1, ecMaskUsed = -1;
-    private Sheet ecSheet;
-    private final Path ecPath = new Path();
-    private final Paint ecPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Error-check results, one store per sheet, so a sheet is checked only once (until it is edited). */
+    private static final class EcStore {
+        final Map<Long, Integer> map = new HashMap<>();
+        int version = -1, mask = -1;
+    }
+
+    private final Map<Sheet, EcStore> ecStores = new java.util.WeakHashMap<>();
+    /** Cells seen on screen that still have to be checked. */
+    private final java.util.LinkedHashSet<Long> ecPending = new java.util.LinkedHashSet<>();
+    private Sheet ecPendingSheet;
+    private boolean ecPosted;
+
+    private EcStore ecStoreFor(Sheet sh) {
+        EcStore st = ecStores.get(sh);
+        if (st == null) {
+            st = new EcStore();
+            ecStores.put(sh, st);
+        }
+        if (st.version != sh.version() || st.mask != errorRules) {
+            st.map.clear();
+            st.version = sh.version();
+            st.mask = errorRules;
+        }
+        return st;
+    }
 
     public int errorRules() {
         return errorRules;
@@ -2217,26 +2237,72 @@ public class SpreadsheetView extends View {
     /** Rules the cell currently breaks (cached per sheet version). */
     public int errorRulesAt(int r, int c) {
         if (sheet == null || errorRules == 0) return 0;
-        if (ecSheet != sheet || ecVersion != sheet.version() || ecMaskUsed != errorRules) {
-            ecCache.clear();
-            ecSheet = sheet;
-            ecVersion = sheet.version();
-            ecMaskUsed = errorRules;
-        }
+        Map<Long, Integer> map = ecStoreFor(sheet).map;
         long k = Sheet.key(r, c);
-        Integer v = ecCache.get(k);
+        Integer v = map.get(k);
         if (v == null) {
-            int m = 0;
-            try {
-                m = ErrorCheck.rulesAt(workbook, sheet, r, c, errorRules);
-            } catch (RuntimeException ignore) {
-            }
-            if (ecCache.size() > 20000) ecCache.clear();
-            ecCache.put(k, m);
-            v = m;
+            v = checkCell(r, c);
+            map.put(k, v);
         }
         return v;
     }
+
+    private int checkCell(int r, int c) {
+        try {
+            return ErrorCheck.rulesAt(workbook, sheet, r, c, errorRules);
+        } catch (RuntimeException ignore) {
+            return 0;
+        }
+    }
+
+    /**
+     * For drawing: never checks inside onDraw (that made scrolling stutter the first time a cell came on screen).
+     * Unknown cells are queued and checked in short slices; the marks appear a moment later.
+     */
+    private int errorMarkForDraw(int r, int c) {
+        Integer v = ecStoreFor(sheet).map.get(Sheet.key(r, c));
+        if (v != null) return v;
+        if (ecPendingSheet != sheet) {
+            ecPending.clear();
+            ecPendingSheet = sheet;
+        }
+        if (ecPending.size() < 5000) ecPending.add(Sheet.key(r, c));
+        if (!ecPosted) {
+            ecPosted = true;
+            uiHandler.postDelayed(ecStep, 120);
+        }
+        return 0;
+    }
+
+    private final Runnable ecStep = new Runnable() {
+        @Override
+        public void run() {
+            if (sheet == null || workbook == null || ecPendingSheet != sheet || errorRules == 0) {
+                ecPending.clear();
+                ecPosted = false;
+                return;
+            }
+            // wait while the finger or a fling is moving the sheet
+            if (touching || !scroller.isFinished()) {
+                uiHandler.postDelayed(this, 120);
+                return;
+            }
+            long until = System.nanoTime() + 4_000_000L;
+            Map<Long, Integer> map = ecStoreFor(sheet).map;
+            java.util.Iterator<Long> it = ecPending.iterator();
+            boolean found = false;
+            while (it.hasNext() && System.nanoTime() < until) {
+                long k = it.next();
+                it.remove();
+                int m = checkCell(Sheet.rowOf(k), Sheet.colOf(k));
+                map.put(k, m);
+                found |= m != 0;
+            }
+            if (found) invalidate();
+            if (ecPending.isEmpty()) ecPosted = false;
+            else uiHandler.postDelayed(this, 16);
+        }
+    };
 
     private void drawErrorMark(Canvas canvas, float left, float top, float right) {
         float s = Math.min(7 * density, (right - left) / 3f);
@@ -2775,7 +2841,7 @@ public class SpreadsheetView extends View {
                 if (cf != null && cf.style != null && anyBorder(cf.style)) {
                     drawBorders(canvas, cf.style, left, top, left + cw, top + ch);
                 }
-                if (errorRules != 0 && !cell.isEmpty() && errorRulesAt(r, c) != 0) drawErrorMark(canvas, left, top, left + cw);
+                if (errorRules != 0 && !cell.isEmpty() && errorMarkForDraw(r, c) != 0) drawErrorMark(canvas, left, top, left + cw);
             }
         }
 
