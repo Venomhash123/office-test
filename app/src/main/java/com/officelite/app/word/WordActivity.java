@@ -348,6 +348,7 @@ public class WordActivity extends AppCompatActivity {
                 com.officelite.app.util.AppLog.i("word", "ready to show " + com.officelite.app.util.AppLog.mem());
                 wait.update(99, "Showing");
             } catch (OutOfMemoryError oom) {
+                com.officelite.app.util.AppLog.e("word", "out of memory opening " + shownName + " " + com.officelite.app.util.AppLog.mem(), oom);
                 err = "The file is too big for this phone's memory.";
             } catch (Exception ex) {
                 err = friendly(ex);
@@ -377,6 +378,7 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private static String friendly(Exception ex) {
+        com.officelite.app.util.AppLog.e("word", "open/show failed", ex);
         String m = ex.getMessage() == null ? "" : ex.getMessage();
         if (m.toLowerCase(java.util.Locale.ROOT).contains("password")) return "This file is password protected. Remove the password first.";
         return "Could not open file: " + (m.isEmpty() ? ex.getClass().getSimpleName() : m);
@@ -504,6 +506,7 @@ public class WordActivity extends AppCompatActivity {
             Toast.makeText(this, note == null ? "Saved" : note, note == null ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
             return true;
         } catch (Exception ex) {
+            com.officelite.app.util.AppLog.e("word", "save failed", ex);
             Toast.makeText(this, "Could not save: " + ex.getMessage(), Toast.LENGTH_LONG).show();
             return false;
         }
@@ -542,6 +545,7 @@ public class WordActivity extends AppCompatActivity {
             pdf.writeTo(out);
             Toast.makeText(this, "PDF saved", Toast.LENGTH_SHORT).show();
         } catch (Exception ex) {
+            com.officelite.app.util.AppLog.e("word", "pdf export failed", ex);
             Toast.makeText(this, "PDF export failed: " + ex.getMessage(), Toast.LENGTH_LONG).show();
         } finally {
             ParaSpans.unit = Float.NaN;

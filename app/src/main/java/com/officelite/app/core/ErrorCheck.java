@@ -178,14 +178,28 @@ public final class ErrorCheck {
     }
 
     /** Every problem of the enabled rules on the sheet, in reading order (one issue per rule and cell). */
+    /** Told how far a scan is (0..100). */
+    public interface Progress {
+        void at(int percent);
+    }
+
     public static List<Issue> scan(Workbook wb, Sheet s, int enabled) {
+        return scan(wb, s, enabled, null);
+    }
+
+    public static List<Issue> scan(Workbook wb, Sheet s, int enabled, Progress progress) {
         List<Long> keys = new ArrayList<>(s.snapshotKeys());
         Collections.sort(keys, (a, b) -> {
             int ra = Sheet.rowOf(a), rb = Sheet.rowOf(b);
             return ra != rb ? Integer.compare(ra, rb) : Integer.compare(Sheet.colOf(a), Sheet.colOf(b));
         });
         List<Issue> out = new ArrayList<>();
+        int done = 0, shown = -1;
         for (Long k : keys) {
+            if (progress != null) {
+                int pct = (int) (100L * done++ / Math.max(1, keys.size()));
+                if (pct != shown) progress.at(shown = pct);
+            }
             int r = Sheet.rowOf(k), c = Sheet.colOf(k);
             int m = rulesAt(wb, s, r, c, enabled);
             if (m == 0) continue;

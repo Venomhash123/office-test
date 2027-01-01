@@ -337,6 +337,7 @@ public class SlidesActivity extends AppCompatActivity {
             dirty = false;
             updateTitle();
         } catch (Exception ex) {
+            com.officelite.app.util.AppLog.e("slides", "open failed", ex);
             Toast.makeText(this, "Could not open file: " + ex.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
@@ -368,6 +369,7 @@ public class SlidesActivity extends AppCompatActivity {
             Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
             return true;
         } catch (Exception ex) {
+            com.officelite.app.util.AppLog.e("slides", "save failed", ex);
             Toast.makeText(this, "Could not save: " + ex.getMessage(), Toast.LENGTH_LONG).show();
             return false;
         }

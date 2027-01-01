@@ -280,7 +280,7 @@ public class SheetActivity extends AppCompatActivity {
         grid.setErrorRules(ErrorDialogs.loadRules(this));
         statusText.setOnClickListener(v -> {
             int r = grid.getActiveRow(), c = grid.getActiveCol();
-            if (grid.errorRulesAt(r, c) != 0) ErrorDialogs.cellMenu(errorHost, r, c);
+            if (grid.isMarked(r, c)) ErrorDialogs.cellMenu(errorHost, r, c);
             else ErrorDialogs.cellInfo(errorHost, r, c);
         });
         buildRibbon();
@@ -837,7 +837,7 @@ public class SheetActivity extends AppCompatActivity {
         formulas.button("Trace dependents", () -> traceCells(false));
         formulas.button("Remove arrows", this::clearTrace);
         formulas.separator();
-        formulas.button("Error checking\u2026", () -> ErrorDialogs.check(errorHost));
+        formulas.button("Check errors\u2026", () -> ErrorDialogs.check(errorHost));
         formulas.button("Explain error", () -> ErrorDialogs.cellInfo(errorHost, grid.getActiveRow(), grid.getActiveCol()));
         formulas.button("Circular references", () -> ErrorDialogs.circularList(errorHost));
         formulas.button("Error rules\u2026", () -> ErrorDialogs.options(errorHost));
@@ -928,6 +928,7 @@ public class SheetActivity extends AppCompatActivity {
         pivot.button("Options / delete\u2026", () -> PivotDialogs.options(pivotHost));
 
         Ribbon.Page review = ribbon.page("Review");
+        review.button("Check errors\u2026", () -> ErrorDialogs.check(errorHost));
         review.button("Protect sheet\u2026", () -> protectSheetDialog(grid.getSheet()));
         review.button("Unprotect sheet", () -> unprotectSheetDialog(grid.getSheet()));
         review.separator();

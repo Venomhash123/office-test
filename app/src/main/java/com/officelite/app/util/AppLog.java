@@ -47,6 +47,45 @@ public final class AppLog {
                 + Build.MANUFACTURER + " " + Build.MODEL + " heapLimit=" + Runtime.getRuntime().maxMemory() / 1048576 + "MB");
     }
 
+    private static volatile int visibleScreens;
+
+    public static void screenStarted(boolean started) {
+        visibleScreens = Math.max(0, visibleScreens + (started ? 1 : -1));
+    }
+
+    /**
+     * Writes a line whenever the screen is stuck for more than 1.5 s, with the code the main thread was in.
+     * Works in every part of the app.
+     */
+    public static void watchForHangs() {
+        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        Thread t = new Thread(() -> {
+            final java.util.concurrent.atomic.AtomicBoolean answered = new java.util.concurrent.atomic.AtomicBoolean();
+            while (true) {
+                try {
+                    Thread.sleep(700);
+                    if (visibleScreens == 0) continue;
+                    answered.set(false);
+                    long from = android.os.SystemClock.uptimeMillis();
+                    main.post(() -> answered.set(true));
+                    Thread.sleep(1500);
+                    if (answered.get()) continue;
+                    StringBuilder where = new StringBuilder();
+                    StackTraceElement[] st = android.os.Looper.getMainLooper().getThread().getStackTrace();
+                    for (int k = 0; k < Math.min(14, st.length); k++) where.append("\n    at ").append(st[k]);
+                    append("W", "hang: screen stuck for over 1.5 s " + mem() + where);
+                    while (!answered.get()) Thread.sleep(200);
+                    append("W", "hang: ended after " + (android.os.SystemClock.uptimeMillis() - from) + " ms");
+                } catch (InterruptedException e) {
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "hang-watch");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public static void i(String tag, String msg) {
         append("I", tag + ": " + msg);
     }

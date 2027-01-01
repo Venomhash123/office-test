@@ -339,8 +339,11 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - **Captions:** Figure / Table / Equation with automatic numbering, Table of figures, Cross-reference (links follow renumbering).
 - **Index:** Mark entry (saved as a bookmark), Insert index (A-Z, page numbers), Update index.
 
-## Scrolling
-- Cell error checks (the small green triangles) are no longer computed while drawing: they run in short slices after scrolling stops, and each sheet keeps its results until it is edited.
+## Error checking
+- Green triangles appear only after **Check errors** (Review or Formulas tab): the whole sheet is scanned once with a progress dialog and the result is kept while the file is open. Nothing is checked while scrolling. Flagged cells are re-checked after edits; run it again to find new problems.
 
 ## Word: big documents
 - All formatting spans are handed to the editor (and to Print layout) in one copy instead of one by one, which took quadratic time and left big files stuck at "Building the page". The progress dialog counts paragraphs, and the log (Menu > Log) records the time of each stage.
+
+## App log
+- **Log** button on the home screen (Share / Copy / Clear) covers the whole app: screens opened, open/save errors, crashes, and a line with the code location whenever the screen is stuck for more than 1.5 s.

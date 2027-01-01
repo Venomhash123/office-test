@@ -51,6 +51,7 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.btnNewSheet).setOnClickListener(v -> startActivity(new Intent(this, SheetActivity.class)));
         findViewById(R.id.btnNewDoc).setOnClickListener(v -> startActivity(new Intent(this, WordActivity.class)));
         findViewById(R.id.btnNewSlides).setOnClickListener(v -> startActivity(new Intent(this, SlidesActivity.class)));
+        findViewById(R.id.btnLog).setOnClickListener(v -> com.officelite.app.util.LogDialog.show(this));
         findViewById(R.id.btnOpen).setOnClickListener(v -> openLauncher.launch(new String[]{"*/*"}));
         findViewById(R.id.btnClearRecent).setOnClickListener(v -> {
             RecentFiles.clear(this);

@@ -2198,31 +2198,19 @@ public class SpreadsheetView extends View {
 
     // ---- error checking (green triangles) ----
     private int errorRules = ErrorCheck.DEFAULT_RULES;
-    /** Error-check results, one store per sheet, so a sheet is checked only once (until it is edited). */
+    /**
+     * Green triangles come only from "Error checking": the whole sheet is scanned once and the result is kept
+     * while the file is open. Nothing is checked while drawing or scrolling a sheet that was not scanned.
+     */
     private static final class EcStore {
-        final Map<Long, Integer> map = new HashMap<>();
-        int version = -1, mask = -1;
+        /** Cells with a problem. */
+        final java.util.Set<Long> flagged = new java.util.HashSet<>();
+        /** Flagged cells already re-verified for this sheet version (after an edit they are checked again). */
+        final java.util.Set<Long> verified = new java.util.HashSet<>();
+        int version;
     }
 
     private final Map<Sheet, EcStore> ecStores = new java.util.WeakHashMap<>();
-    /** Cells seen on screen that still have to be checked. */
-    private final java.util.LinkedHashSet<Long> ecPending = new java.util.LinkedHashSet<>();
-    private Sheet ecPendingSheet;
-    private boolean ecPosted;
-
-    private EcStore ecStoreFor(Sheet sh) {
-        EcStore st = ecStores.get(sh);
-        if (st == null) {
-            st = new EcStore();
-            ecStores.put(sh, st);
-        }
-        if (st.version != sh.version() || st.mask != errorRules) {
-            st.map.clear();
-            st.version = sh.version();
-            st.mask = errorRules;
-        }
-        return st;
-    }
 
     public int errorRules() {
         return errorRules;
@@ -2230,79 +2218,54 @@ public class SpreadsheetView extends View {
 
     /** Which error-checking rules are on (0 hides the green triangles). */
     public void setErrorRules(int mask) {
+        if (mask != errorRules) ecStores.clear();
         errorRules = mask;
         invalidate();
     }
 
-    /** Rules the cell currently breaks (cached per sheet version). */
-    public int errorRulesAt(int r, int c) {
-        if (sheet == null || errorRules == 0) return 0;
-        Map<Long, Integer> map = ecStoreFor(sheet).map;
-        long k = Sheet.key(r, c);
-        Integer v = map.get(k);
-        if (v == null) {
-            v = checkCell(r, c);
-            map.put(k, v);
+    /** Keeps the result of a scan of this sheet. */
+    public void setScanResult(Sheet sh, java.util.List<ErrorCheck.Issue> issues) {
+        EcStore st = new EcStore();
+        st.version = sh.version();
+        for (ErrorCheck.Issue is : issues) {
+            long k = Sheet.key(is.row, is.col);
+            st.flagged.add(k);
+            st.verified.add(k);
         }
-        return v;
+        ecStores.put(sh, st);
+        invalidate();
     }
 
-    private int checkCell(int r, int c) {
+    /** True when the cell of the shown sheet has a green triangle. */
+    public boolean isMarked(int r, int c) {
+        if (sheet == null || errorRules == 0) return false;
+        EcStore st = ecStores.get(sheet);
+        if (st == null || st.flagged.isEmpty()) return false;
+        long k = Sheet.key(r, c);
+        if (!st.flagged.contains(k)) return false;
+        if (st.version != sheet.version()) {
+            st.verified.clear();
+            st.version = sheet.version();
+        }
+        if (!st.verified.contains(k)) {
+            if (errorRulesAt(r, c) == 0) {
+                st.flagged.remove(k);
+                return false;
+            }
+            st.verified.add(k);
+        }
+        return true;
+    }
+
+    /** Rules this one cell breaks right now (checks just this cell). */
+    public int errorRulesAt(int r, int c) {
+        if (sheet == null || errorRules == 0) return 0;
         try {
             return ErrorCheck.rulesAt(workbook, sheet, r, c, errorRules);
         } catch (RuntimeException ignore) {
             return 0;
         }
     }
-
-    /**
-     * For drawing: never checks inside onDraw (that made scrolling stutter the first time a cell came on screen).
-     * Unknown cells are queued and checked in short slices; the marks appear a moment later.
-     */
-    private int errorMarkForDraw(int r, int c) {
-        Integer v = ecStoreFor(sheet).map.get(Sheet.key(r, c));
-        if (v != null) return v;
-        if (ecPendingSheet != sheet) {
-            ecPending.clear();
-            ecPendingSheet = sheet;
-        }
-        if (ecPending.size() < 5000) ecPending.add(Sheet.key(r, c));
-        if (!ecPosted) {
-            ecPosted = true;
-            uiHandler.postDelayed(ecStep, 120);
-        }
-        return 0;
-    }
-
-    private final Runnable ecStep = new Runnable() {
-        @Override
-        public void run() {
-            if (sheet == null || workbook == null || ecPendingSheet != sheet || errorRules == 0) {
-                ecPending.clear();
-                ecPosted = false;
-                return;
-            }
-            // wait while the finger or a fling is moving the sheet
-            if (touching || !scroller.isFinished()) {
-                uiHandler.postDelayed(this, 120);
-                return;
-            }
-            long until = System.nanoTime() + 4_000_000L;
-            Map<Long, Integer> map = ecStoreFor(sheet).map;
-            java.util.Iterator<Long> it = ecPending.iterator();
-            boolean found = false;
-            while (it.hasNext() && System.nanoTime() < until) {
-                long k = it.next();
-                it.remove();
-                int m = checkCell(Sheet.rowOf(k), Sheet.colOf(k));
-                map.put(k, m);
-                found |= m != 0;
-            }
-            if (found) invalidate();
-            if (ecPending.isEmpty()) ecPosted = false;
-            else uiHandler.postDelayed(this, 16);
-        }
-    };
 
     private void drawErrorMark(Canvas canvas, float left, float top, float right) {
         float s = Math.min(7 * density, (right - left) / 3f);
@@ -2841,7 +2804,7 @@ public class SpreadsheetView extends View {
                 if (cf != null && cf.style != null && anyBorder(cf.style)) {
                     drawBorders(canvas, cf.style, left, top, left + cw, top + ch);
                 }
-                if (errorRules != 0 && !cell.isEmpty() && errorMarkForDraw(r, c) != 0) drawErrorMark(canvas, left, top, left + cw);
+                if (!cell.isEmpty() && isMarked(r, c)) drawErrorMark(canvas, left, top, left + cw);
             }
         }
 

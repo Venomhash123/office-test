@@ -104,8 +104,39 @@ final class ErrorDialogs {
             options(h);
             return;
         }
+        // the whole sheet is scanned on a worker thread; the result stays while the file is open
+        final Sheet target = h.sheet();
+        final com.officelite.app.util.LoadDialog wait = new com.officelite.app.util.LoadDialog(a, "Checking for errors", target.name);
+        wait.show();
+        new Thread(() -> {
+            List<ErrorCheck.Issue> found = null;
+            Throwable err = null;
+            long t0 = System.currentTimeMillis();
+            try {
+                found = ErrorCheck.scan(h.workbook(), target, mask, p -> wait.update(p, "Checking cells"));
+                com.officelite.app.util.AppLog.i("sheet", "error check " + target.name + ": " + found.size() + " issues in " + (System.currentTimeMillis() - t0) + " ms");
+            } catch (Throwable e) {
+                err = e;
+                com.officelite.app.util.AppLog.e("sheet", "error check failed", e);
+            }
+            final List<ErrorCheck.Issue> result = found;
+            a.runOnUiThread(() -> {
+                wait.dismiss();
+                if (a.isFinishing()) return;
+                if (result == null) {
+                    android.widget.Toast.makeText(a, "Could not check this sheet (see the log)", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                h.grid().setScanResult(target, result);
+                showResults(h, result);
+            });
+        }, "error-check").start();
+    }
+
+    private static void showResults(final Host h, List<ErrorCheck.Issue> result) {
+        final Activity a = h.activity();
         final State st = new State();
-        rescan(h, st, mask);
+        st.issues = result;
         if (st.issues.isEmpty()) {
             new AlertDialog.Builder(a).setTitle("Error checking").setMessage("No errors found on this sheet.")
                     .setPositiveButton("OK", null).setNeutralButton("Rules\u2026", (d, w) -> options(h)).show();
@@ -179,8 +210,14 @@ final class ErrorDialogs {
         return b;
     }
 
+    /** After a fix: only the listed cells are checked again, not the whole sheet. */
     private static void rescan(Host h, State st, int mask) {
-        st.issues = ErrorCheck.scan(h.workbook(), h.sheet(), mask);
+        List<ErrorCheck.Issue> left = new ArrayList<>();
+        for (ErrorCheck.Issue is : st.issues) {
+            if ((ErrorCheck.rulesAt(h.workbook(), is.sheet, is.row, is.col, mask) & is.rule) != 0) left.add(is);
+        }
+        st.issues = left;
+        h.grid().setScanResult(h.sheet(), left);
     }
 
     private static void reload(Host h, State st) {
@@ -234,6 +271,7 @@ final class ErrorDialogs {
 
     /** Short text for the status bar when the active cell has a problem, else null. */
     static String statusFor(Host h, int r, int c) {
+        if (!h.grid().isMarked(r, c)) return null;
         int m = h.grid().errorRulesAt(r, c);
         Cell cell = h.sheet().getIfPresent(r, c);
         if (m == 0 || cell == null) return null;
