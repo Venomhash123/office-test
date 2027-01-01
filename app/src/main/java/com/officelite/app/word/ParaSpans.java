@@ -196,6 +196,9 @@ final class ParaSpans {
         private android.graphics.Bitmap bmp;
         private android.graphics.drawable.Drawable drawable;
 
+        /** Upper limit for the decoded size of each picture in the editor. */
+        static volatile long maxPixels = 1_500_000L;
+
         Img(byte[] data, String ext, int wPt, int hPt) {
             this.data = data;
             this.ext = ext;
@@ -218,7 +221,7 @@ final class ParaSpans {
                         android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
                         int sample = 1;
                         // large photos are shrunk while reading (about screen size is enough in the editor)
-                        while (o.outWidth / sample > 1100 || (long) (o.outWidth / sample) * (o.outHeight / sample) > 1_500_000L) sample *= 2;
+                        while (o.outWidth / sample > 1100 || (long) (o.outWidth / sample) * (o.outHeight / sample) > maxPixels) sample *= 2;
                         boolean opaque = ext != null && (ext.equalsIgnoreCase("jpg") || ext.equalsIgnoreCase("jpeg"));
                         o = new android.graphics.BitmapFactory.Options();
                         o.inSampleSize = sample;

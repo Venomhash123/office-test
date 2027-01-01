@@ -31,11 +31,21 @@ public final class DocBridge {
     private DocBridge() {
     }
 
+    /** Told how many paragraphs are done while a document is converted. */
+    public interface Progress {
+        void at(int done, int total);
+    }
+
     public static SpannableStringBuilder toSpannable(DocModel m) {
-        SpannableStringBuilder sb = new SpannableStringBuilder();
+        return toSpannable(m, null);
+    }
+
+    public static SpannableStringBuilder toSpannable(DocModel m, Progress progress) {
+        SpanList sb = new SpanList();
         int n = m.paras.size();
         int[] paraStart = new int[n];
         for (int i = 0; i < n; i++) {
+            if (progress != null && i % 100 == 0) progress.at(i, n);
             paraStart[i] = sb.length();
             DocModel.Para src = m.paras.get(i);
             java.util.List<DocModel.Run> runList = src.runs;
@@ -87,10 +97,16 @@ public final class DocBridge {
             }
             if (i < n - 1) sb.append('\n');
         }
+        // a table at the very end needs a plain paragraph below it; the newline goes in first so the last row's
+        // paragraph spans end on a paragraph boundary
+        boolean tableAtEnd = n > 0 && m.paras.get(n - 1).tableId > 0;
+        if (tableAtEnd) sb.append('\n');
+        int textEnd = sb.length();
+        if (tableAtEnd) sb.append('\u200B');
         for (int i = 0; i < n; i++) {
             int align = m.paras.get(i).align;
             int ps = paraStart[i];
-            int pe = i < n - 1 ? paraStart[i + 1] : sb.length();
+            int pe = i < n - 1 ? paraStart[i + 1] : textEnd;
             DocModel.Para dp = m.paras.get(i);
             if (pe > ps) {
                 if (dp.style != null) sb.setSpan(new ParaSpans.Named(dp.style), ps, pe, Spanned.SPAN_PARAGRAPH);
@@ -113,9 +129,7 @@ public final class DocBridge {
             Layout.Alignment a = align == DocModel.CENTER ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_OPPOSITE;
             sb.setSpan(new AlignmentSpan.Standard(a), ps, pe, Spanned.SPAN_PARAGRAPH);
         }
-        // a table at the very end needs a plain paragraph below it (an invisible marker keeps the table spans from growing into it)
-        if (n > 0 && m.paras.get(n - 1).tableId > 0) sb.append('\n').append('\u200B');
-        return sb;
+        return new SpannableStringBuilder(sb); // all spans are handed over in one go
     }
 
     /** Marks the paragraph [ps, pe) as a table row: border span plus one tab stop per column. */

@@ -164,19 +164,28 @@ final class PageRenderer {
     }
 
     private void layoutAll(Spanned source) {
-        SpannableStringBuilder text = new SpannableStringBuilder(source);
-        // editor sizes are in dp (pt * SCALE); the page is in points
-        for (AbsoluteSizeSpan s : text.getSpans(0, text.length(), AbsoluteSizeSpan.class)) {
-            int st = text.getSpanStart(s), en = text.getSpanEnd(s), fl = text.getSpanFlags(s);
-            int pt = Math.round(s.getSize() / DocBridge.SCALE);
-            text.removeSpan(s);
-            text.setSpan(new AbsoluteSizeSpan(pt, false), st, en, fl);
+        // copied through a SpanList: changing spans one by one in a big SpannableStringBuilder is very slow
+        SpanList copy = new SpanList();
+        copy.append(source.toString());
+        java.util.Set<Object> rowTabs = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (ParaSpans.Row row : source.getSpans(0, source.length(), ParaSpans.Row.class)) {
+            for (TabStopSpan t : source.getSpans(source.getSpanStart(row), source.getSpanEnd(row), TabStopSpan.class)) rowTabs.add(t);
         }
-        for (ParaSpans.Row row : text.getSpans(0, text.length(), ParaSpans.Row.class)) {
-            int rs = text.getSpanStart(row), re = text.getSpanEnd(row);
-            for (TabStopSpan t : text.getSpans(rs, re, TabStopSpan.class)) text.removeSpan(t);
-            for (int c = 1; c < row.widths.length; c++) text.setSpan(new TabStopSpan.Standard(Math.round(row.stop(c))), rs, re, Spanned.SPAN_PARAGRAPH);
+        for (Object o : source.getSpans(0, source.length(), Object.class)) {
+            if (rowTabs.contains(o)) continue;
+            int st = source.getSpanStart(o), en = source.getSpanEnd(o), fl = source.getSpanFlags(o);
+            if (o instanceof AbsoluteSizeSpan) {
+                // editor sizes are in dp (pt * SCALE); the page is in points
+                copy.setSpan(new AbsoluteSizeSpan(Math.round(((AbsoluteSizeSpan) o).getSize() / DocBridge.SCALE), false), st, en, fl);
+            } else if (!(o instanceof android.text.NoCopySpan) && !(o instanceof android.text.TextWatcher)) {
+                copy.setSpan(o, st, en, fl);
+            }
+            if (o instanceof ParaSpans.Row) {
+                ParaSpans.Row row = (ParaSpans.Row) o;
+                for (int c = 1; c < row.widths.length; c++) copy.setSpan(new TabStopSpan.Standard(Math.round(row.stop(c))), st, en, Spanned.SPAN_PARAGRAPH);
+            }
         }
+        SpannableStringBuilder text = new SpannableStringBuilder(copy);
         TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         paint.setColor(Color.BLACK);
         paint.setTextSize(DocBridge.DEFAULT_PT);

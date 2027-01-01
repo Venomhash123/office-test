@@ -341,3 +341,6 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 
 ## Scrolling
 - Cell error checks (the small green triangles) are no longer computed while drawing: they run in short slices after scrolling stops, and each sheet keeps its results until it is edited.
+
+## Word: big documents
+- All formatting spans are handed to the editor (and to Print layout) in one copy instead of one by one, which took quadratic time and left big files stuck at "Building the page". The progress dialog counts paragraphs, and the log (Menu > Log) records the time of each stage.

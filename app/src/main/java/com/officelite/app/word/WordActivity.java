@@ -332,13 +332,20 @@ public class WordActivity extends AppCompatActivity {
                 if (ld.type != WordFormats.Type.PDF) {
                     // text, formatting and pictures are prepared here, off the UI thread, so the screen never freezes
                     wait.update(40, "Building the page");
-                    built = DocBridge.toSpannable(ld.doc);
+                    long t0 = System.currentTimeMillis();
+                    com.officelite.app.util.AppLog.i("word", "read " + shownName + ": " + ld.doc.paras.size() + " paragraphs " + com.officelite.app.util.AppLog.mem());
+                    built = DocBridge.toSpannable(ld.doc, (done, total) -> wait.update(40 + 19 * done / Math.max(1, total), "Building the page " + done + " of " + total));
                     ParaSpans.Img[] imgs = built.getSpans(0, built.length(), ParaSpans.Img.class);
+                    com.officelite.app.util.AppLog.i("word", "built in " + (System.currentTimeMillis() - t0) + " ms, " + imgs.length + " pictures, "
+                            + built.getSpans(0, built.length(), Object.class).length + " spans " + com.officelite.app.util.AppLog.mem());
+                    // many pictures: keep each one smaller in memory
+                    ParaSpans.Img.maxPixels = imgs.length > 15 ? 600_000L : 1_500_000L;
                     for (int i = 0; i < imgs.length; i++) {
                         imgs[i].prepare();
                         wait.update(60 + 38 * (i + 1) / imgs.length, "Pictures " + (i + 1) + " of " + imgs.length);
                     }
                 }
+                com.officelite.app.util.AppLog.i("word", "ready to show " + com.officelite.app.util.AppLog.mem());
                 wait.update(99, "Showing");
             } catch (OutOfMemoryError oom) {
                 err = "The file is too big for this phone's memory.";
@@ -362,7 +369,9 @@ public class WordActivity extends AppCompatActivity {
                     openPdf(uri);
                     return;
                 }
+                long t1 = System.currentTimeMillis();
                 showLoaded(fl, uri, shownName, fb);
+                editor.post(() -> com.officelite.app.util.AppLog.i("word", "shown in " + (System.currentTimeMillis() - t1) + " ms"));
             });
         }).start();
     }
@@ -418,7 +427,9 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void applyMono() {
-        editor.setTypeface(mono ? Typeface.MONOSPACE : Typeface.DEFAULT);
+        Typeface want = mono ? Typeface.MONOSPACE : Typeface.DEFAULT;
+        // setting a typeface lays the whole document out again, so only when it changes
+        if (editor.getTypeface() != want && (mono || editor.getTypeface() == Typeface.MONOSPACE)) editor.setTypeface(want);
     }
 
     private void showHeadings() {
@@ -1102,6 +1113,7 @@ public class WordActivity extends AppCompatActivity {
     /** Re-applies column stops of every table (after the editor width became known or changed). */
     private void refreshTables() {
         Editable ed = editor.getText();
+        if (ed.getSpans(0, ed.length(), ParaSpans.Row.class).length == 0) return;
         boolean was = dirty;
         int p = 0;
         int guard = 0;
