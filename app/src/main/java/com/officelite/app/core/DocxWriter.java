@@ -218,6 +218,43 @@ public class DocxWriter {
         return sb.toString();
     }
 
+    private static final java.util.regex.Pattern MERGE_TOKEN = java.util.regex.Pattern.compile("\u00AB(?:GreetingLine\\|[^\u00AB\u00BB|]*|[^\u00AB\u00BB|]+)\u00BB");
+
+    /** Gives every «merge field» a run of its own, so it can be written as a Word field. */
+    private static java.util.List<DocModel.Run> splitFields(java.util.List<DocModel.Run> runs) {
+        boolean any = false;
+        for (DocModel.Run r : runs) if (r.text.indexOf('\u00AB') >= 0) any = true;
+        if (!any) return runs;
+        java.util.List<DocModel.Run> out = new java.util.ArrayList<>();
+        for (DocModel.Run r : runs) {
+            java.util.regex.Matcher m = MERGE_TOKEN.matcher(r.text);
+            int at = 0;
+            while (m.find()) {
+                if (m.start() > at) out.add(piece(r, r.text.substring(at, m.start())));
+                out.add(piece(r, m.group()));
+                at = m.end();
+            }
+            if (at == 0) out.add(r);
+            else if (at < r.text.length()) out.add(piece(r, r.text.substring(at)));
+        }
+        return out;
+    }
+
+    private static DocModel.Run piece(DocModel.Run r, String text) {
+        DocModel.Run n = r.copyStyle();
+        n.text = text;
+        return n;
+    }
+
+    private static String fieldInstruction(String text) {
+        if (!MERGE_TOKEN.matcher(text).matches()) return null;
+        String name = text.substring(1, text.length() - 1);
+        if (name.equals("AddressBlock")) return " ADDRESSBLOCK ";
+        if (name.equals("GreetingLine") || name.startsWith("GreetingLine|")) return " GREETINGLINE ";
+        if (name.equals("NEXT")) return " NEXT ";
+        return " MERGEFIELD \"" + name.replace("\"", "") + "\" ";
+    }
+
     private void putNotes(ZipOutputStream zip, String part, String tag, java.util.List<String> notes) throws IOException {
         if (notes.isEmpty()) return;
         StringBuilder x = new StringBuilder(HEAD + "<w:" + part + " xmlns:w=\"" + W + "\">");
@@ -400,7 +437,7 @@ public class DocxWriter {
         String openBm = null;
         int openBmId = 0, openCm = -1;
         String openCmText = null;
-        for (DocModel.Run r : p.runs) {
+        for (DocModel.Run r : splitFields(p.runs)) {
             if (r.text.isEmpty()) continue;
             if (!java.util.Objects.equals(openBm, r.bookmark)) {
                 if (openBm != null) sb.append("<w:bookmarkEnd w:id=\"").append(openBmId).append("\"/>");
@@ -437,6 +474,8 @@ public class DocxWriter {
                     sb.append("<w:hyperlink r:id=\"").append(linkId).append("\">");
                 }
             }
+            String instr = fieldInstruction(r.text);
+            if (instr != null) sb.append("<w:fldSimple w:instr=\"").append(XlsxWriter.xml(instr)).append("\">");
             sb.append("<w:r>");
             StringBuilder rp = new StringBuilder();
             if (r.font != null && !r.font.isEmpty()) {
@@ -458,6 +497,7 @@ public class DocxWriter {
             if (rp.length() > 0) sb.append("<w:rPr>").append(rp).append("</w:rPr>");
             appendText(sb, r.text);
             sb.append("</w:r>");
+            if (instr != null) sb.append("</w:fldSimple>");
             if (r.link != null && !r.link.isEmpty()) sb.append("</w:hyperlink>");
         }
         if (openBm != null) sb.append("<w:bookmarkEnd w:id=\"").append(openBmId).append("\"/>");

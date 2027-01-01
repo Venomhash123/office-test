@@ -347,3 +347,11 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 
 ## App log
 - **Log** button on the home screen (Share / Copy / Clear) covers the whole app: screens opened, open/save errors, crashes, and a line with the code location whenever the screen is stuck for more than 1.5 s.
+
+## Word: Mailings tab
+- **Envelopes / Labels**: made as a new document (the current one is left as it is). Envelope sizes DL, C5, No. 10; labels 8, 14, 24 or 30 per page.
+- **Recipients**: type a new list, edit it, or use a CSV / Excel file (first row = column names). The last list is remembered on the phone.
+- **Merge fields**: Address block, Greeting line, any column, and the rules If…Then…Else, Next Record, Skip Record If. Saved to .docx as Word MERGEFIELD fields.
+- **Preview results**: page view, record by record, with Find.
+- **Finish & merge**: individual documents, Print / save as PDF, or e-mail (opens the phone's mail app once per recipient, plain text).
+- Fixed: opening an old `.xls` file could crash on Android 7 (used an Android 8 API).

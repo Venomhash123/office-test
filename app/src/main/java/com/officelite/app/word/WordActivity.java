@@ -48,6 +48,7 @@ import androidx.appcompat.widget.Toolbar;
 
 import com.officelite.app.R;
 import com.officelite.app.core.DocModel;
+import com.officelite.app.core.MailMerge;
 import com.officelite.app.core.DocxReader;
 import com.officelite.app.core.WordFormats;
 import com.officelite.app.core.DocxWriter;
@@ -224,7 +225,11 @@ public class WordActivity extends AppCompatActivity {
             loadUri(getIntent().getData());
         } else {
             int tpl = getIntent() == null ? 0 : getIntent().getIntExtra(EXTRA_TEMPLATE, 0);
-            if (tpl > 0) {
+            String merged = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_MERGED);
+            if (merged != null) {
+                loadMerged(merged);
+                tpl = 1; // no draft recovery over a freshly merged document
+            } else if (tpl > 0) {
                 loading = true;
                 editor.setText(DocBridge.toSpannable(com.officelite.app.core.Templates.doc(tpl)));
                 loading = false;
@@ -474,30 +479,36 @@ public class WordActivity extends AppCompatActivity {
         }
     }
 
+    /** The document as it is in the editor, with page setup, header, footer and sources. */
+    private DocModel currentDoc() {
+        DocModel dm = DocBridge.fromEditable(editor.getText());
+        dm.vba = docVba;
+        dm.header = docHeader;
+        dm.footer = docFooter;
+        dm.pageNumber = docPageNum;
+        dm.pageW = pg.pageW;
+        dm.pageH = pg.pageH;
+        dm.marginTop = pg.marginTop;
+        dm.marginBottom = pg.marginBottom;
+        dm.marginLeft = pg.marginLeft;
+        dm.marginRight = pg.marginRight;
+        dm.columns = pg.columns;
+        dm.lineNumbers = pg.lineNumbers;
+        dm.hyphenate = pg.hyphenate;
+        dm.pageColor = pg.pageColor;
+        dm.watermark = pg.watermark;
+        dm.pageBorder = pg.pageBorder;
+        dm.borderColor = pg.borderColor;
+        dm.citeStyle = pg.citeStyle;
+        dm.sources.clear();
+        for (DocModel.Source so : pg.sources) dm.sources.add(so.copy());
+        return dm;
+    }
+
     private boolean writeDocx(Uri uri) {
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Cannot write file");
-            DocModel dm = DocBridge.fromEditable(editor.getText());
-            dm.vba = docVba;
-            dm.header = docHeader;
-            dm.footer = docFooter;
-            dm.pageNumber = docPageNum;
-            dm.pageW = pg.pageW;
-            dm.pageH = pg.pageH;
-            dm.marginTop = pg.marginTop;
-            dm.marginBottom = pg.marginBottom;
-            dm.marginLeft = pg.marginLeft;
-            dm.marginRight = pg.marginRight;
-            dm.columns = pg.columns;
-            dm.lineNumbers = pg.lineNumbers;
-            dm.hyphenate = pg.hyphenate;
-            dm.pageColor = pg.pageColor;
-            dm.watermark = pg.watermark;
-            dm.pageBorder = pg.pageBorder;
-            dm.borderColor = pg.borderColor;
-            dm.citeStyle = pg.citeStyle;
-            dm.sources.clear();
-            for (DocModel.Source so : pg.sources) dm.sources.add(so.copy());
+            DocModel dm = currentDoc();
             WordFormats.write(dm, docType, docName, out);
             dirty = false;
             updateTitle();
@@ -1964,6 +1975,702 @@ public class WordActivity extends AppCompatActivity {
             insertPageBreak();
             if (w == 1) Toast.makeText(this, "New page started. Page setup applies to the whole document", Toast.LENGTH_LONG).show();
         }).show();
+    }
+
+    // ---------- Mailings tab ----------
+    public static final String EXTRA_MERGED = "merged_docx";
+    private MailMerge.Data mail;
+    private int mailKind = MailMerge.LETTERS;
+    private int labelCols = 3, labelRows = 8;
+    private boolean fieldsHighlighted;
+
+    private final ActivityResultLauncher<String[]> openListLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onListPicked);
+
+    private java.io.File mailFile() {
+        return new java.io.File(getFilesDir(), "mail_list.csv");
+    }
+
+    /** The recipient list; the last one used is remembered on this phone. */
+    private MailMerge.Data mailData() {
+        if (mail != null) return mail;
+        mail = new MailMerge.Data();
+        java.io.File f = mailFile();
+        if (f.exists()) {
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                mail = MailMerge.parseCsv(new String(readAll(in), java.nio.charset.StandardCharsets.UTF_8));
+            } catch (java.io.IOException e) {
+                com.officelite.app.util.AppLog.e("mail", "list unreadable", e);
+            }
+        }
+        return mail;
+    }
+
+    private void saveMailData() {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(mailFile())) {
+            out.write(mail.toCsv().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException e) {
+            com.officelite.app.util.AppLog.e("mail", "list not saved", e);
+        }
+    }
+
+    private static byte[] readAll(InputStream in) throws java.io.IOException {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            bo.write(buf, 0, n);
+            if (bo.size() > 20 * 1024 * 1024) throw new java.io.IOException("The list is too large");
+        }
+        return bo.toByteArray();
+    }
+
+    private boolean hasRecipients() {
+        if (mailData().size() > 0) return true;
+        Toast.makeText(this, "First add recipients (Mailings > Recipients)", Toast.LENGTH_LONG).show();
+        return false;
+    }
+
+    private void mailStartMenu() {
+        final String[] names = {"Letters", "E-mail messages", "Envelopes\u2026", "Labels\u2026", "Step-by-step wizard\u2026"};
+        new AlertDialog.Builder(this).setTitle("Start mail merge").setItems(names, (d, w) -> {
+            if (w == 4) {
+                mailWizard();
+                return;
+            }
+            mailKind = w;
+            if (w == MailMerge.ENVELOPES) envelopeDialog();
+            else if (w == MailMerge.LABELS) labelsDialog();
+            else Toast.makeText(this, names[w] + ": choose recipients, then insert merge fields", Toast.LENGTH_LONG).show();
+        }).show();
+    }
+
+    private void mailWizard() {
+        final String[] kinds = {"Letters", "E-mail", "Envelopes", "Labels"};
+        int n = mailData().size();
+        final String[] steps = {"1. Document type: " + kinds[mailKind], "2. Recipients: " + (n == 0 ? "none yet" : n + " in list"),
+                "3. Insert merge fields", "4. Preview results", "5. Finish and merge"};
+        new AlertDialog.Builder(this).setTitle("Mail merge wizard").setItems(steps, (d, w) -> {
+            if (w == 0) {
+                new AlertDialog.Builder(this).setTitle("Document type").setItems(kinds, (d2, k) -> {
+                    mailKind = k;
+                    mailWizard();
+                }).show();
+            } else if (w == 1) recipientsMenu();
+            else if (w == 2) insertFieldMenu();
+            else if (w == 3) previewMerge();
+            else finishMenu();
+        }).setNegativeButton("Close", null).show();
+    }
+
+    // ---- recipients ----
+
+    private void recipientsMenu() {
+        final String[] names = {"Type a new list", "Use an existing list (CSV / Excel file)", "Edit the list"};
+        new AlertDialog.Builder(this).setTitle("Select recipients (" + mailData().size() + ")").setItems(names, (d, w) -> {
+            if (w == 0) newList();
+            else if (w == 1) openListLauncher.launch(new String[]{"*/*"});
+            else if (mailData().headers.isEmpty()) newList();
+            else editList();
+        }).show();
+    }
+
+    private void newList() {
+        final EditText cols = new EditText(this);
+        cols.setText(android.text.TextUtils.join(", ", MailMerge.DEFAULT_COLUMNS));
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("Columns (separated by commas)").setView(cols)
+                .setPositiveButton("Create", (d, w) -> {
+                    MailMerge.Data nd = new MailMerge.Data();
+                    for (String c : cols.getText().toString().split(",")) {
+                        String h = c.trim().replaceAll("[\u00AB\u00BB|]", "");
+                        if (!h.isEmpty() && nd.column(h) < 0) nd.headers.add(h);
+                    }
+                    if (nd.headers.isEmpty()) return;
+                    mail = nd;
+                    saveMailData();
+                    recipientForm(-1);
+                }).setNegativeButton("Cancel", null);
+        if (mailData().size() > 0) b.setMessage("The current list of " + mail.size() + " recipient(s) will be replaced.");
+        b.show();
+    }
+
+    private void editList() {
+        final int n = mail.size();
+        final String[] items = new String[n + 2];
+        items[0] = "+ Add recipient";
+        items[1] = "+ Add column";
+        for (int i = 0; i < n; i++) {
+            StringBuilder sb = new StringBuilder((i + 1) + ". ");
+            for (int c = 0; c < mail.headers.size() && sb.length() < 60; c++) {
+                String v = mail.get(i, c);
+                if (!v.isEmpty()) sb.append(v).append(' ');
+            }
+            items[i + 2] = sb.toString();
+        }
+        new AlertDialog.Builder(this).setTitle("Recipient list").setItems(items, (d, w) -> {
+            if (w == 0) recipientForm(-1);
+            else if (w == 1) addColumn();
+            else recipientForm(w - 2);
+        }).setNegativeButton("Close", null).show();
+    }
+
+    private void addColumn() {
+        final EditText et = new EditText(this);
+        et.setHint("Column name");
+        new AlertDialog.Builder(this).setTitle("Add column").setView(et).setPositiveButton("Add", (d, w) -> {
+            String h = et.getText().toString().trim().replaceAll("[\u00AB\u00BB|]", "");
+            if (!h.isEmpty() && mail.column(h) < 0) {
+                mail.headers.add(h);
+                for (int i = 0; i < mail.size(); i++) {
+                    String[] old = mail.rows.get(i);
+                    String[] nr = new String[mail.headers.size()];
+                    for (int c = 0; c < nr.length; c++) nr[c] = c < old.length ? old[c] : "";
+                    mail.rows.set(i, nr);
+                }
+                saveMailData();
+            }
+            editList();
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    /** index -1 adds a new recipient. */
+    private void recipientForm(final int index) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final EditText[] f = new EditText[mail.headers.size()];
+        for (int i = 0; i < f.length; i++) {
+            f[i] = new EditText(this);
+            f[i].setHint(mail.headers.get(i));
+            f[i].setSingleLine(true);
+            if (index >= 0) f[i].setText(mail.get(index, i));
+            box.addView(f[i]);
+        }
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(box);
+        final Runnable keep = () -> {
+            String[] r = new String[f.length];
+            boolean any = false;
+            for (int i = 0; i < f.length; i++) {
+                r[i] = f[i].getText().toString().trim();
+                any |= !r[i].isEmpty();
+            }
+            if (!any) return;
+            if (index >= 0) mail.rows.set(index, r);
+            else mail.rows.add(r);
+            saveMailData();
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(index < 0 ? "New recipient " + (mail.size() + 1) : "Recipient " + (index + 1)).setView(sv)
+                .setPositiveButton("Save", (d, w) -> {
+                    keep.run();
+                    editList();
+                }).setNegativeButton("Cancel", null);
+        if (index < 0) {
+            b.setNeutralButton("Save & add next", (d, w) -> {
+                keep.run();
+                recipientForm(-1);
+            });
+        } else {
+            b.setNeutralButton("Delete", (d, w) -> {
+                mail.rows.remove(index);
+                saveMailData();
+                editList();
+            });
+        }
+        b.show();
+    }
+
+    private void onListPicked(@Nullable Uri uri) {
+        if (uri == null) return;
+        final String name = FileUtil.displayName(this, uri);
+        final com.officelite.app.util.LoadDialog wait = new com.officelite.app.util.LoadDialog(this, "Reading the list", name);
+        wait.show();
+        new Thread(() -> {
+            MailMerge.Data nd = null;
+            String err = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("Cannot open file");
+                String low = name.toLowerCase(java.util.Locale.ROOT);
+                if (low.endsWith(".csv") || low.endsWith(".tsv") || low.endsWith(".txt")) {
+                    nd = MailMerge.parseCsv(new String(readAll(in), java.nio.charset.StandardCharsets.UTF_8));
+                } else if (com.officelite.app.core.SheetFormats.isSpreadsheetName(name)) {
+                    nd = MailMerge.fromWorkbook(com.officelite.app.core.SheetFormats.read(in, -1, name, new com.officelite.app.core.XlsxReader()));
+                } else {
+                    err = "Choose a CSV or spreadsheet file";
+                }
+            } catch (Exception | OutOfMemoryError ex) {
+                com.officelite.app.util.AppLog.e("mail", "list open failed", ex);
+                err = "Could not read the list: " + ex.getMessage();
+            }
+            final MailMerge.Data got = nd;
+            final String fe = err;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                if (got == null || got.size() == 0) {
+                    Toast.makeText(this, fe != null ? fe : "No rows found (first row must hold the column names)", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                mail = got;
+                saveMailData();
+                Toast.makeText(this, got.size() + " recipient(s), columns: " + android.text.TextUtils.join(", ", got.headers), Toast.LENGTH_LONG).show();
+            });
+        }).start();
+    }
+
+    // ---- fields ----
+
+    private void insertField(String token) {
+        insertText(MailMerge.OPEN + token + MailMerge.CLOSE);
+        if (fieldsHighlighted) highlightFields();
+    }
+
+    private void insertFieldMenu() {
+        if (mailData().headers.isEmpty()) {
+            hasRecipients();
+            return;
+        }
+        final String[] names = mail.headers.toArray(new String[0]);
+        new AlertDialog.Builder(this).setTitle("Insert merge field").setItems(names, (d, w) -> insertField(names[w])).show();
+    }
+
+    private void greetingMenu() {
+        final String[] words = {"Dear", "Hello", "Respected", "To"};
+        new AlertDialog.Builder(this).setTitle("Greeting line (word + name)").setItems(words, (d, w) -> insertField("GreetingLine|" + words[w])).show();
+    }
+
+    private void rulesMenu() {
+        final String[] names = {"If \u2026 Then \u2026 Else", "Skip record if \u2026", "Next record"};
+        new AlertDialog.Builder(this).setTitle("Rules").setItems(names, (d, w) -> {
+            if (w == 2) {
+                insertField("NEXT");
+                return;
+            }
+            if (mailData().headers.isEmpty()) {
+                hasRecipients();
+                return;
+            }
+            ruleForm(w == 0);
+        }).show();
+    }
+
+    private void ruleForm(final boolean ifRule) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final android.widget.Spinner field = new android.widget.Spinner(this);
+        field.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, mail.headers));
+        final android.widget.Spinner op = new android.widget.Spinner(this);
+        op.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, MailMerge.OPERATORS));
+        final EditText value = new EditText(this), then = new EditText(this), other = new EditText(this);
+        value.setHint("Compare with");
+        then.setHint("Then insert this text");
+        other.setHint("Otherwise insert this text");
+        box.addView(field);
+        box.addView(op);
+        box.addView(value);
+        if (ifRule) {
+            box.addView(then);
+            box.addView(other);
+        }
+        new AlertDialog.Builder(this).setTitle(ifRule ? "If \u2026 Then \u2026 Else" : "Skip record if").setView(box)
+                .setPositiveButton("Insert", (d, w) -> {
+                    String head = mail.headers.get(field.getSelectedItemPosition()) + "|" + MailMerge.OPERATORS[op.getSelectedItemPosition()] + "|" + clean(value);
+                    insertField(ifRule ? "IF|" + head + "|" + clean(then) + "|" + clean(other) : "SKIPIF|" + head);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private static String clean(EditText et) {
+        return et.getText().toString().replaceAll("[\u00AB\u00BB|\\n]", " ");
+    }
+
+    private void toggleHighlightFields() {
+        fieldsHighlighted = !fieldsHighlighted;
+        highlightFields();
+        Toast.makeText(this, fieldsHighlighted ? "Merge fields highlighted" : "Highlight off", Toast.LENGTH_SHORT).show();
+    }
+
+    private void highlightFields() {
+        Editable ed = editor.getText();
+        for (ParaSpans.FieldHi h : ed.getSpans(0, ed.length(), ParaSpans.FieldHi.class)) ed.removeSpan(h);
+        if (!fieldsHighlighted) return;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\u00AB[^\u00AB\u00BB\\n]*\u00BB").matcher(ed.toString());
+        while (m.find()) ed.setSpan(new ParaSpans.FieldHi(), m.start(), m.end(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    // ---- envelopes and labels ----
+
+    private static final String[] ENV_NAMES = {"DL (220 x 110 mm)", "C5 (229 x 162 mm)", "No. 10 (9.5 x 4.125 in)"};
+    private static final int[][] ENV_SIZES = {{624, 312}, {649, 459}, {684, 297}};
+
+    private static DocModel.Para textPara(String text, int sizePt) {
+        DocModel.Para p = new DocModel.Para();
+        DocModel.Run r = new DocModel.Run(text);
+        r.sizePt = sizePt;
+        p.runs.add(r);
+        return p;
+    }
+
+    private void envelopeDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final android.widget.Spinner size = new android.widget.Spinner(this);
+        size.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, ENV_NAMES));
+        final EditText to = new EditText(this), from = new EditText(this);
+        to.setHint("Delivery address");
+        to.setMinLines(3);
+        if (mailData().size() > 0) to.setText(MailMerge.OPEN + "AddressBlock" + MailMerge.CLOSE);
+        from.setHint("Return address (optional)");
+        from.setMinLines(2);
+        box.addView(size);
+        box.addView(to);
+        box.addView(from);
+        new AlertDialog.Builder(this).setTitle("Envelope (opens as a new document)").setView(box).setPositiveButton("Create", (d, w) -> {
+            int[] sz = ENV_SIZES[size.getSelectedItemPosition()];
+            DocModel m = new DocModel();
+            m.paras.clear();
+            m.pageW = sz[0];
+            m.pageH = sz[1];
+            m.marginTop = m.marginBottom = m.marginLeft = m.marginRight = 24;
+            for (String line : from.getText().toString().split("\n")) if (!line.trim().isEmpty()) m.paras.add(textPara(line.trim(), 9));
+            boolean first = true;
+            for (String line : to.getText().toString().split("\n")) {
+                DocModel.Para p = textPara(line.trim(), 13);
+                p.indentPt = sz[0] * 2 / 5;
+                if (first) p.beforePt = sz[1] / 4;
+                first = false;
+                m.paras.add(p);
+            }
+            openAsNewDocument(m, MailMerge.ENVELOPES);
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private static final String[] LABEL_NAMES = {"8 per page (2 x 4)", "14 per page (2 x 7)", "24 per page (3 x 8)", "30 per page (3 x 10)"};
+    private static final int[][] LABEL_GRID = {{2, 4}, {2, 7}, {3, 8}, {3, 10}};
+
+    private int labelHeight(DocModel m) {
+        return (m.pageH - m.marginTop - m.marginBottom) / Math.max(1, labelRows);
+    }
+
+    private void labelsDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final android.widget.Spinner grid = new android.widget.Spinner(this);
+        grid.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, LABEL_NAMES));
+        grid.setSelection(2);
+        final EditText text = new EditText(this);
+        text.setHint("Text of one label");
+        text.setMinLines(3);
+        if (mailData().size() > 0) text.setText(MailMerge.OPEN + "AddressBlock" + MailMerge.CLOSE);
+        box.addView(grid);
+        box.addView(text);
+        new AlertDialog.Builder(this).setTitle("Labels (open as a new document)").setView(box).setPositiveButton("Create", (d, w) -> {
+            int[] g = LABEL_GRID[grid.getSelectedItemPosition()];
+            labelCols = g[0];
+            labelRows = g[1];
+            DocModel m = new DocModel();
+            m.paras.clear();
+            m.columns = labelCols;
+            m.marginTop = m.marginBottom = 28;
+            m.marginLeft = m.marginRight = 20;
+            String t = text.getText().toString();
+            for (String line : t.split("\n")) m.paras.add(textPara(line.trim(), 10));
+            if (MailMerge.hasFields(t) && mailData().size() > 0) {
+                openAsNewDocument(MailMerge.merge(m, mail, 0, mail.size(), MailMerge.LABELS, labelHeight(m)), MailMerge.LABELS);
+            } else {
+                // same text on every label of one page
+                MailMerge.Data one = new MailMerge.Data();
+                one.headers.add("n");
+                for (int i = 0; i < labelCols * labelRows; i++) one.rows.add(new String[]{""});
+                openAsNewDocument(MailMerge.merge(m, one, 0, one.size(), MailMerge.LABELS, labelHeight(m)), MailMerge.LABELS);
+            }
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    /** Opens a generated document in a second editor window, so the current document is left as it is. */
+    private void openAsNewDocument(DocModel m, int kind) {
+        java.io.File[] old = getCacheDir().listFiles();
+        if (old != null) {
+            for (java.io.File o : old) {
+                if (o.getName().startsWith("merged_") && System.currentTimeMillis() - o.lastModified() > 86400000L) o.delete();
+            }
+        }
+        java.io.File f = new java.io.File(getCacheDir(), "merged_" + System.currentTimeMillis() + ".docx");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+            WordFormats.write(m, WordFormats.Type.DOCX, "Merged", out);
+        } catch (IOException ex) {
+            com.officelite.app.util.AppLog.e("mail", "could not create the document", ex);
+            Toast.makeText(this, "Could not create the document: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        android.content.Intent i = new android.content.Intent(this, WordActivity.class);
+        i.putExtra(EXTRA_MERGED, f.getAbsolutePath());
+        startActivity(i);
+    }
+
+    private void loadMerged(String path) {
+        java.io.File f = new java.io.File(path);
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            DocModel m = new DocxReader().read(in);
+            copyPage(m);
+            docHeader = m.header;
+            docFooter = m.footer;
+            docPageNum = m.pageNumber;
+            updateHfBars();
+            loading = true;
+            editor.setText(DocBridge.toSpannable(m));
+            loading = false;
+            docName = "Merged";
+            dirty = true;
+        } catch (IOException ex) {
+            loading = false;
+            com.officelite.app.util.AppLog.e("mail", "could not open the merged document", ex);
+            Toast.makeText(this, "Could not open the merged document", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ---- preview and finish ----
+
+    private DocModel mergedDoc(int from, int to) {
+        DocModel t = currentDoc();
+        return MailMerge.merge(t, mail, from, to, mailKind, mailKind == MailMerge.LABELS ? labelHeight(t) : 0);
+    }
+
+    private PageRenderer renderOf(DocModel m) {
+        return new PageRenderer(DocBridge.toSpannable(m), m);
+    }
+
+    private void previewMerge() {
+        if (!hasRecipients()) return;
+        final android.app.Dialog dlg = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        final LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(0xFFE8EAED);
+        final Button prev = new Button(this), next = new Button(this), find = new Button(this), close = new Button(this);
+        prev.setText("\u25C0");
+        next.setText("\u25B6");
+        find.setText("Find");
+        close.setText("Close");
+        final TextView where = new TextView(this);
+        where.setGravity(android.view.Gravity.CENTER);
+        bar.addView(prev);
+        bar.addView(where, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        bar.addView(next);
+        bar.addView(find);
+        bar.addView(close);
+        final android.widget.FrameLayout page = new android.widget.FrameLayout(this);
+        root.addView(bar);
+        root.addView(page, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        final int[] at = {0};
+        final Runnable show = () -> {
+            try {
+                DocModel m = mergedDoc(at[0], at[0] + 1);
+                final PageRenderer r = renderOf(m);
+                PagesView pv = new PagesView(this, r, m.pageW, m.pageH, (c, no) -> drawHeaderFooter(c, m.pageW, m.pageH, m.marginLeft, no));
+                com.officelite.app.util.PinchZoom.attach(pv, pv::zoomBy);
+                android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+                hs.addView(pv);
+                android.widget.ScrollView vs = new android.widget.ScrollView(this);
+                vs.addView(hs);
+                page.removeAllViews();
+                page.addView(vs);
+                where.setText("Record " + (at[0] + 1) + " of " + mail.size());
+            } catch (RuntimeException | OutOfMemoryError ex) {
+                com.officelite.app.util.AppLog.e("mail", "preview failed", ex);
+                Toast.makeText(this, "Could not show the preview: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        };
+        prev.setOnClickListener(v -> {
+            at[0] = (at[0] + mail.size() - 1) % mail.size();
+            show.run();
+        });
+        next.setOnClickListener(v -> {
+            at[0] = (at[0] + 1) % mail.size();
+            show.run();
+        });
+        find.setOnClickListener(v -> findRecipient(i -> {
+            at[0] = i;
+            show.run();
+        }));
+        close.setOnClickListener(v -> dlg.dismiss());
+        dlg.setOnDismissListener(x -> {
+            ParaSpans.unit = Float.NaN;
+            ParaSpans.maxWidth = Float.NaN;
+            editor.requestLayout();
+        });
+        show.run();
+        dlg.setContentView(root);
+        dlg.show();
+    }
+
+    private interface RowPick {
+        void picked(int row);
+    }
+
+    private void findRecipient(final RowPick pick) {
+        if (!hasRecipients()) return;
+        final EditText et = new EditText(this);
+        et.setHint("Name, city, e-mail\u2026");
+        new AlertDialog.Builder(this).setTitle("Find recipient").setView(et).setPositiveButton("Find", (d, w) -> {
+            final java.util.List<Integer> hits = MailMerge.find(mail, et.getText().toString());
+            if (hits.isEmpty()) {
+                Toast.makeText(this, "Not found", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String[] items = new String[hits.size()];
+            for (int i = 0; i < items.length; i++) items[i] = (hits.get(i) + 1) + ". " + MailMerge.addressBlock(mail, hits.get(i)).replace('\n', ' ');
+            new AlertDialog.Builder(this).setTitle(hits.size() + " found").setItems(items, (d2, k) -> pick.picked(hits.get(k))).show();
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void finishMenu() {
+        if (!hasRecipients()) return;
+        final String[] names = {"Edit individual documents", "Print / save as PDF", "Send e-mail messages"};
+        new AlertDialog.Builder(this).setTitle("Finish and merge").setItems(names, (d, w) -> {
+            if (w == 2) sendEmails();
+            else recordRange((from, to) -> {
+                if (w == 0) openAsNewDocument(mergedDoc(from, to), mailKind);
+                else printMerged(mergedDoc(from, to));
+            });
+        }).show();
+    }
+
+    private interface Range {
+        void picked(int from, int to);
+    }
+
+    private void recordRange(final Range r) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        int pad = (int) (18 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        final EditText a = new EditText(this), b = new EditText(this);
+        a.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        b.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        a.setText("1");
+        b.setText(String.valueOf(mail.size()));
+        TextView to = new TextView(this);
+        to.setText("  to  ");
+        box.addView(a);
+        box.addView(to);
+        box.addView(b);
+        new AlertDialog.Builder(this).setTitle("Records").setView(box).setPositiveButton("OK", (d, w) -> {
+            try {
+                int from = Math.max(1, Integer.parseInt(a.getText().toString().trim()));
+                int end = Math.min(mail.size(), Integer.parseInt(b.getText().toString().trim()));
+                if (end < from) return;
+                r.picked(from - 1, end);
+            } catch (NumberFormatException e) {
+                Toast.makeText(this, "Enter record numbers", Toast.LENGTH_SHORT).show();
+            }
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void printMerged(DocModel m) {
+        final java.io.File f = new java.io.File(getCacheDir(), "print.pdf");
+        PdfDocument pdf = new PdfDocument();
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+            PageRenderer renderer = renderOf(m);
+            for (int i = 0; i < renderer.pageCount(); i++) {
+                PdfDocument.Page page = pdf.startPage(new PdfDocument.PageInfo.Builder(m.pageW, m.pageH, i + 1).create());
+                renderer.drawPage(page.getCanvas(), i);
+                drawHeaderFooter(page.getCanvas(), m.pageW, m.pageH, m.marginLeft, i + 1);
+                pdf.finishPage(page);
+            }
+            pdf.writeTo(out);
+        } catch (IOException | RuntimeException | OutOfMemoryError ex) {
+            com.officelite.app.util.AppLog.e("mail", "print failed", ex);
+            Toast.makeText(this, "Could not prepare the pages: " + ex.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        } finally {
+            ParaSpans.unit = Float.NaN;
+            ParaSpans.maxWidth = Float.NaN;
+            pdf.close();
+        }
+        android.print.PrintManager pm = (android.print.PrintManager) getSystemService(PRINT_SERVICE);
+        if (pm == null) {
+            Toast.makeText(this, "Printing is not available on this phone", Toast.LENGTH_LONG).show();
+            return;
+        }
+        pm.print("Merged document", new android.print.PrintDocumentAdapter() {
+            @Override
+            public void onLayout(android.print.PrintAttributes o, android.print.PrintAttributes n, android.os.CancellationSignal cancel,
+                                 LayoutResultCallback cb, Bundle extras) {
+                cb.onLayoutFinished(new android.print.PrintDocumentInfo.Builder("merged.pdf")
+                        .setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), !n.equals(o));
+            }
+
+            @Override
+            public void onWrite(android.print.PageRange[] pages, android.os.ParcelFileDescriptor dest, android.os.CancellationSignal cancel,
+                                WriteResultCallback cb) {
+                try (InputStream in = new java.io.FileInputStream(f);
+                     OutputStream out = new java.io.FileOutputStream(dest.getFileDescriptor())) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    cb.onWriteFinished(new android.print.PageRange[]{android.print.PageRange.ALL_PAGES});
+                } catch (IOException ex) {
+                    cb.onWriteFailed(ex.getMessage());
+                }
+            }
+        }, null);
+    }
+
+    private void sendEmails() {
+        if (mailData().any(0, "Email", "E-mail", "Email Address", "Mail").isEmpty()) {
+            boolean some = false;
+            for (int i = 0; i < mail.size(); i++) some |= !mail.any(i, "Email", "E-mail", "Email Address", "Mail").isEmpty();
+            if (!some) {
+                Toast.makeText(this, "The list needs an Email column", Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
+        final EditText subject = new EditText(this);
+        subject.setHint("Subject (merge fields allowed)");
+        new AlertDialog.Builder(this).setTitle("Send e-mail").setMessage("Your mail app opens once for each recipient; send it there, then come back for the next one.")
+                .setView(subject).setPositiveButton("Start", (d, w) -> {
+                    mailKind = MailMerge.EMAIL;
+                    nextEmail(0, subject.getText().toString());
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void nextEmail(int from, final String subject) {
+        int i = from;
+        while (i < mail.size() && mail.any(i, "Email", "E-mail", "Email Address", "Mail").isEmpty()) i++;
+        if (i >= mail.size()) {
+            Toast.makeText(this, "All messages done", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final int row = i;
+        final String to = mail.any(row, "Email", "E-mail", "Email Address", "Mail");
+        new AlertDialog.Builder(this).setTitle("E-mail " + (row + 1) + " of " + mail.size()).setMessage(to)
+                .setCancelable(false)
+                .setPositiveButton("Open mail app", (d, w) -> {
+                    DocModel sm = new DocModel();
+                    sm.paras.clear();
+                    sm.paras.add(textPara(subject, 0));
+                    String subj = MailMerge.merge(sm, mail, row, row + 1, MailMerge.EMAIL, 0).plainText();
+                    android.content.Intent in = new android.content.Intent(android.content.Intent.ACTION_SENDTO,
+                            Uri.parse("mailto:" + Uri.encode(to, "@,;")));
+                    in.putExtra(android.content.Intent.EXTRA_EMAIL, new String[]{to});
+                    in.putExtra(android.content.Intent.EXTRA_SUBJECT, subj);
+                    in.putExtra(android.content.Intent.EXTRA_TEXT, mergedDoc(row, row + 1).plainText());
+                    try {
+                        startActivity(in);
+                        nextEmail(row + 1, subject);
+                    } catch (Exception ex) {
+                        Toast.makeText(this, "No mail app found on this phone", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNeutralButton("Skip", (d, w) -> nextEmail(row + 1, subject))
+                .setNegativeButton("Stop", null).show();
     }
 
     // ---------- References tab ----------
@@ -4117,6 +4824,22 @@ public class WordActivity extends AppCompatActivity {
         refs.button("Mark entry", this::markIndexEntry);
         refs.button("Insert index", this::makeIndex);
         refs.button("Update index", this::makeIndex);
+
+        Ribbon.Page mails = ribbon.page("Mailings");
+        mails.button("Envelopes", this::envelopeDialog);
+        mails.button("Labels", this::labelsDialog);
+        mails.button("Start mail merge", this::mailStartMenu);
+        mails.button("Recipients", this::recipientsMenu);
+        mails.separator();
+        mails.button("Highlight fields", this::toggleHighlightFields);
+        mails.button("Address block", () -> insertField("AddressBlock"));
+        mails.button("Greeting line", this::greetingMenu);
+        mails.button("Merge field", this::insertFieldMenu);
+        mails.button("Rules", this::rulesMenu);
+        mails.separator();
+        mails.button("Preview results", this::previewMerge);
+        mails.button("Find recipient", () -> findRecipient(i -> recipientForm(i)));
+        mails.button("Finish & merge", this::finishMenu);
 
         Ribbon.Page edit = ribbon.page("Edit");
         edit.button("Select all", () -> editor.selectAll());

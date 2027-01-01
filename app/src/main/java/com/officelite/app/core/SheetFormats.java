@@ -84,7 +84,12 @@ public final class SheetFormats {
             switch (t) {
                 case XLS: {
                     rd.progress(40, "Reading .xls");
-                    wb = new XlsReader().read(java.nio.file.Files.readAllBytes(tmp.toPath()));
+                    // java.nio.file is Android 8+, so the file is read the old way
+                    byte[] all = new byte[(int) tmp.length()];
+                    try (java.io.DataInputStream di = new java.io.DataInputStream(new java.io.FileInputStream(tmp))) {
+                        di.readFully(all);
+                    }
+                    wb = new XlsReader().read(all);
                     break;
                 }
                 case XLSB:

@@ -324,6 +324,14 @@ final class ParaSpans {
         }
     }
 
+    /** Shading that shows where merge fields are (Mailings > Highlight fields); never saved. */
+    static final class FieldHi extends android.text.style.CharacterStyle implements android.text.style.UpdateAppearance {
+        @Override
+        public void updateDrawState(android.text.TextPaint tp) {
+            tp.bgColor = 0x559AA0A6;
+        }
+    }
+
     /** A footnote (kind 1) or endnote (kind 2) marker: the marker text is its number; text is the note. */
     static final class Foot extends android.text.style.CharacterStyle {
         final int kind;
