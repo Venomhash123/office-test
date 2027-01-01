@@ -3162,6 +3162,8 @@ public class SheetActivity extends AppCompatActivity {
 
     /** Shows or hides the ribbon and the formula bar and switches between view mode and editing mode. */
     private void applyChrome() {
+        final long t0 = System.currentTimeMillis();
+        grid.post(() -> AppLog.i("mode", "E/R switch drawn " + (System.currentTimeMillis() - t0) + " ms"));
         grid.readOnly = viewOnly;
         View panel = findViewById(R.id.ribbonPanel);
         panel.setVisibility(ribbonHidden || viewOnly ? View.GONE : View.VISIBLE);
