@@ -23,8 +23,11 @@ final class ParaSpans {
     /** Widest picture or table in pixels (or points while exporting). */
     static float maxWidth = Float.NaN;
 
+    /** Editor zoom (pinch); pictures, indents and table columns follow it. */
+    static float zoom = 1f;
+
     static float unit() {
-        return Float.isNaN(unit) ? DocBridge.SCALE * dp() : unit;
+        return Float.isNaN(unit) ? DocBridge.SCALE * dp() * zoom : unit;
     }
 
     /** Width of the editor's text area in pixels (set by the activity once the editor has been laid out). */

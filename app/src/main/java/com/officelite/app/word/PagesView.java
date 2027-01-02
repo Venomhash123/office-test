@@ -25,6 +25,7 @@ final class PagesView extends View {
         this.decor = decor;
         paper.setColor(0xFFFFFFFF);
         shadow.setColor(0x33000000);
+        setClickable(true); // without this the view gets no more touch events after the first one, so pinch never worked
     }
 
     void zoomBy(float f) {

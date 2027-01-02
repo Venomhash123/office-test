@@ -365,3 +365,9 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 ## Word: long documents on Android 7/8
 - A long document no longer freezes for seconds while drawing: only the visible lines are drawn.
 - Word count updates after a pause, and fewer undo steps are kept (20) for long documents.
+
+## Word: zoom and loading
+- Pinch zoom now scales everything in the editor (text of every size, pictures, indents, tables); also View > Zoom + / −. Applied when the fingers are lifted.
+- Pinch zoom works in Print layout and in the mail merge preview.
+- Normal text is drawn at the document's 11 pt scale (it was larger than the rest before).
+- The progress dialog stays until the document is on screen.

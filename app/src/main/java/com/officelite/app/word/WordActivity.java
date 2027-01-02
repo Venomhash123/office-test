@@ -172,10 +172,16 @@ public class WordActivity extends AppCompatActivity {
         setSupportActionBar(tb);
 
         editor = findViewById(R.id.editor);
-        com.officelite.app.util.PinchZoom.attach(editor, f -> {
-            baseSp = com.officelite.app.util.PinchZoom.clamp(baseSp * f, 10f, 32f);
-            editor.setTextSize(baseSp);
-        });
+        ParaSpans.zoom = 1f;
+        // normal text is 11 pt, drawn like every other size (pt x SCALE); Android's own default was larger
+        editor.setTextSize(baseSp);
+        // the whole document is laid out again for a new zoom, so that happens when the fingers are lifted
+        final Toast[] hint = new Toast[1];
+        com.officelite.app.util.PinchZoom.attachOnRelease(editor, f -> {
+            if (hint[0] != null) hint[0].cancel();
+            hint[0] = Toast.makeText(this, "Zoom " + Math.round(clampZoom(zoom * f) * 100) + "%", Toast.LENGTH_SHORT);
+            hint[0].show();
+        }, f -> setZoom(zoom * f));
         editor.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             float w = editor.getWidth() - editor.getPaddingLeft() - editor.getPaddingRight();
             if (w > 0 && Math.abs(w - ParaSpans.editorWidth) > 2) {
@@ -369,22 +375,23 @@ public class WordActivity extends AppCompatActivity {
             final SpannableStringBuilder fb = built;
             final String fe = err;
             runOnUiThread(() -> {
-                try {
-                    wait.dismiss();
-                } catch (Exception ignored) {
-                    // activity may be gone
-                }
                 if (fe != null) {
+                    wait.dismiss();
                     Toast.makeText(this, fe, Toast.LENGTH_LONG).show();
                     return;
                 }
                 if (fl.type == WordFormats.Type.PDF) {
+                    wait.dismiss();
                     openPdf(uri);
                     return;
                 }
                 long t1 = System.currentTimeMillis();
                 showLoaded(fl, uri, shownName, fb);
-                editor.post(() -> com.officelite.app.util.AppLog.i("word", "shown in " + (System.currentTimeMillis() - t1) + " ms"));
+                // closed only after the page has been laid out, so the screen never looks ready while it is not
+                editor.post(() -> {
+                    wait.dismiss();
+                    com.officelite.app.util.AppLog.i("word", "shown in " + (System.currentTimeMillis() - t1) + " ms");
+                });
             });
         }).start();
     }
@@ -4883,15 +4890,27 @@ public class WordActivity extends AppCompatActivity {
         view.button("Print layout", this::showPrintLayout);
         view.button("Word count", this::showWordCount);
         view.button("Full screen", this::toggleFullScreen);
-        view.button("Text size +", () -> baseTextSize(2));
-        view.button("Text size −", () -> baseTextSize(-2));
+        view.button("Zoom +", () -> setZoom(zoom * 1.25f));
+        view.button("Zoom −", () -> setZoom(zoom / 1.25f));
     }
 
-    private float baseSp = 15f;
+    private final float baseSp = DocBridge.DEFAULT_PT * DocBridge.SCALE;
+    private float zoom = 1f;
 
-    private void baseTextSize(float delta) {
-        baseSp = Math.max(10f, Math.min(32f, baseSp + delta));
-        editor.setTextSize(baseSp);
+    private static float clampZoom(float z) {
+        return Math.max(0.5f, Math.min(3f, z));
+    }
+
+    /** Zooms everything together: all text sizes, pictures, indents and tables. The document is not changed. */
+    private void setZoom(float z) {
+        z = clampZoom(z);
+        if (Math.abs(z - zoom) < 0.02f) return;
+        zoom = z;
+        ParaSpans.zoom = z;
+        // sizes set on the text are in dp; they follow the paint's density
+        editor.getPaint().density = getResources().getDisplayMetrics().density * z;
+        editor.setTextSize(baseSp * z);
+        refreshTables();
     }
 
     private void toggleFullScreen() {
@@ -5409,6 +5428,12 @@ public class WordActivity extends AppCompatActivity {
     }
 
     // ----------------------------------------------------------- auto-saved draft
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        ParaSpans.zoom = zoom; // shared with another open document window
+    }
 
     @Override
     protected void onStop() {
