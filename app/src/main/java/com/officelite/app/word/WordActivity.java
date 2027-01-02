@@ -181,16 +181,22 @@ public class WordActivity extends AppCompatActivity {
         editor.setTextSize(baseSp);
         // the whole document is laid out again for a new zoom, so that happens when the fingers are lifted
         com.officelite.app.util.PinchZoom.attachOnRelease(editor, f -> {
-            float s = clampZoom(zoom * f) / zoom;
+            float s = clampScale(userScale * f) / userScale;
             editor.setScaleX(s);
             editor.setScaleY(s);
         }, f -> {
             editor.setScaleX(1f);
             editor.setScaleY(1f);
-            setZoom(zoom * f);
+            zoomTo(userScale * f);
+        });
+        editor.setPageListener((page, total) -> {
+            pageText = "Page " + page + " / " + total;
+            showStatus();
         });
         editor.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             float w = editor.getWidth() - editor.getPaddingLeft() - editor.getPaddingRight();
+            View parent = (View) editor.getParent();
+            if (fitWidth > 0 && parent != null && parent.getWidth() != fitWidth) editor.post(this::fitPage); // screen turned
             if (w > 0 && Math.abs(w - ParaSpans.editorWidth) > 2) {
                 ParaSpans.editorWidth = w;
                 editor.post(this::refreshTables);
@@ -228,6 +234,7 @@ public class WordActivity extends AppCompatActivity {
         });
 
         editor.setSelectionListener((st, en) -> updateRibbonState());
+        editor.post(this::fitPage);
         buildRibbon();
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -399,8 +406,6 @@ public class WordActivity extends AppCompatActivity {
                 showLoaded(fl, uri, shownName, fb);
                 // closed only after the page has been laid out, so the screen never looks ready while it is not
                 editor.post(() -> {
-                    // documents open page by page, as in other office apps; Edit goes to the editor
-                    if (fl.type != WordFormats.Type.TXT && !isFinishing() && editor.length() > 0) showPrintLayout(true);
                     wait.dismiss();
                     com.officelite.app.util.AppLog.i("word", "shown in " + (System.currentTimeMillis() - t1) + " ms");
                 });
@@ -428,6 +433,7 @@ public class WordActivity extends AppCompatActivity {
             updateHfBars();
             loading = true;
             editor.setText(prebuilt != null ? prebuilt : DocBridge.toSpannable(m));
+            refreshTables(); // column positions for this page width
             loading = false;
             renumberNotes();
             mono = ld.type == WordFormats.Type.TXT;
@@ -622,6 +628,12 @@ public class WordActivity extends AppCompatActivity {
     }
 
     // ----------------------------------------------------------- undo / redo
+
+    private String pageText = "Page 1 / 1", countText = "";
+
+    private void showStatus() {
+        statusText.setText(pageText + "   \u2022   " + countText);
+    }
 
     private static final int BIG_DOC = 8000;
     private final Runnable statusLater = this::updateStatus;
@@ -1914,19 +1926,72 @@ public class WordActivity extends AppCompatActivity {
         editor.borderColor = 0xFF000000 | pg.borderColor;
         editor.setHyphenationFrequency(pg.hyphenate ? Layout.HYPHENATION_FREQUENCY_NORMAL : Layout.HYPHENATION_FREQUENCY_NONE);
         editor.invalidate();
-        // page view: side margins follow the page margins (as a share of the page width)
-        editor.post(() -> {
-            View parent = (View) editor.getParent();
-            int w = parent == null ? 0 : parent.getWidth();
-            if (w <= 0) return;
-            float density = getResources().getDisplayMetrics().density;
-            int minPad = Math.round(10 * density);
-            int l = Math.max(minPad, Math.round((w - 16 * density) * pg.marginLeft / (float) pg.pageW));
-            int r = Math.max(minPad, Math.round((w - 16 * density) * pg.marginRight / (float) pg.pageW));
-            l = Math.min(l, w / 4);
-            r = Math.min(r, w / 4);
-            editor.setPadding(l, editor.getPaddingTop(), r, editor.getPaddingBottom());
-        });
+        // the editor is laid out like the page; at once when possible, so a newly set text is laid out only once
+        if (!fitPage()) editor.post(this::fitPage);
+    }
+
+    // ---- page editing: the editor is as wide as the page, so lines break as on paper ----
+
+    /** Zoom relative to "page fills the screen" (1 = 100%). */
+    private float userScale = 1f;
+    private int fitWidth;
+
+    private float pxPerPointAtZoom1() {
+        return DocBridge.SCALE * getResources().getDisplayMetrics().density;
+    }
+
+    /** Sizes margins and text so that one page is exactly as wide as the editor. False before the first layout. */
+    private boolean fitPage() {
+        View parent = (View) editor.getParent();
+        int w = parent == null ? 0 : parent.getWidth();
+        if (w <= 0 || pg.pageW <= 0) return false;
+        fitWidth = w;
+        float density = getResources().getDisplayMetrics().density;
+        float viewW = w - 16 * density; // the editor's own margin
+        float ppt = viewW / pg.pageW;
+        int min = Math.round(4 * density);
+        int l = Math.max(min, Math.round(pg.marginLeft * ppt)), r = Math.max(min, Math.round(pg.marginRight * ppt));
+        editor.setPadding(l, editor.getPaddingTop(), r, editor.getPaddingBottom());
+        ParaSpans.editorWidth = viewW - l - r;
+        setZoom(ppt / pxPerPointAtZoom1() * userScale);
+        updatePageHeight();
+        return true;
+    }
+
+    private void updatePageHeight() {
+        float textHeight = Math.max(60, pg.pageH - pg.marginTop - pg.marginBottom);
+        // the width stays when zooming, so a page's worth of text grows in both directions
+        editor.setPageHeight(textHeight * zoom * pxPerPointAtZoom1() * userScale);
+    }
+
+    private static float clampScale(float s) {
+        return Math.max(0.8f, Math.min(4f, s));
+    }
+
+    /** Zoom change asked for by the person. A long document takes a moment to set up again, so say so. */
+    private void zoomTo(float scale) {
+        final float wanted = clampScale(scale);
+        if (Math.abs(wanted - userScale) < 0.03f) return;
+        final Runnable apply = () -> {
+            userScale = wanted;
+            fitPage();
+        };
+        if (editor.length() < BIG_DOC) {
+            apply.run();
+            return;
+        }
+        final com.officelite.app.util.LoadDialog wait = new com.officelite.app.util.LoadDialog(this,
+                "Zoom " + Math.round(wanted * 100) + "%", "Setting up the whole document\u2026");
+        wait.show();
+        // the dialog gets a moment to appear before the screen thread is busy
+        editor.postDelayed(() -> {
+            long t0 = System.currentTimeMillis();
+            apply.run();
+            editor.post(() -> {
+                wait.dismiss();
+                com.officelite.app.util.AppLog.i("word", "zoom " + Math.round(wanted * 100) + "% applied in " + (System.currentTimeMillis() - t0) + " ms");
+            });
+        }, 150);
     }
 
     private void pageChanged(String msg) {
@@ -4007,15 +4072,8 @@ public class WordActivity extends AppCompatActivity {
         Toast.makeText(this, on ? "Spell check on (marks appear as you type)" : "Spell check off", Toast.LENGTH_SHORT).show();
     }
 
+    /** Exact page by page view (columns, floating pictures, headers and footers as in the PDF). */
     private void showPrintLayout() {
-        showPrintLayout(false);
-    }
-
-    /**
-     * Page by page view. As a viewer (a file was just opened) Back leaves the document and Edit goes to the
-     * editor; opened from the ribbon, Back returns to the editor.
-     */
-    private void showPrintLayout(boolean asViewer) {
         final long t0 = System.currentTimeMillis();
         final PageRenderer r;
         try {
@@ -4070,7 +4128,6 @@ public class WordActivity extends AppCompatActivity {
         root.addView(bar);
         root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         dlg.setContentView(root);
-        if (asViewer) dlg.setOnCancelListener(x -> finish()); // Back leaves the document
         dlg.show();
     }
 
@@ -4964,21 +5021,17 @@ public class WordActivity extends AppCompatActivity {
         view.button("Spell check", this::toggleSpellCheck);
         view.button("Word count", this::showWordCount);
         view.button("Full screen", this::toggleFullScreen);
-        view.button("Zoom +", () -> setZoom(zoom * 1.25f));
-        view.button("Zoom −", () -> setZoom(zoom / 1.25f));
+        view.button("Zoom +", () -> zoomTo(userScale * 1.25f));
+        view.button("Zoom −", () -> zoomTo(userScale / 1.25f));
+        view.button("Fit page", () -> zoomTo(1f));
     }
 
     private final float baseSp = DocBridge.DEFAULT_PT * DocBridge.SCALE;
     private float zoom = 1f;
 
-    private static float clampZoom(float z) {
-        return Math.max(0.5f, Math.min(3f, z));
-    }
-
-    /** Zooms everything together: all text sizes, pictures, indents and tables. The document is not changed. */
+    /** Draws everything at this size: all text sizes, pictures, indents and tables. The document is not changed. */
     private void setZoom(float z) {
-        z = clampZoom(z);
-        if (Math.abs(z - zoom) < 0.02f) return;
+        if (z <= 0 || Math.abs(z - zoom) < 0.005f * zoom) return;
         zoom = z;
         ParaSpans.zoom = z;
         // sizes set on the text are in dp; they follow the paint's density
@@ -5498,7 +5551,8 @@ public class WordActivity extends AppCompatActivity {
     private void updateStatus() {
         String t = editor.getText().toString().trim();
         int words = t.isEmpty() ? 0 : t.split("\\s+").length;
-        statusText.setText(words + " words, " + editor.length() + " characters");
+        countText = words + " words, " + editor.length() + " characters";
+        showStatus();
     }
 
     // ----------------------------------------------------------- auto-saved draft

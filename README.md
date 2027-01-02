@@ -384,3 +384,9 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Fixed: leaving the app with a long document open froze it for 20 seconds (Android copied the whole text).
 - Red spelling lines are off by default (Android marks most Hindi words); View > Spell check turns them on.
 - Pinch zoom follows the fingers at once and is redrawn when they lift; page view keeps the same place.
+
+## Word: editing on the page
+- A document opens straight in the editor laid out like its page: same margins, text and pictures to scale, lines breaking as on paper, page boundaries marked and "Page x / y" in the status line.
+- Pinch or View > Zoom + / − / Fit page; zooming a long document shows a "Zoom" dialog while it is set up again.
+- "Page view" (top) remains the exact preview: columns, floating pictures, headers and footers.
+- Fixed: paragraph marks and special underlines were drawn in the wrong place after scrolling.
