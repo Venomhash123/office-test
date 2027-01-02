@@ -371,3 +371,9 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Pinch zoom works in Print layout and in the mail merge preview.
 - Normal text is drawn at the document's 11 pt scale (it was larger than the rest before).
 - The progress dialog stays until the document is on screen.
+
+## Word: page view and picture proportions
+- Fixed: pictures were squashed in the editor (the height was not scaled like the width).
+- A document opens page by page with a "page / total" counter and pinch zoom; Edit goes to the editor, Back closes the file.
+- Only the pages on screen are drawn, so long documents stay light.
+- A picture taller than the page is shrunk to fit it.

@@ -26,6 +26,9 @@ final class ParaSpans {
     /** Editor zoom (pinch); pictures, indents and table columns follow it. */
     static float zoom = 1f;
 
+    /** Tallest picture while pages are laid out or drawn; NaN in the editor. */
+    static float maxHeight = Float.NaN;
+
     static float unit() {
         return Float.isNaN(unit) ? DocBridge.SCALE * dp() * zoom : unit;
     }
@@ -244,14 +247,15 @@ final class ParaSpans {
         }
 
         float width() {
-            float w = wPt * unit();
-            float max = maxWidth();
-            return Math.min(w, max);
+            float w = Math.min(wPt * unit(), maxWidth());
+            // on a page, a tall picture is also kept inside the page height
+            if (!Float.isNaN(maxHeight) && wPt > 0 && hPt > 0 && w * hPt / wPt > maxHeight) w = maxHeight * wPt / hPt;
+            return w;
         }
 
+        /** Keeps the picture's own proportions whatever the width ends up being. */
         float height() {
-            float w = width();
-            return hPt * (w / (wPt * unit()));
+            return wPt > 0 ? width() * hPt / wPt : hPt * unit();
         }
 
         @Override

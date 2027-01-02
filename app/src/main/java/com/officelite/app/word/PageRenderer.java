@@ -51,6 +51,7 @@ final class PageRenderer {
         numPaint.setTextAlign(Paint.Align.RIGHT);
         ParaSpans.unit = 1f;
         ParaSpans.maxWidth = colW;
+        ParaSpans.maxHeight = Math.max(60, pg.pageH - pg.marginTop - pg.marginBottom - 4);
         try {
             collectNotes(source);
             for (int pass = 0; pass < 3; pass++) {
@@ -61,6 +62,7 @@ final class PageRenderer {
         } finally {
             ParaSpans.unit = Float.NaN;
             ParaSpans.maxWidth = Float.NaN;
+            ParaSpans.maxHeight = Float.NaN;
         }
     }
 
@@ -336,6 +338,7 @@ final class PageRenderer {
     void drawPage(Canvas c, int index) {
         ParaSpans.unit = 1f;
         ParaSpans.maxWidth = colW;
+        ParaSpans.maxHeight = Math.max(60, pg.pageH - pg.marginTop - pg.marginBottom - 4);
         try {
             drawBackground(c);
             drawNotes(c, index);
@@ -357,6 +360,7 @@ final class PageRenderer {
         } finally {
             ParaSpans.unit = Float.NaN;
             ParaSpans.maxWidth = Float.NaN;
+            ParaSpans.maxHeight = Float.NaN;
         }
     }
 

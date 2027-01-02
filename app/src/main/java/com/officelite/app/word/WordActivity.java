@@ -389,6 +389,8 @@ public class WordActivity extends AppCompatActivity {
                 showLoaded(fl, uri, shownName, fb);
                 // closed only after the page has been laid out, so the screen never looks ready while it is not
                 editor.post(() -> {
+                    // documents open page by page, as in other office apps; Edit goes to the editor
+                    if (fl.type != WordFormats.Type.TXT && !isFinishing() && editor.length() > 0) showPrintLayout(true);
                     wait.dismiss();
                     com.officelite.app.util.AppLog.i("word", "shown in " + (System.currentTimeMillis() - t1) + " ms");
                 });
@@ -3974,30 +3976,69 @@ public class WordActivity extends AppCompatActivity {
 
     /** Print layout: the document laid out in pages (columns, margins, right indents, floating pictures, line numbers). */
     private void showPrintLayout() {
+        showPrintLayout(false);
+    }
+
+    /**
+     * Page by page view. As a viewer (a file was just opened) Back leaves the document and Edit goes to the
+     * editor; opened from the ribbon, Back returns to the editor.
+     */
+    private void showPrintLayout(boolean asViewer) {
+        final long t0 = System.currentTimeMillis();
         final PageRenderer r;
         try {
             r = new PageRenderer(withNotesList(), pg);
         } catch (RuntimeException | OutOfMemoryError ex) {
+            com.officelite.app.util.AppLog.e("word", "page layout failed", ex);
             Toast.makeText(this, "Could not lay out the pages: " + ex.getMessage(), Toast.LENGTH_LONG).show();
             return;
         }
+        com.officelite.app.util.AppLog.i("word", r.pageCount() + " pages laid out in " + (System.currentTimeMillis() - t0) + " ms " + com.officelite.app.util.AppLog.mem());
         final PagesView pv = new PagesView(this, r, pg.pageW, pg.pageH, (c, no) -> drawHeaderFooter(c, pg.pageW, pg.pageH, pg.marginLeft, no));
         com.officelite.app.util.PinchZoom.attach(pv, pv::zoomBy);
         android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
         hs.addView(pv);
         android.widget.ScrollView vs = new android.widget.ScrollView(this);
         vs.addView(hs);
+        final android.app.Dialog dlg = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+
+        float dp = getResources().getDisplayMetrics().density;
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(0xFF1A56B0);
+        TextView title = new TextView(this);
+        title.setText(docName);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setTextSize(17);
+        title.setTextColor(0xFFFFFFFF);
+        title.setPadding((int) (14 * dp), (int) (12 * dp), (int) (8 * dp), (int) (12 * dp));
+        bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button edit = new Button(this);
+        edit.setText(asViewer ? "Edit" : "Close");
+        edit.setOnClickListener(v -> dlg.dismiss());
+        bar.addView(edit);
+
+        final TextView where = new TextView(this);
+        where.setText("1 / " + r.pageCount());
+        where.setTextColor(0xFFFFFFFF);
+        where.setBackgroundColor(0xB31A56B0);
+        where.setPadding((int) (12 * dp), (int) (6 * dp), (int) (12 * dp), (int) (6 * dp));
+        pv.pageListener = (current, total) -> where.setText(current + " / " + total);
+        android.widget.FrameLayout body = new android.widget.FrameLayout(this);
+        body.addView(vs);
+        android.widget.FrameLayout.LayoutParams at = new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM | android.view.Gravity.START);
+        at.setMargins((int) (8 * dp), 0, 0, (int) (8 * dp));
+        body.addView(where, at);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        TextView bar = new TextView(this);
-        bar.setText("  Print layout \u2022 " + r.pageCount() + " page(s) \u2022 pinch to zoom \u2022 Back to close");
-        bar.setPadding(0, 16, 0, 16);
-        bar.setBackgroundColor(0xFF1A56B0);
-        bar.setTextColor(0xFFFFFFFF);
         root.addView(bar);
-        root.addView(vs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        android.app.Dialog dlg = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         dlg.setContentView(root);
+        if (asViewer) dlg.setOnCancelListener(x -> finish()); // Back leaves the document
         dlg.show();
     }
 

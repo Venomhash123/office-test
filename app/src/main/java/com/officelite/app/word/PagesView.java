@@ -28,6 +28,38 @@ final class PagesView extends View {
         setClickable(true); // without this the view gets no more touch events after the first one, so pinch never worked
     }
 
+    /** Told which page is on screen (1-based) whenever the view scrolls. */
+    interface PageListener {
+        void page(int current, int total);
+    }
+
+    PageListener pageListener;
+    private final android.graphics.Rect visible = new android.graphics.Rect();
+    // only the visible pages are drawn, so the view must draw again whenever it scrolls
+    private final android.view.ViewTreeObserver.OnScrollChangedListener onScroll = () -> {
+        invalidate();
+        reportPage();
+    };
+
+    private void reportPage() {
+        if (pageListener == null || !getLocalVisibleRect(visible)) return;
+        float pad = 12 * getResources().getDisplayMetrics().density;
+        int i = (int) ((visible.top + visible.height() / 3f) / (pageH * scale() + pad));
+        pageListener.page(Math.max(1, Math.min(renderer.pageCount(), i + 1)), renderer.pageCount());
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        getViewTreeObserver().addOnScrollChangedListener(onScroll);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        getViewTreeObserver().removeOnScrollChangedListener(onScroll);
+        super.onDetachedFromWindow();
+    }
+
     void zoomBy(float f) {
         zoom = Math.max(0.5f, Math.min(4f, zoom * f));
         requestLayout();
@@ -53,8 +85,9 @@ final class PagesView extends View {
         c.drawColor(0xFFC9CDD2);
         float s = scale();
         float pad = 12 * getResources().getDisplayMetrics().density;
-        android.graphics.Rect clip = new android.graphics.Rect();
-        if (!c.getClipBounds(clip)) return;
+        // the clip of a hardware canvas is the whole (very tall) view, so ask for the part on screen
+        android.graphics.Rect clip = visible;
+        if (!getLocalVisibleRect(clip)) return;
         for (int i = 0; i < renderer.pageCount(); i++) {
             float top = pad + i * (pageH * s + pad);
             if (top > clip.bottom || top + pageH * s < clip.top) continue;
