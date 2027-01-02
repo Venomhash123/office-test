@@ -184,7 +184,10 @@ public class FormulaEngine {
             pass(); // formulas that read a spilled array need a second look
             pass();
         }
-        for (Sheet s : wb.sheets) s.touch(); // computed values changed: drop cached conditional-format statistics
+        for (Sheet s : wb.sheets) {
+            s.pending.clear();
+            s.touch(); // computed values changed: drop cached conditional-format statistics
+        }
     }
 
     private void pass() {
@@ -1209,7 +1212,8 @@ public class FormulaEngine {
         Set<Long> aff = graph.affected(seeds);
 
         List<Object[]> work = new ArrayList<>(aff.size());
-        Set<Cell> st = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+        // cells still waiting from earlier edits count as stale too, in case something calculated now reads them
+        Set<Cell> st = pendingCells(wb);
         boolean[] sheetTouched = new boolean[wb.sheets.size()];
         for (Long p : aff) {
             int s = DepGraph.sheetOf(p);
@@ -1217,11 +1221,13 @@ public class FormulaEngine {
             Sheet sh = wb.sheets.get(s);
             int rr = DepGraph.rowOf(p), cc = DepGraph.colOf(p);
             Cell cell = sh.getIfPresent(rr, cc);
-            sheetTouched[s] = true;
             if (cell == null) continue;
             st.add(cell);
-            work.add(new Object[]{sh, cell, rr, cc});
+            // only the edited sheet is calculated now; the others when they are shown
+            if (sh == sheet) work.add(new Object[]{sh, cell, rr, cc});
+            else sh.pending.add(Sheet.key(rr, cc));
         }
+        sheetTouched[si] = true;
         visiting = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
         done = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
         stale = st;
@@ -1245,6 +1251,87 @@ public class FormulaEngine {
             return false;
         }
         for (int i = 0; i < sheetTouched.length; i++) if (sheetTouched[i]) wb.sheets.get(i).touch();
+        forgetDone(wb);
         return true;
+    }
+
+    private static Set<Cell> pendingCells(Workbook w) {
+        Set<Cell> st = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+        for (Sheet s : w.sheets) {
+            if (s.pending.isEmpty()) continue;
+            for (Long k : s.pending) {
+                Cell c = s.getIfPresent(Sheet.rowOf(k), Sheet.colOf(k));
+                if (c != null) st.add(c);
+            }
+        }
+        return st;
+    }
+
+    /** Takes the cells that have just been calculated off the waiting lists. */
+    private void forgetDone(Workbook w) {
+        for (Sheet s : w.sheets) {
+            if (s.pending.isEmpty()) continue;
+            boolean changed = false;
+            for (java.util.Iterator<Long> it = s.pending.iterator(); it.hasNext(); ) {
+                long k = it.next();
+                Cell c = s.getIfPresent(Sheet.rowOf(k), Sheet.colOf(k));
+                if (c == null || done.contains(c)) {
+                    it.remove();
+                    changed = true;
+                }
+            }
+            if (changed) s.touch();
+        }
+    }
+
+    public static boolean hasPending(Workbook w) {
+        for (Sheet s : w.sheets) if (!s.pending.isEmpty()) return true;
+        return false;
+    }
+
+    /** Receives the share of the waiting cells that has been calculated, 0-100. */
+    public interface Step {
+        void at(int percent);
+    }
+
+    /** Calculates the cells waiting on one sheet, or on every sheet when {@code only} is null. */
+    public void calculatePending(Workbook w, Sheet only, Step progress) {
+        wb = w;
+        List<Object[]> work = new ArrayList<>();
+        for (Sheet s : w.sheets) {
+            if (only != null && s != only || s.pending.isEmpty()) continue;
+            for (Long k : new ArrayList<>(s.pending)) {
+                int r = Sheet.rowOf(k), c = Sheet.colOf(k);
+                Cell cell = s.getIfPresent(r, c);
+                if (cell != null && cell.isFormula()) work.add(new Object[]{s, cell, r, c});
+                else s.pending.remove(k);
+            }
+        }
+        if (work.isEmpty()) return;
+        visiting = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+        done = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+        stale = pendingCells(w);
+        trust = false;
+        spilled = false;
+        ranges = new HashMap<>();
+        try {
+            int n = 0;
+            for (Object[] o : work) {
+                try {
+                    evalCell((Sheet) o[0], (Cell) o[1], (Integer) o[2], (Integer) o[3]);
+                } catch (FormulaError ignored) {
+                    // cycle: the cell carries its own error
+                }
+                if (progress != null && (++n & 127) == 0) progress.at(100 * n / work.size());
+            }
+        } finally {
+            stale = null;
+            ranges = null;
+        }
+        if (spilled) {
+            recalculate(w);
+            return;
+        }
+        forgetDone(w);
     }
 }

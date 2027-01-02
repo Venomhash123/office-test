@@ -739,7 +739,12 @@ public class XlsxReader {
             progSpan = 100;
             report(0, "Loading sheet " + sheet.name);
             try (ZipFile z = new ZipFile(file)) {
-                streamCells(z, path, sheet, sst, wb);
+                lazyRead = true;
+                try {
+                    streamCells(z, path, sheet, sst, wb);
+                } finally {
+                    lazyRead = false;
+                }
             } catch (IOException e) {
                 throw new IllegalStateException("Could not read sheet " + sheet.name + ": " + e.getMessage(), e);
             }
@@ -759,6 +764,8 @@ public class XlsxReader {
         final boolean savedNeed = needRecalc;
         needRecalc = false;
         final Set<Integer> collapsedRows = new HashSet<>();
+        // for a sheet read after the file was opened: the formula cells that have to be calculated
+        final List<Long> waiting = lazyRead ? new ArrayList<Long>() : null;
         final List<int[][]> arrays = new ArrayList<>();
         final Map<String, Shared> masters = new HashMap<>();
         final int rows = sheet.rowCount, cols = sheet.colCount;
@@ -946,7 +953,10 @@ public class XlsxReader {
                             cell.rawContent = "=" + text;
                             if (cell.format == CellFormat.TEXT) cell.format = CellFormat.GENERAL;
                             if (v != null) cell.importedCache = "b".equals(type) ? (v.trim().equals("1") ? "TRUE" : "FALSE") : share(v);
-                            if (!applyCache(cell, type, v) || volatileFormula(text)) needRecalc = true;
+                            if (!applyCache(cell, type, v) || volatileFormula(text)) {
+                                needRecalc = true;
+                                if (waiting != null) waiting.add(Sheet.key(rc[0], rc[1]));
+                            }
                             if (cell.importedCache != null && cell.importedCache.equals(cell.computedText)) cell.computedText = cell.importedCache;
                             sheet.set(rc[0], rc[1], cell);
                             return;
@@ -1008,7 +1018,8 @@ public class XlsxReader {
             throw new IOException("Malformed XML in .xlsx: " + ex.getMessage(), ex);
         }
         Outline.markCollapsed(sheet, true, collapsedRows);
-        if (needRecalc || !arrays.isEmpty()) wb.needsRecalc = true;
+        if (!arrays.isEmpty() || needRecalc && waiting == null) wb.needsRecalc = true;
+        else if (waiting != null) sheet.pending.addAll(waiting);
         needRecalc = savedNeed || needRecalc;
     }
 
@@ -1304,6 +1315,8 @@ public class XlsxReader {
 
     /** Set when some formula has no usable saved result (or is volatile): the workbook must be calculated once. */
     private boolean needRecalc;
+    /** True while a sheet is being read after the workbook was opened. */
+    private boolean lazyRead;
 
     private static boolean volatileFormula(String f) {
         if (f == null || f.indexOf('(') < 0) return false;

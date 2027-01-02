@@ -600,7 +600,7 @@ public class SpreadsheetView extends View {
 
     /** True when showing this sheet needs work (formulas to calculate, conditional formats to evaluate) that is best done off the UI thread. */
     public boolean needsWarm(Workbook wb, Sheet s) {
-        if (wb.needsRecalc) return true;
+        if (wb.needsRecalc || !s.pending.isEmpty() || !s.floats.isEmpty() && FormulaEngine.hasPending(wb)) return true;
         if (!s.condRules.isEmpty()) {
             CfStore st = cfStores.get(s);
             return st == null || st.version != s.version() || st.map.isEmpty();
@@ -619,6 +619,14 @@ public class SpreadsheetView extends View {
                 if (p != null) p.update(55, "Calculating formulas\u2026");
                 // an engine of its own: the view's engine may still be working for the screen
                 new FormulaEngine().recalculate(wb);
+            } else if (!s.pending.isEmpty() || !s.floats.isEmpty() && FormulaEngine.hasPending(wb)) {
+                long t0 = System.currentTimeMillis();
+                int n = s.pending.size();
+                if (p != null) p.update(55, "Calculating formulas\u2026");
+                // charts on this sheet may draw numbers of other sheets
+                new FormulaEngine().calculatePending(wb, s.floats.isEmpty() ? s : null,
+                        pc -> { if (p != null) p.update(55 + pc / 5, null); });
+                com.officelite.app.util.AppLog.i("sheet", n + " changed formulas of " + s.name + " calculated in " + (System.currentTimeMillis() - t0) + " ms");
             }
             if (!s.condRules.isEmpty()) {
                 if (p != null) p.update(75, "Preparing formats\u2026");
@@ -1210,11 +1218,21 @@ public class SpreadsheetView extends View {
         return sheet.protection.allows(unlocked ? SheetProtection.SEL_UNLOCKED : SheetProtection.SEL_LOCKED);
     }
 
+    /** Calculates everything still waiting, for actions that read other sheets (save, print, search ...). */
+    public void flushPending() {
+        if (workbook == null || !FormulaEngine.hasPending(workbook)) return;
+        long t0 = System.currentTimeMillis();
+        engine.calculatePending(workbook, null, null);
+        com.officelite.app.util.AppLog.i("sheet", "waiting formulas calculated in " + (System.currentTimeMillis() - t0) + " ms");
+        invalidate();
+    }
+
     public void commitActiveCellContent(String raw) {
         sheet.setRawContent(anchorRow, anchorCol, raw);
         traceArrows.clear();
         // only the edited cell and the formulas that depend on it are recalculated
         if (workbook != null && engine.recalculateAfterEdit(workbook, sheet, anchorRow, anchorCol)) {
+            if (!sheet.floats.isEmpty()) flushPending();
             invalidate();
             scheduleGraph();
         } else {

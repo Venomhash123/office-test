@@ -235,6 +235,7 @@ public class SheetActivity extends AppCompatActivity {
 
             @Override
             public void onValidationArrow(int row, int col) {
+                grid.flushPending(); // the list may come from another sheet
                 DataDialogs.pickFromList(dataHost, row, col, item -> applyValue(item, false));
             }
 
@@ -2821,6 +2822,8 @@ public class SheetActivity extends AppCompatActivity {
 
     /** Ribbon guard: decides whether a button may run on a protected sheet. */
     private boolean ribbonAllowed(String page, String label) {
+        // formatting and view buttons only touch this sheet; the other tabs may read any sheet
+        if (!page.equals("Home") && !page.equals("Format") && !page.equals("View") && !page.equals("Cells")) grid.flushPending();
         Sheet s = grid.getSheet();
         String l = label.replace("\u2026", "");
         if (viewOnly && !page.equals("View") && !page.equals("Print") && !label.equals("Find")) {
@@ -3132,6 +3135,7 @@ public class SheetActivity extends AppCompatActivity {
 
     private boolean writeTo(Uri uri, Pending mode) {
         if (workbook.needsRecalc) grid.recalculate();
+        grid.flushPending();
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Cannot open file for writing");
             XlsxWriter w = new XlsxWriter();
@@ -3204,6 +3208,9 @@ public class SheetActivity extends AppCompatActivity {
                 && id != R.id.action_log && id != R.id.action_undo_limit && id != R.id.action_history
                 && id != R.id.action_find && id != R.id.action_preview && id != R.id.action_print && id != R.id.action_export_pdf
                 && id != R.id.action_export_csv && id != R.id.action_export_png) autoUndo(String.valueOf(item.getTitle()));
+        // these may read any sheet, so everything has to be up to date first
+        if (id != R.id.action_ribbon && id != R.id.action_viewmode && id != R.id.action_log && id != R.id.action_undo
+                && id != R.id.action_redo && id != R.id.action_undo_limit && id != R.id.action_history) grid.flushPending();
         if (id == R.id.action_undo) {
             if (viewOnly) toast("View mode is on."); else undo();
         } else if (id == R.id.action_redo) {

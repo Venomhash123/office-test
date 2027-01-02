@@ -412,3 +412,8 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 ## Sheet: first edit no longer waits for the other sheets
 - Sheets not opened yet are read on a background thread shortly after opening; formula links are then built in small steps.
 - Faster check for TODAY/NOW/RAND while loading.
+
+## Sheet: only the shown sheet is calculated
+- After an edit only the formulas of the edited sheet are calculated. Formulas on other sheets that depend on the
+  change wait until that sheet is shown (with a progress dialog); sheets without related changes are not touched.
+- Saving, printing, searching and tools that read other sheets calculate what is waiting first.

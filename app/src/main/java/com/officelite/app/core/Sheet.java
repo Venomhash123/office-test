@@ -35,6 +35,11 @@ public class Sheet {
     /** One sheet is read at a time: the readers share state. */
     private static final Object LOAD_LOCK = new Object();
     private Thread loading;
+    /**
+     * Formula cells of this sheet whose inputs changed but which have not been calculated again yet; that
+     * happens when the sheet is shown (or before saving, printing and the like).
+     */
+    public final Set<Long> pending = new java.util.LinkedHashSet<>();
 
     /** Loads the cells now if they are still in the file. */
     public void ensureLoaded() {
