@@ -532,6 +532,7 @@ public class SpreadsheetView extends View {
     }
 
     public void setData(Workbook wb, Sheet s) {
+        boolean newBook = this.workbook != wb;
         this.workbook = wb;
         this.sheet = s;
         if (floatLayer != null) floatLayer.setSheet(s);
@@ -546,7 +547,7 @@ public class SpreadsheetView extends View {
         if (listener != null) listener.onZoomChanged();
         // A freshly opened file already carries every result: no calculation is needed to show it, and
         // switching sheets never recalculates.
-        if (wb.needsRecalc || !sameSheets(wb)) engine.recalculate(wb);
+        if (wb.needsRecalc || !sameSheets(wb) && !(newBook && wb.savedResults)) engine.recalculate(wb);
         shownSheets = new ArrayList<>(wb.sheets);
         snapToMerges();
         invalidate();
@@ -581,7 +582,8 @@ public class SpreadsheetView extends View {
         try {
             if (wb.needsRecalc) {
                 if (p != null) p.update(55, "Calculating formulas\u2026");
-                engine.recalculate(wb);
+                // an engine of its own: the view's engine may still be working for the screen
+                new FormulaEngine().recalculate(wb);
             }
             if (!s.condRules.isEmpty()) {
                 if (p != null) p.update(75, "Preparing formats\u2026");

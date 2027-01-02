@@ -190,6 +190,7 @@ public class FormulaEngine {
     private void pass() {
         visiting = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
         done = Collections.newSetFromMap(new IdentityHashMap<Cell, Boolean>());
+        ranges = new HashMap<>();
         for (Sheet s : wb.sheets) {
             for (Long k : s.snapshotKeys()) {
                 int r = Sheet.rowOf(k), c = Sheet.colOf(k);
@@ -203,6 +204,7 @@ public class FormulaEngine {
                 }
             }
         }
+        ranges = null;
     }
 
     private void clearSpills() {
@@ -580,15 +582,51 @@ public class FormulaEngine {
         return toArr(r);
     }
 
+    /** Ranges already read during the running recalculation (many SUMIFS read the same big columns). Null otherwise. */
+    private Map<RangeKey, Arr> ranges;
+
+    private static final class RangeKey {
+        final Sheet sh;
+        final int r0, c0, r1, c1;
+
+        RangeKey(Rng r) {
+            sh = r.sh;
+            r0 = r.r0;
+            c0 = r.c0;
+            r1 = r.r1;
+            c1 = r.c1;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof RangeKey)) return false;
+            RangeKey k = (RangeKey) o;
+            return k.sh == sh && k.r0 == r0 && k.c0 == c0 && k.r1 == r1 && k.c1 == c1;
+        }
+
+        @Override
+        public int hashCode() {
+            return (((System.identityHashCode(sh) * 31 + r0) * 31 + c0) * 31 + r1) * 31 + c1;
+        }
+    }
+
     Arr toArr(Object v) {
         if (v instanceof Arr) return (Arr) v;
         if (v instanceof Rng) {
             Rng r = (Rng) v;
+            RangeKey key = null;
+            if (ranges != null && !trust && !spilled && (long) r.rows() * r.cols() >= 32) {
+                key = new RangeKey(r);
+                Arr hit = ranges.get(key);
+                if (hit != null) return hit;
+            }
             Object[][] o = new Object[r.rows()][r.cols()];
             for (int i = 0; i < o.length; i++) {
                 for (int j = 0; j < o[i].length; j++) o[i][j] = cellValue(r.sh, r.r0 + i, r.c0 + j);
             }
-            return new Arr(o);
+            Arr a = new Arr(o);
+            if (key != null && !spilled && ranges != null) ranges.put(key, a);
+            return a;
         }
         return new Arr(new Object[][]{{v == MISSING ? null : v}});
     }
@@ -1189,6 +1227,7 @@ public class FormulaEngine {
         stale = st;
         trust = false;
         spilled = false;
+        ranges = new HashMap<>();
         try {
             for (Object[] o : work) {
                 try {
@@ -1199,6 +1238,7 @@ public class FormulaEngine {
             }
         } finally {
             stale = null;
+            ranges = null;
         }
         if (spilled) { // an implicit array appeared: values may spill, take the safe full path from now on
             graph.hasArrays = true;

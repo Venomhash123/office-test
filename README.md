@@ -355,3 +355,9 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - **Preview results**: page view, record by record, with Find.
 - **Finish & merge**: individual documents, Print / save as PDF, or e-mail (opens the phone's mail app once per recipient, plain text).
 - Fixed: opening an old `.xls` file could crash on Android 7 (used an Android 8 API).
+
+## Sheet speed (from a phone log)
+- Opening: formulas and conditional formats are calculated behind the loading dialog, and files with saved results are no longer recalculated just for being shown.
+- Check errors: much faster on sheets with long formulas.
+- Recalculation reads each large range once (many SUMIFS over the same columns).
+- Hang reports in the log now show which part of the app started the slow work.

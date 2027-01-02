@@ -72,7 +72,17 @@ public final class AppLog {
                     if (answered.get()) continue;
                     StringBuilder where = new StringBuilder();
                     StackTraceElement[] st = android.os.Looper.getMainLooper().getThread().getStackTrace();
-                    for (int k = 0; k < Math.min(14, st.length); k++) where.append("\n    at ").append(st[k]);
+                    for (int k = 0; k < Math.min(8, st.length); k++) where.append("\n    at ").append(st[k]);
+                    // further down: only the app's own methods, which show who started the work
+                    int more = 0;
+                    String last = "";
+                    for (int k = 8; k < st.length && more < 16; k++) {
+                        String m = st[k].getClassName() + "." + st[k].getMethodName();
+                        if (!m.startsWith("com.officelite") || m.equals(last) || m.endsWith("FormulaEngine.eval") || m.endsWith("FormulaEngine.call")) continue;
+                        last = m;
+                        where.append("\n    .. ").append(st[k]);
+                        more++;
+                    }
                     append("W", "hang: screen stuck for over 1.5 s " + mem() + where);
                     while (!answered.get()) Thread.sleep(200);
                     append("W", "hang: ended after " + (android.os.SystemClock.uptimeMillis() - from) + " ms");

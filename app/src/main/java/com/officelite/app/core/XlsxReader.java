@@ -239,6 +239,7 @@ public class XlsxReader {
         boolean firstShown = false;
         Workbook wb = new Workbook(true);
         wb.needsRecalc = false;
+        wb.savedResults = true;
         wb.vbaProject = vbaBytes;
         for (int i = 0; i < sheetNodes.getLength(); i++) {
             Element se = (Element) sheetNodes.item(i);

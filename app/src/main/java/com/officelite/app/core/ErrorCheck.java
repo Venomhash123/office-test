@@ -2,8 +2,10 @@ package com.officelite.app.core;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -62,12 +64,16 @@ public final class ErrorCheck {
 
     /** Bit mask of the enabled rules that the cell breaks (checks the user chose to ignore are left out). */
     public static int rulesAt(Workbook wb, Sheet s, int r, int c, int enabled) {
+        return rulesAt(s, r, c, enabled, null);
+    }
+
+    private static int rulesAt(Sheet s, int r, int c, int enabled, Map<Long, String> seen) {
         Cell cell = s.getIfPresent(r, c);
         if (cell == null || cell.isEmpty()) return 0;
         int m = 0;
         if (cell.isFormula()) {
             if (cell.error != null) m |= "#CIRCULAR!".equals(cell.error) ? CIRCULAR : EVAL_ERROR;
-            if ((enabled & INCONSISTENT) != 0 && inconsistent(s, r, c)) m |= INCONSISTENT;
+            if ((enabled & INCONSISTENT) != 0 && inconsistent(s, r, c, seen)) m |= INCONSISTENT;
             if ((enabled & OMITTED) != 0 && omittedSide(s, r, c) != 0) m |= OMITTED;
             if ((enabled & UNLOCKED) != 0 && cell.unlocked()) m |= UNLOCKED;
             if ((enabled & EMPTY_REF) != 0 && refersToEmpty(s, r, c)) m |= EMPTY_REF;
@@ -89,10 +95,12 @@ public final class ErrorCheck {
 
     /** The formula with every relative reference written as an offset, so equal patterns compare equal. */
     static String relative(String f, int r, int c) {
-        StringBuilder out = new StringBuilder();
+        // parsed by hand: a regex matcher per character was very slow on phones with long formulas
+        int n = f.length();
+        StringBuilder out = new StringBuilder(n + 16);
         boolean quoted = false;
         int i = 0;
-        while (i < f.length()) {
+        while (i < n) {
             char ch = f.charAt(i);
             if (ch == '"') {
                 quoted = !quoted;
@@ -105,19 +113,38 @@ public final class ErrorCheck {
                 i++;
                 continue;
             }
-            Matcher m = REF.matcher(f);
-            m.region(i, f.length());
-            if (m.lookingAt() && (i == 0 || !Character.isLetterOrDigit(f.charAt(i - 1)) && f.charAt(i - 1) != '_' && f.charAt(i - 1) != '.')) {
-                int cc = colIndex(m.group(2)), rr = Integer.parseInt(m.group(4)) - 1;
-                out.append(m.group(1).isEmpty() ? "C[" + (cc - c) + "]" : "C" + cc);
-                out.append(m.group(3).isEmpty() ? "R[" + (rr - r) + "]" : "R" + rr);
-                i = m.end();
-                continue;
+            if ((ch == '$' || isLetter(ch)) && (i == 0 || !Character.isLetterOrDigit(f.charAt(i - 1)) && f.charAt(i - 1) != '_' && f.charAt(i - 1) != '.')) {
+                int p = i;
+                boolean absCol = f.charAt(p) == '$';
+                if (absCol) p++;
+                int l0 = p, col = 0;
+                while (p < n && p - l0 < 3 && isLetter(f.charAt(p))) col = col * 26 + (Character.toUpperCase(f.charAt(p++)) - 'A' + 1);
+                if (p > l0) {
+                    boolean absRow = p < n && f.charAt(p) == '$';
+                    if (absRow) p++;
+                    int d0 = p, row = 0;
+                    while (p < n && f.charAt(p) >= '0' && f.charAt(p) <= '9') row = Math.min(100_000_000, row * 10 + (f.charAt(p++) - '0'));
+                    char next = p < n ? f.charAt(p) : ' ';
+                    if (p > d0 && !isLetter(next) && next != '_' && next != '(') {
+                        col--;
+                        row--;
+                        if (absCol) out.append('C').append(col);
+                        else out.append("C[").append(col - c).append(']');
+                        if (absRow) out.append('R').append(row);
+                        else out.append("R[").append(row - r).append(']');
+                        i = p;
+                        continue;
+                    }
+                }
             }
             out.append(Character.toUpperCase(ch));
             i++;
         }
         return out.toString();
+    }
+
+    private static boolean isLetter(char ch) {
+        return ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z';
     }
 
     private static int colIndex(String letters) {
@@ -127,17 +154,30 @@ public final class ErrorCheck {
     }
 
     private static String relAt(Sheet s, int r, int c) {
+        return relAt(s, r, c, null);
+    }
+
+    private static String relAt(Sheet s, int r, int c, Map<Long, String> seen) {
         if (r < 0 || c < 0) return null;
         Cell x = s.getIfPresent(r, c);
-        return x != null && x.isFormula() ? relative(x.rawContent, r, c) : null;
+        if (x == null || !x.isFormula()) return null;
+        if (seen == null) return relative(x.rawContent, r, c);
+        Long k = Sheet.key(r, c);
+        String v = seen.get(k);
+        if (v == null) seen.put(k, v = relative(x.rawContent, r, c));
+        return v;
     }
 
     /** A formula that differs from its two neighbours (above and below, or left and right) which agree with each other. */
     static boolean inconsistent(Sheet s, int r, int c) {
-        String me = relative(s.getIfPresent(r, c).rawContent, r, c);
-        String a = relAt(s, r - 1, c), b = relAt(s, r + 1, c);
+        return inconsistent(s, r, c, null);
+    }
+
+    private static boolean inconsistent(Sheet s, int r, int c, Map<Long, String> seen) {
+        String me = relAt(s, r, c, seen);
+        String a = relAt(s, r - 1, c, seen), b = relAt(s, r + 1, c, seen);
         if (a != null && a.equals(b) && !a.equals(me)) return true;
-        String l = relAt(s, r, c - 1), rt = relAt(s, r, c + 1);
+        String l = relAt(s, r, c - 1, seen), rt = relAt(s, r, c + 1, seen);
         return l != null && l.equals(rt) && !l.equals(me);
     }
 
@@ -194,6 +234,7 @@ public final class ErrorCheck {
             return ra != rb ? Integer.compare(ra, rb) : Integer.compare(Sheet.colOf(a), Sheet.colOf(b));
         });
         List<Issue> out = new ArrayList<>();
+        Map<Long, String> seen = new HashMap<>();
         int done = 0, shown = -1;
         for (Long k : keys) {
             if (progress != null) {
@@ -201,7 +242,7 @@ public final class ErrorCheck {
                 if (pct != shown) progress.at(shown = pct);
             }
             int r = Sheet.rowOf(k), c = Sheet.colOf(k);
-            int m = rulesAt(wb, s, r, c, enabled);
+            int m = rulesAt(s, r, c, enabled, seen);
             if (m == 0) continue;
             for (int rule : RULE_LIST) if ((m & rule) != 0) out.add(new Issue(s, r, c, rule));
         }

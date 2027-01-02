@@ -92,6 +92,8 @@ public class Workbook {
 
     /** False when every formula already carries a valid computed value (a file just opened with cached results). */
     public boolean needsRecalc = true;
+    /** The formula results came with the file (.xlsx), so showing it needs no calculation unless needsRecalc says so. */
+    public boolean savedResults;
 
     public Workbook() {
         sheets.add(new Sheet("Sheet1", DEFAULT_ROWS, DEFAULT_COLS));

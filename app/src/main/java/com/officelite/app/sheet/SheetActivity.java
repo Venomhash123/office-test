@@ -3016,6 +3016,9 @@ public class SheetActivity extends AppCompatActivity {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("Cannot open file");
                 wb = com.officelite.app.core.SheetFormats.read(in, total, shownName, rd);
+                // calculation and conditional formats happen here, so the screen does not freeze after opening
+                com.officelite.app.core.Sheet first = wb.firstVisible();
+                if (grid.needsWarm(wb, first)) grid.warm(wb, first, wait::update);
             } catch (Throwable e) {
                 err = e;
             }
