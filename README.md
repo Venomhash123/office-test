@@ -408,3 +408,7 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 ## Word: huge line gaps in edit mode
 - Android carries a line-height change to the following lines of a paragraph; the page gap and line spacing now
   apply only where intended (edit mode, view mode and PDF).
+
+## Sheet: first edit no longer waits for the other sheets
+- Sheets not opened yet are read on a background thread shortly after opening; formula links are then built in small steps.
+- Faster check for TODAY/NOW/RAND while loading.

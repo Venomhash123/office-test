@@ -132,14 +132,49 @@ public class SpreadsheetView extends View {
             if (workbook == null) return;
             boolean done;
             try {
-                done = engine.buildGraphStep(workbook, 4);
+                done = engine.buildGraphStep(workbook, 8);
             } catch (RuntimeException e) {
                 return; // an edit will build it when needed
             }
             // small slices with pauses: scrolling must stay smooth while this runs; it waits (does not read) for sheets not opened yet
-            if (!done && !engine.graphBlocked()) uiHandler.postDelayed(this, 40);
+            if (done) com.officelite.app.util.AppLog.i("sheet", "formula links ready");
+            else if (engine.graphBlocked()) preload(workbook);
+            else uiHandler.postDelayed(this, 24);
         }
     };
+
+    private Workbook preloaded;
+
+    /**
+     * Reads the sheets that were not opened yet on a background thread, so that the first edit does not have to
+     * read them all while the screen waits.
+     */
+    private void preload(final Workbook wb) {
+        if (preloaded == wb) return;
+        preloaded = wb;
+        final List<Sheet> todo = new ArrayList<>(wb.sheets);
+        Thread t = new Thread(() -> {
+            long t0 = System.currentTimeMillis();
+            try {
+                for (Sheet s : todo) {
+                    Runtime rt = Runtime.getRuntime();
+                    // a very large file: leave the other sheets until they are opened
+                    if (rt.totalMemory() - rt.freeMemory() > rt.maxMemory() / 2) return;
+                    s.ensureLoaded();
+                }
+                com.officelite.app.util.AppLog.i("sheet", "other sheets read in background in " + (System.currentTimeMillis() - t0) + " ms "
+                        + com.officelite.app.util.AppLog.mem());
+            } catch (Throwable e) {
+                com.officelite.app.util.AppLog.e("sheet", "background reading failed", e);
+                return;
+            }
+            uiHandler.post(() -> {
+                if (workbook == wb) scheduleGraph();
+            });
+        }, "preload");
+        t.setPriority(Thread.NORM_PRIORITY - 1);
+        t.start();
+    }
 
     private void scheduleGraph() {
         uiHandler.removeCallbacks(graphStep);

@@ -16,7 +16,7 @@ public class Sheet {
     public final int colCount;
     private final CellMap cellMap = new CellMap();
     /** Set while the cells of this sheet are still in the file (lazy loading); run once, on first access. */
-    private Runnable lazyCells;
+    private volatile Runnable lazyCells;
 
     /** Defers loading the cells until something reads or writes them. */
     public void setLazyCells(Runnable loader) {
@@ -32,12 +32,24 @@ public class Sheet {
         return lazyCells == null;
     }
 
+    /** One sheet is read at a time: the readers share state. */
+    private static final Object LOAD_LOCK = new Object();
+    private Thread loading;
+
     /** Loads the cells now if they are still in the file. */
     public void ensureLoaded() {
-        Runnable r = lazyCells;
-        if (r != null) {
-            lazyCells = null;
-            r.run();
+        if (lazyCells == null) return;
+        // may run on a background thread: anyone else who needs these cells waits here until they are all in
+        synchronized (LOAD_LOCK) {
+            Runnable r = lazyCells;
+            if (r == null || loading == Thread.currentThread()) return;
+            loading = Thread.currentThread();
+            try {
+                r.run();
+            } finally {
+                lazyCells = null;
+                loading = null;
+            }
         }
     }
 

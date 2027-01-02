@@ -1307,9 +1307,16 @@ public class XlsxReader {
 
     private static boolean volatileFormula(String f) {
         if (f == null || f.indexOf('(') < 0) return false;
-        String u = f.toUpperCase(java.util.Locale.ROOT);
-        return u.contains("TODAY(") || u.contains("NOW(") || u.contains("RAND(") || u.contains("RANDBETWEEN(")
-                || u.contains("RANDARRAY(");
+        // called for every formula while loading: no upper-cased copy, only the names before each "(" are compared
+        for (int p = f.indexOf('('); p >= 0; p = f.indexOf('(', p + 1)) {
+            if (endsAt(f, p, "TODAY") || endsAt(f, p, "NOW") || endsAt(f, p, "RAND") || endsAt(f, p, "RANDBETWEEN")
+                    || endsAt(f, p, "RANDARRAY")) return true;
+        }
+        return false;
+    }
+
+    private static boolean endsAt(String f, int end, String name) {
+        return end >= name.length() && f.regionMatches(true, end - name.length(), name, 0, name.length());
     }
 
     /** Uses the result the file saved for a formula, so opening needs no calculation. */
