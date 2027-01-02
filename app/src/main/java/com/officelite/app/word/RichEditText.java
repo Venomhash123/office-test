@@ -35,6 +35,50 @@ public class RichEditText extends AppCompatEditText {
         super(context, attrs, defStyleAttr);
     }
 
+    // ---- fling: an EditText only follows the finger, it never keeps gliding after a quick swipe ----
+    private android.widget.OverScroller flinger;
+    private android.view.VelocityTracker velocity;
+    private int downScrollY;
+    private boolean twoFingers;
+
+    @Override
+    public boolean onTouchEvent(android.view.MotionEvent e) {
+        int action = e.getActionMasked();
+        if (action == android.view.MotionEvent.ACTION_DOWN) {
+            if (flinger != null) flinger.forceFinished(true); // a touch stops the gliding
+            if (velocity == null) velocity = android.view.VelocityTracker.obtain();
+            velocity.clear();
+            downScrollY = getScrollY();
+            twoFingers = false;
+        } else if (action == android.view.MotionEvent.ACTION_POINTER_DOWN) {
+            twoFingers = true;
+        }
+        if (velocity != null) velocity.addMovement(e);
+        boolean used = super.onTouchEvent(e);
+        if (action == android.view.MotionEvent.ACTION_UP && velocity != null && !twoFingers && getScrollY() != downScrollY && getLayout() != null) {
+            android.view.ViewConfiguration cfg = android.view.ViewConfiguration.get(getContext());
+            velocity.computeCurrentVelocity(1000, cfg.getScaledMaximumFlingVelocity());
+            float vy = velocity.getYVelocity();
+            int max = getLayout().getHeight() + getCompoundPaddingTop() + getCompoundPaddingBottom() - getHeight();
+            if (Math.abs(vy) > cfg.getScaledMinimumFlingVelocity() && max > 0) {
+                if (flinger == null) flinger = new android.widget.OverScroller(getContext());
+                flinger.fling(getScrollX(), getScrollY(), 0, (int) (-vy * 1.5f), getScrollX(), getScrollX(), 0, max);
+                postInvalidateOnAnimation();
+            }
+        }
+        return used;
+    }
+
+    @Override
+    public void computeScroll() {
+        if (flinger != null && flinger.computeScrollOffset()) {
+            scrollTo(getScrollX(), flinger.getCurrY());
+            postInvalidateOnAnimation();
+        } else {
+            super.computeScroll();
+        }
+    }
+
     public void setSelectionListener(SelectionListener l) {
         selectionListener = l;
     }

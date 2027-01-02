@@ -377,3 +377,4 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - A document opens page by page with a "page / total" counter and pinch zoom; Edit goes to the editor, Back closes the file.
 - Only the pages on screen are drawn, so long documents stay light.
 - A picture taller than the page is shrunk to fit it.
+- Editor: a quick swipe now keeps gliding (fling); touching the screen stops it.
