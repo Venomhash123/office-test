@@ -390,3 +390,8 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Pinch or View > Zoom + / − / Fit page; zooming a long document shows a "Zoom" dialog while it is set up again.
 - "Page view" (top) remains the exact preview: columns, floating pictures, headers and footers.
 - Fixed: paragraph marks and special underlines were drawn in the wrong place after scrolling.
+
+## Word: view mode first, editor on separate sheets
+- Opening a file shows the page view (Edit goes to the editor at the page you were on; Back closes the file).
+- The editor now shows separate white sheets with space between them, top and bottom margins, header, footer and page number, like the page view.
+- Page view pinch: the pinch is taken before scrolling can react, and the spot between the fingers stays put.

@@ -79,81 +79,176 @@ public class RichEditText extends AppCompatEditText {
         }
     }
 
-    // ---- pages ----
+    // ---- pages: the text is shown on separate sheets, like the page view ----
 
     /** Told which page is at the top part of the screen. */
     public interface PageListener {
         void page(int current, int total);
     }
 
+    /** Draws header, footer and page number; the canvas is in points with the page's corner at (0, 0). */
+    public interface PageDecor {
+        void draw(android.graphics.Canvas c, int pageHeightPt, int pageNo);
+    }
+
+    /**
+     * Extra height above the line that starts a page: the rest of the previous page, the grey space between
+     * sheets and the margins. It is never copied or saved.
+     */
+    private static final class PageGap implements android.text.style.LineHeightSpan, android.text.style.UpdateLayout,
+            android.text.NoCopySpan {
+        final int extra, rest; // rest = unused space at the foot of the previous page
+
+        PageGap(int extra, int rest) {
+            this.extra = extra;
+            this.rest = rest;
+        }
+
+        @Override
+        public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int v, android.graphics.Paint.FontMetricsInt fm) {
+            if (start != ((android.text.Spanned) text).getSpanStart(this)) return;
+            fm.ascent -= extra;
+            fm.top -= extra;
+        }
+    }
+
+    private static final int SHEET_SPACE_DP = 10;
     private PageListener pageListener;
-    private float pageHeight; // pixels of text on one page; 0 = no page marks
-    private int[] pageStarts = {0}; // first line of each page
+    private PageDecor pageDecor;
+    private float pageHeight; // pixels of text on one page; 0 = no pages
+    private float pointPx = 1;
+    private int marginTopPx, marginBottomPx;
+    private int[] pageTops = {0}; // first line of each page
     private android.text.Layout pagedLayout;
-    private int pagedLines, pagedHeight, shownPage, shownTotal;
+    private int pagedLines = -1, pagedHeight, shownPage, shownTotal;
+    private boolean pagingPosted;
+    private final Runnable paginate = this::paginate;
 
     public void setPageListener(PageListener l) {
         pageListener = l;
     }
 
-    public void setPageHeight(float px) {
-        if (px == pageHeight) return;
-        pageHeight = px;
+    public void setPageDecor(PageDecor d) {
+        pageDecor = d;
+    }
+
+    /** textPx: height of one page's text; pxPerPoint: how margins, header and footer are scaled. */
+    public void setPages(float textPx, int marginTop, int marginBottom, float pxPerPoint) {
+        pageHeight = textPx;
+        marginTopPx = marginTop;
+        marginBottomPx = marginBottom;
+        pointPx = pxPerPoint;
         pagedLayout = null;
         invalidate();
     }
 
-    /** Which lines start a new page: whatever no longer fits, and the line after a page break. */
-    private int[] pages() {
+    private void schedulePaging() {
         android.text.Layout l = getLayout();
-        if (l == null || pageHeight <= 0) return new int[]{0};
-        if (l == pagedLayout && l.getLineCount() == pagedLines && l.getHeight() == pagedHeight) return pageStarts;
-        CharSequence t = getText();
-        java.util.ArrayList<Integer> starts = new java.util.ArrayList<>();
-        starts.add(0);
-        int top = 0, first = 0;
-        boolean broken = false;
-        for (int i = 0; i < l.getLineCount(); i++) {
-            if (i > first && (broken || l.getLineBottom(i) - top > pageHeight)) {
-                starts.add(i);
-                first = i;
-                top = l.getLineTop(i);
-            }
-            int at = l.getLineStart(i);
-            broken = at < t.length() && t.charAt(at) == '\f';
-        }
-        pageStarts = new int[starts.size()];
-        for (int i = 0; i < pageStarts.length; i++) pageStarts[i] = starts.get(i);
-        pagedLayout = l;
-        pagedLines = l.getLineCount();
-        pagedHeight = l.getHeight();
-        return pageStarts;
+        if (l == null || pageHeight <= 0 || pagingPosted) return;
+        if (l == pagedLayout && l.getLineCount() == pagedLines && l.getHeight() == pagedHeight) return;
+        pagingPosted = true;
+        // at once for a newly shown text, after a pause while typing in a long one
+        postDelayed(paginate, l != pagedLayout || length() < 8000 ? 30 : 900);
     }
 
+    /** Decides where pages start and moves only the gaps that changed (each one lays out just its paragraph). */
+    private void paginate() {
+        pagingPosted = false;
+        android.text.Layout l = getLayout();
+        android.text.Editable ed = getText();
+        if (l == null || ed == null || pageHeight <= 0) return;
+        PageGap[] old = ed.getSpans(0, ed.length(), PageGap.class);
+        java.util.HashMap<Integer, PageGap> at = new java.util.HashMap<>();
+        for (PageGap g : old) {
+            int st = ed.getSpanStart(g);
+            if (at.containsKey(st)) ed.removeSpan(g);
+            else at.put(st, g);
+        }
+        int space = Math.round(SHEET_SPACE_DP * getResources().getDisplayMetrics().density);
+        java.util.LinkedHashMap<Integer, int[]> want = new java.util.LinkedHashMap<>();
+        want.put(0, new int[]{marginTopPx, 0}); // the top margin of the first page
+        float used = 0;
+        boolean broken = false;
+        for (int i = 0; i < l.getLineCount(); i++) {
+            int start = l.getLineStart(i);
+            PageGap g = at.get(start);
+            float h = l.getLineBottom(i) - l.getLineTop(i) - (g != null ? g.extra : 0);
+            if (i > 0 && (broken || used + h > pageHeight && used > 0) && start < ed.length()) {
+                int rest = Math.max(0, Math.round(pageHeight - used));
+                want.put(start, new int[]{rest + marginBottomPx + space + marginTopPx, rest});
+                used = 0;
+            }
+            used += h;
+            broken = start < ed.length() && ed.charAt(start) == '\f';
+        }
+        for (java.util.Map.Entry<Integer, PageGap> e : at.entrySet()) {
+            int[] w = want.get(e.getKey());
+            if (w != null && Math.abs(w[0] - e.getValue().extra) <= 1) want.remove(e.getKey());
+            else ed.removeSpan(e.getValue());
+        }
+        int end = ed.length();
+        for (java.util.Map.Entry<Integer, int[]> e : want.entrySet()) {
+            ed.setSpan(new PageGap(e.getValue()[0], e.getValue()[1]), e.getKey(), Math.min(end, e.getKey() + 1),
+                    android.text.Spanned.SPAN_INCLUSIVE_EXCLUSIVE);
+        }
+        pagedLayout = getLayout();
+        if (pagedLayout == null) return;
+        pagedLines = pagedLayout.getLineCount();
+        pagedHeight = pagedLayout.getHeight();
+        PageGap[] now = ed.getSpans(0, ed.length(), PageGap.class);
+        int[] tops = new int[now.length];
+        for (int i = 0; i < now.length; i++) tops[i] = pagedLayout.getLineForOffset(ed.getSpanStart(now[i]));
+        java.util.Arrays.sort(tops);
+        pageTops = tops.length == 0 ? new int[]{0} : tops;
+        invalidate();
+    }
+
+    /** Paints the space between sheets over whatever is there (the cursor is as tall as the first line's space). */
     private void drawPageMarks(android.graphics.Canvas c) {
         android.text.Layout l = getLayout();
         if (l == null || pageHeight <= 0) return;
-        int[] starts = pages();
-        float d = getResources().getDisplayMetrics().density;
-        int top = getCompoundPaddingTop();
-        markPaint.setTextSize(10 * d);
-        markPaint.setStrokeWidth(d);
-        markPaint.setColor(0xFF8A96A8);
-        for (int i = 1; i < starts.length; i++) {
-            float y = top + l.getLineTop(starts[i]);
-            if (y < getScrollY() - 20 * d || y > getScrollY() + getHeight() + 20 * d) continue;
-            c.drawLine(getScrollX(), y, getScrollX() + getWidth(), y, markPaint);
-            String label = "page " + (i + 1);
-            c.drawText(label, getScrollX() + getWidth() - markPaint.measureText(label) - 4 * d, y - 2 * d, markPaint);
-        }
-        // the status line follows the page a third of the way down the screen
-        int line = l.getLineForVertical(getScrollY() + getHeight() / 3);
-        int page = java.util.Arrays.binarySearch(starts, line);
+        schedulePaging();
+        android.text.Editable ed = getText();
+        int space = Math.round(SHEET_SPACE_DP * getResources().getDisplayMetrics().density);
+        int paper = getBackground() instanceof android.graphics.drawable.ColorDrawable
+                ? ((android.graphics.drawable.ColorDrawable) getBackground()).getColor() : 0xFFFFFFFF;
+        int pageHeightPt = Math.round((marginTopPx + marginBottomPx + pageHeight) / pointPx);
+        int pad = getCompoundPaddingTop();
+        float left = getScrollX(), right = left + getWidth(), from = getScrollY(), to = from + getHeight();
+        android.graphics.Paint fill = new android.graphics.Paint();
+        int line = l.getLineForVertical(Math.max(0, getScrollY() + getHeight() / 3 - pad));
+        int page = java.util.Arrays.binarySearch(pageTops, line);
         page = page >= 0 ? page + 1 : -page - 1;
-        if (pageListener != null && (page != shownPage || starts.length != shownTotal)) {
+        PageGap[] gaps = ed.getSpans(0, ed.length(), PageGap.class);
+        // all the paper first, then headers and footers, so that one sheet never paints over another's footer
+        for (PageGap g : gaps) {
+            int ln = l.getLineForOffset(ed.getSpanStart(g));
+            float y = pad + l.getLineTop(ln);
+            if (ln == 0 || y > to || y + g.extra < from) continue;
+            float grey = y + g.rest + marginBottomPx;
+            fill.setColor(paper);
+            c.drawRect(left, y, right, grey, fill);
+            c.drawRect(left, grey + space, right, y + g.extra, fill);
+            fill.setColor(0xFFC9CDD2);
+            c.drawRect(left, grey, right, grey + space, fill);
+        }
+        if (pageDecor != null) {
+            for (PageGap g : gaps) {
+                int ln = l.getLineForOffset(ed.getSpanStart(g));
+                int no = java.util.Arrays.binarySearch(pageTops, ln) + 1;
+                float top = pad + l.getLineTop(ln) + g.extra - marginTopPx;
+                if (no <= 0 || top > to || top + pageHeightPt * pointPx < from) continue;
+                c.save();
+                c.translate(0, top);
+                c.scale(pointPx, pointPx);
+                pageDecor.draw(c, pageHeightPt, no);
+                c.restore();
+            }
+        }
+        if (pageListener != null && (page != shownPage || pageTops.length != shownTotal)) {
             shownPage = page;
-            shownTotal = starts.length;
-            final int p = page, n = starts.length;
+            shownTotal = pageTops.length;
+            final int p = Math.max(1, page), n = pageTops.length;
             post(() -> pageListener.page(p, n));
         }
     }

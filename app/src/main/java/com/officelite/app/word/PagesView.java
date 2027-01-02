@@ -64,40 +64,48 @@ final class PagesView extends View {
         return Math.max(0.5f, Math.min(4f, z));
     }
 
-    /** While the fingers move only the drawn picture is scaled (no redraw), so the pinch follows at once. */
-    void preview(float f) {
-        if (getScaleX() == 1f && getLocalVisibleRect(visible)) {
-            setPivotX(visible.exactCenterX());
-            setPivotY(visible.exactCenterY());
+    /** While the fingers move only the drawn picture is scaled around the fingers (no redraw, no scrolling). */
+    void preview(float f, float x, float y) {
+        android.widget.HorizontalScrollView hs = (android.widget.HorizontalScrollView) getParent();
+        android.widget.ScrollView vs = (android.widget.ScrollView) hs.getParent();
+        if (getScaleX() == 1f) {
+            setPivotX(hs.getScrollX() + x);
+            setPivotY(vs.getScrollY() + y);
         }
         float s = clampZoom(zoom * f) / zoom;
         setScaleX(s);
         setScaleY(s);
     }
 
-    /** Applies the zoom and keeps the same place of the document in the middle of the screen. */
-    void zoomBy(float f) {
+    /** Applies the zoom and keeps the spot between the fingers where it was. */
+    void zoomAt(float f, float x, float y) {
         setScaleX(1f);
         setScaleY(1f);
         float z = clampZoom(zoom * f);
         if (z == zoom) return;
-        final boolean seen = getLocalVisibleRect(visible);
-        final float fx = seen && getWidth() > 0 ? visible.exactCenterX() / getWidth() : 0.5f;
-        final float fy = seen && getHeight() > 0 ? visible.exactCenterY() / getHeight() : 0f;
-        final int halfW = visible.width() / 2, halfH = visible.height() / 2;
+        final android.widget.HorizontalScrollView hs = (android.widget.HorizontalScrollView) getParent();
+        final android.widget.ScrollView vs = (android.widget.ScrollView) hs.getParent();
+        final float ratio = z / zoom;
+        final float cx = hs.getScrollX() + x, cy = vs.getScrollY() + y;
         zoom = z;
         requestLayout();
         invalidate();
-        if (seen) {
-            post(() -> {
-                if (!(getParent() instanceof android.widget.HorizontalScrollView)) return;
-                android.widget.HorizontalScrollView hs = (android.widget.HorizontalScrollView) getParent();
-                hs.scrollTo(Math.round(fx * getWidth()) - halfW, 0);
-                if (hs.getParent() instanceof android.widget.ScrollView) {
-                    ((android.widget.ScrollView) hs.getParent()).scrollTo(0, Math.round(fy * getHeight()) - halfH);
-                }
-            });
-        }
+        // scrolling must wait for the new size, otherwise it is limited by the old one and jumps elsewhere
+        getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                getViewTreeObserver().removeOnPreDrawListener(this);
+                hs.scrollTo(Math.round(cx * ratio - x), 0);
+                vs.scrollTo(0, Math.round(cy * ratio - y));
+                return true;
+            }
+        });
+    }
+
+    /** Scroll position of the top of a page (1-based). */
+    int topOfPage(int page) {
+        float pad = 12 * getResources().getDisplayMetrics().density;
+        return Math.round((page - 1) * (pageH * scale() + pad));
     }
 
     private float scale() {

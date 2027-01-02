@@ -66,6 +66,16 @@ final class PageRenderer {
         }
     }
 
+    /** Offset in the source text of the first paragraph that starts on this page (1-based). */
+    int offsetOfPage(int page) {
+        int off = 0;
+        for (Block b : blocks) {
+            if (b.src >= 0) off = b.src;
+            if (b.page >= page - 1) break;
+        }
+        return off;
+    }
+
     /** Page (1-based) on which the paragraph starting at this offset of the source text begins. */
     int pageOf(int paraStart) {
         for (Block b : blocks) if (b.src == paraStart) return b.page + 1;

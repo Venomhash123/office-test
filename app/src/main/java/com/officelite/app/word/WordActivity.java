@@ -189,7 +189,9 @@ public class WordActivity extends AppCompatActivity {
             editor.setScaleY(1f);
             zoomTo(userScale * f);
         });
+        editor.setPageDecor((c, h, no) -> drawHeaderFooter(c, pg.pageW, h, pg.marginLeft, no));
         editor.setPageListener((page, total) -> {
+            editorPage = page;
             pageText = "Page " + page + " / " + total;
             showStatus();
         });
@@ -406,6 +408,7 @@ public class WordActivity extends AppCompatActivity {
                 showLoaded(fl, uri, shownName, fb);
                 // closed only after the page has been laid out, so the screen never looks ready while it is not
                 editor.post(() -> {
+                    if (fl.type != WordFormats.Type.TXT && !isFinishing() && editor.length() > 0) showPrintLayout(true, 1);
                     wait.dismiss();
                     com.officelite.app.util.AppLog.i("word", "shown in " + (System.currentTimeMillis() - t1) + " ms");
                 });
@@ -630,6 +633,7 @@ public class WordActivity extends AppCompatActivity {
     // ----------------------------------------------------------- undo / redo
 
     private String pageText = "Page 1 / 1", countText = "";
+    private int editorPage = 1;
 
     private void showStatus() {
         statusText.setText(pageText + "   \u2022   " + countText);
@@ -1951,7 +1955,7 @@ public class WordActivity extends AppCompatActivity {
         float ppt = viewW / pg.pageW;
         int min = Math.round(4 * density);
         int l = Math.max(min, Math.round(pg.marginLeft * ppt)), r = Math.max(min, Math.round(pg.marginRight * ppt));
-        editor.setPadding(l, editor.getPaddingTop(), r, editor.getPaddingBottom());
+        editor.setPadding(l, 0, r, 0); // page margins above and below are drawn as part of the text, so nothing is clipped
         ParaSpans.editorWidth = viewW - l - r;
         setZoom(ppt / pxPerPointAtZoom1() * userScale);
         updatePageHeight();
@@ -1961,7 +1965,14 @@ public class WordActivity extends AppCompatActivity {
     private void updatePageHeight() {
         float textHeight = Math.max(60, pg.pageH - pg.marginTop - pg.marginBottom);
         // the width stays when zooming, so a page's worth of text grows in both directions
-        editor.setPageHeight(textHeight * zoom * pxPerPointAtZoom1() * userScale);
+        float ppt = zoom * pxPerPointAtZoom1() / userScale; // pixels per point of the page itself
+        editor.setPages(textHeight * ppt * userScale * userScale, Math.round(pg.marginTop * ppt), Math.round(pg.marginBottom * ppt), ppt);
+    }
+
+    private void scrollEditorTo(int offset) {
+        android.text.Layout l = editor.getLayout();
+        if (l == null) return;
+        editor.scrollTo(0, l.getLineTop(l.getLineForOffset(Math.max(0, Math.min(offset, editor.length())))));
     }
 
     private static float clampScale(float s) {
@@ -1973,8 +1984,11 @@ public class WordActivity extends AppCompatActivity {
         final float wanted = clampScale(scale);
         if (Math.abs(wanted - userScale) < 0.03f) return;
         final Runnable apply = () -> {
+            android.text.Layout before = editor.getLayout();
+            final int top = before == null ? 0 : before.getLineStart(before.getLineForVertical(editor.getScrollY()));
             userScale = wanted;
             fitPage();
+            editor.postDelayed(() -> scrollEditorTo(top), 80);
         };
         if (editor.length() < BIG_DOC) {
             apply.run();
@@ -2573,7 +2587,7 @@ public class WordActivity extends AppCompatActivity {
         bar.addView(next);
         bar.addView(find);
         bar.addView(close);
-        final android.widget.FrameLayout page = new android.widget.FrameLayout(this);
+        final com.officelite.app.util.ZoomFrame page = new com.officelite.app.util.ZoomFrame(this);
         root.addView(bar);
         root.addView(page, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         final int[] at = {0};
@@ -2582,7 +2596,17 @@ public class WordActivity extends AppCompatActivity {
                 DocModel m = mergedDoc(at[0], at[0] + 1);
                 final PageRenderer r = renderOf(m);
                 PagesView pv = new PagesView(this, r, m.pageW, m.pageH, (c, no) -> drawHeaderFooter(c, m.pageW, m.pageH, m.marginLeft, no));
-                com.officelite.app.util.PinchZoom.attachOnRelease(pv, pv::preview, pv::zoomBy);
+                page.setPinch(new com.officelite.app.util.ZoomFrame.Pinch() {
+                    @Override
+                    public void moving(float f, float x, float y) {
+                        pv.preview(f, x, y);
+                    }
+
+                    @Override
+                    public void done(float f, float x, float y) {
+                        pv.zoomAt(f, x, y);
+                    }
+                });
                 android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
                 hs.addView(pv);
                 android.widget.ScrollView vs = new android.widget.ScrollView(this);
@@ -4074,6 +4098,11 @@ public class WordActivity extends AppCompatActivity {
 
     /** Exact page by page view (columns, floating pictures, headers and footers as in the PDF). */
     private void showPrintLayout() {
+        showPrintLayout(false, editorPage);
+    }
+
+    /** asViewer: a file was just opened, so Back leaves it; otherwise Back returns to the editor. */
+    private void showPrintLayout(boolean asViewer, int startPage) {
         final long t0 = System.currentTimeMillis();
         final PageRenderer r;
         try {
@@ -4085,7 +4114,6 @@ public class WordActivity extends AppCompatActivity {
         }
         com.officelite.app.util.AppLog.i("word", r.pageCount() + " pages laid out in " + (System.currentTimeMillis() - t0) + " ms " + com.officelite.app.util.AppLog.mem());
         final PagesView pv = new PagesView(this, r, pg.pageW, pg.pageH, (c, no) -> drawHeaderFooter(c, pg.pageW, pg.pageH, pg.marginLeft, no));
-        com.officelite.app.util.PinchZoom.attachOnRelease(pv, pv::preview, pv::zoomBy);
         android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
         hs.addView(pv);
         android.widget.ScrollView vs = new android.widget.ScrollView(this);
@@ -4107,7 +4135,15 @@ public class WordActivity extends AppCompatActivity {
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button edit = new Button(this);
         edit.setText("Edit");
-        edit.setOnClickListener(v -> dlg.dismiss());
+        final int[] seen = {startPage};
+        edit.setOnClickListener(v -> {
+            int offset = r.offsetOfPage(seen[0]);
+            dlg.dismiss();
+            if (seen[0] != startPage || asViewer && seen[0] > 1) {
+                editor.setSelection(Math.min(offset, editor.length()));
+                editor.post(() -> scrollEditorTo(offset));
+            }
+        });
         bar.addView(edit);
 
         final TextView where = new TextView(this);
@@ -4115,8 +4151,22 @@ public class WordActivity extends AppCompatActivity {
         where.setTextColor(0xFFFFFFFF);
         where.setBackgroundColor(0xB31A56B0);
         where.setPadding((int) (12 * dp), (int) (6 * dp), (int) (12 * dp), (int) (6 * dp));
-        pv.pageListener = (current, total) -> where.setText(current + " / " + total);
-        android.widget.FrameLayout body = new android.widget.FrameLayout(this);
+        pv.pageListener = (current, total) -> {
+            seen[0] = current;
+            where.setText(current + " / " + total);
+        };
+        com.officelite.app.util.ZoomFrame body = new com.officelite.app.util.ZoomFrame(this);
+        body.setPinch(new com.officelite.app.util.ZoomFrame.Pinch() {
+            @Override
+            public void moving(float f, float x, float y) {
+                pv.preview(f, x, y);
+            }
+
+            @Override
+            public void done(float f, float x, float y) {
+                pv.zoomAt(f, x, y);
+            }
+        });
         body.addView(vs);
         android.widget.FrameLayout.LayoutParams at = new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM | android.view.Gravity.START);
@@ -4128,7 +4178,9 @@ public class WordActivity extends AppCompatActivity {
         root.addView(bar);
         root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         dlg.setContentView(root);
+        if (asViewer) dlg.setOnCancelListener(x -> finish()); // Back leaves the document
         dlg.show();
+        if (startPage > 1) vs.post(() -> vs.scrollTo(0, pv.topOfPage(startPage)));
     }
 
     private void positionMenu() {
