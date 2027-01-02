@@ -172,16 +172,23 @@ public class WordActivity extends AppCompatActivity {
         setSupportActionBar(tb);
 
         editor = findViewById(R.id.editor);
+        // Android would copy the whole text (removing spelling marks one by one) every time the screen is left:
+        // over 20 seconds for a long document. The app keeps its own drafts.
+        editor.setSaveEnabled(false);
+        applySpellCheck();
         ParaSpans.zoom = 1f;
         // normal text is 11 pt, drawn like every other size (pt x SCALE); Android's own default was larger
         editor.setTextSize(baseSp);
         // the whole document is laid out again for a new zoom, so that happens when the fingers are lifted
-        final Toast[] hint = new Toast[1];
         com.officelite.app.util.PinchZoom.attachOnRelease(editor, f -> {
-            if (hint[0] != null) hint[0].cancel();
-            hint[0] = Toast.makeText(this, "Zoom " + Math.round(clampZoom(zoom * f) * 100) + "%", Toast.LENGTH_SHORT);
-            hint[0].show();
-        }, f -> setZoom(zoom * f));
+            float s = clampZoom(zoom * f) / zoom;
+            editor.setScaleX(s);
+            editor.setScaleY(s);
+        }, f -> {
+            editor.setScaleX(1f);
+            editor.setScaleY(1f);
+            setZoom(zoom * f);
+        });
         editor.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             float w = editor.getWidth() - editor.getPaddingLeft() - editor.getPaddingRight();
             if (w > 0 && Math.abs(w - ParaSpans.editorWidth) > 2) {
@@ -264,7 +271,10 @@ public class WordActivity extends AppCompatActivity {
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
         int id = item.getItemId();
-        if (id == R.id.action_new) {
+        if (id == R.id.action_page_view) {
+            hideKeyboard();
+            showPrintLayout();
+        } else if (id == R.id.action_new) {
             confirmDiscard(this::newDocument);
         } else if (id == R.id.action_open) {
             confirmDiscard(() -> openLauncher.launch(new String[]{"*/*"}));
@@ -2507,7 +2517,7 @@ public class WordActivity extends AppCompatActivity {
                 DocModel m = mergedDoc(at[0], at[0] + 1);
                 final PageRenderer r = renderOf(m);
                 PagesView pv = new PagesView(this, r, m.pageW, m.pageH, (c, no) -> drawHeaderFooter(c, m.pageW, m.pageH, m.marginLeft, no));
-                com.officelite.app.util.PinchZoom.attach(pv, pv::zoomBy);
+                com.officelite.app.util.PinchZoom.attachOnRelease(pv, pv::preview, pv::zoomBy);
                 android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
                 hs.addView(pv);
                 android.widget.ScrollView vs = new android.widget.ScrollView(this);
@@ -3975,6 +3985,28 @@ public class WordActivity extends AppCompatActivity {
     }
 
     /** Print layout: the document laid out in pages (columns, margins, right indents, floating pictures, line numbers). */
+    private void hideKeyboard() {
+        android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (im != null) im.hideSoftInputFromWindow(editor.getWindowToken(), 0);
+    }
+
+    /** Red lines under words come from Android's spell checker, which marks most Hindi text; off unless asked for. */
+    private void applySpellCheck() {
+        boolean on = getSharedPreferences("officelite", MODE_PRIVATE).getBoolean("spell_check", false);
+        int type = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+        if (!on) type |= android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        if (editor.getInputType() != type) editor.setInputType(type);
+    }
+
+    private void toggleSpellCheck() {
+        android.content.SharedPreferences p = getSharedPreferences("officelite", MODE_PRIVATE);
+        boolean on = !p.getBoolean("spell_check", false);
+        p.edit().putBoolean("spell_check", on).apply();
+        applySpellCheck();
+        Toast.makeText(this, on ? "Spell check on (marks appear as you type)" : "Spell check off", Toast.LENGTH_SHORT).show();
+    }
+
     private void showPrintLayout() {
         showPrintLayout(false);
     }
@@ -3995,7 +4027,7 @@ public class WordActivity extends AppCompatActivity {
         }
         com.officelite.app.util.AppLog.i("word", r.pageCount() + " pages laid out in " + (System.currentTimeMillis() - t0) + " ms " + com.officelite.app.util.AppLog.mem());
         final PagesView pv = new PagesView(this, r, pg.pageW, pg.pageH, (c, no) -> drawHeaderFooter(c, pg.pageW, pg.pageH, pg.marginLeft, no));
-        com.officelite.app.util.PinchZoom.attach(pv, pv::zoomBy);
+        com.officelite.app.util.PinchZoom.attachOnRelease(pv, pv::preview, pv::zoomBy);
         android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
         hs.addView(pv);
         android.widget.ScrollView vs = new android.widget.ScrollView(this);
@@ -4016,7 +4048,7 @@ public class WordActivity extends AppCompatActivity {
         title.setPadding((int) (14 * dp), (int) (12 * dp), (int) (8 * dp), (int) (12 * dp));
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button edit = new Button(this);
-        edit.setText(asViewer ? "Edit" : "Close");
+        edit.setText("Edit");
         edit.setOnClickListener(v -> dlg.dismiss());
         bar.addView(edit);
 
@@ -4928,7 +4960,8 @@ public class WordActivity extends AppCompatActivity {
         edit.button("Select similar", this::selectSimilar);
 
         Ribbon.Page view = ribbon.page("View");
-        view.button("Print layout", this::showPrintLayout);
+        view.button("Page view", this::showPrintLayout);
+        view.button("Spell check", this::toggleSpellCheck);
         view.button("Word count", this::showWordCount);
         view.button("Full screen", this::toggleFullScreen);
         view.button("Zoom +", () -> setZoom(zoom * 1.25f));

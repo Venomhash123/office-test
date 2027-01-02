@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/action_page_view" android:title="Page view" app:showAsAction="always|withText" />
     <item android:id="@+id/action_new" android:title="New document" app:showAsAction="never" />
     <item android:id="@+id/action_open" android:title="Open…" app:showAsAction="never" />
     <item android:id="@+id/action_save" android:title="Save" app:showAsAction="never" />

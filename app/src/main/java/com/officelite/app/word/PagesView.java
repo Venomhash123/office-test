@@ -60,10 +60,44 @@ final class PagesView extends View {
         super.onDetachedFromWindow();
     }
 
+    private static float clampZoom(float z) {
+        return Math.max(0.5f, Math.min(4f, z));
+    }
+
+    /** While the fingers move only the drawn picture is scaled (no redraw), so the pinch follows at once. */
+    void preview(float f) {
+        if (getScaleX() == 1f && getLocalVisibleRect(visible)) {
+            setPivotX(visible.exactCenterX());
+            setPivotY(visible.exactCenterY());
+        }
+        float s = clampZoom(zoom * f) / zoom;
+        setScaleX(s);
+        setScaleY(s);
+    }
+
+    /** Applies the zoom and keeps the same place of the document in the middle of the screen. */
     void zoomBy(float f) {
-        zoom = Math.max(0.5f, Math.min(4f, zoom * f));
+        setScaleX(1f);
+        setScaleY(1f);
+        float z = clampZoom(zoom * f);
+        if (z == zoom) return;
+        final boolean seen = getLocalVisibleRect(visible);
+        final float fx = seen && getWidth() > 0 ? visible.exactCenterX() / getWidth() : 0.5f;
+        final float fy = seen && getHeight() > 0 ? visible.exactCenterY() / getHeight() : 0f;
+        final int halfW = visible.width() / 2, halfH = visible.height() / 2;
+        zoom = z;
         requestLayout();
         invalidate();
+        if (seen) {
+            post(() -> {
+                if (!(getParent() instanceof android.widget.HorizontalScrollView)) return;
+                android.widget.HorizontalScrollView hs = (android.widget.HorizontalScrollView) getParent();
+                hs.scrollTo(Math.round(fx * getWidth()) - halfW, 0);
+                if (hs.getParent() instanceof android.widget.ScrollView) {
+                    ((android.widget.ScrollView) hs.getParent()).scrollTo(0, Math.round(fy * getHeight()) - halfH);
+                }
+            });
+        }
     }
 
     private float scale() {

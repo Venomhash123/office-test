@@ -378,3 +378,9 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Only the pages on screen are drawn, so long documents stay light.
 - A picture taller than the page is shrunk to fit it.
 - Editor: a quick swipe now keeps gliding (fling); touching the screen stops it.
+
+## Word: page view button, spell marks, smoother zoom
+- "Page view" at the top of the editor goes back to the page view; "Edit" there returns to the editor.
+- Fixed: leaving the app with a long document open froze it for 20 seconds (Android copied the whole text).
+- Red spelling lines are off by default (Android marks most Hindi words); View > Spell check turns them on.
+- Pinch zoom follows the fingers at once and is redrawn when they lift; page view keeps the same place.
