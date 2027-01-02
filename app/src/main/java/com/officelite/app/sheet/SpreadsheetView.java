@@ -2267,6 +2267,9 @@ public class SpreadsheetView extends View {
         }
     }
 
+    private final Paint ecPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path ecPath = new Path();
+
     private void drawErrorMark(Canvas canvas, float left, float top, float right) {
         float s = Math.min(7 * density, (right - left) / 3f);
         if (s < 3) return;
