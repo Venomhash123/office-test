@@ -404,3 +404,7 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Protect: Restrict Editing (read only, comments only, tracked changes only, optional password) and password encryption
   of .docx files (AES-256, opens in MS Office).
 - Word list and synonym data with their licence notices are in `app/src/main/assets`.
+
+## Word: huge line gaps in edit mode
+- Android carries a line-height change to the following lines of a paragraph; the page gap and line spacing now
+  apply only where intended (edit mode, view mode and PDF).

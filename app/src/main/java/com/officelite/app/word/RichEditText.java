@@ -106,9 +106,12 @@ public class RichEditText extends AppCompatEditText {
 
         @Override
         public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int v, android.graphics.Paint.FontMetricsInt fm) {
+            // runs for every line of the paragraph: the other lines must get their own height back
+            LineMetrics.begin(fm, start);
             if (start != ((android.text.Spanned) text).getSpanStart(this)) return;
             fm.ascent -= extra;
             fm.top -= extra;
+            LineMetrics.end(fm);
         }
     }
 

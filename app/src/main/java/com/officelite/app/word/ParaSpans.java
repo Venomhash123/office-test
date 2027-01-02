@@ -77,10 +77,12 @@ final class ParaSpans {
 
         @Override
         public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight, android.graphics.Paint.FontMetricsInt fm) {
+            LineMetrics.begin(fm, start);
             int h = fm.descent - fm.ascent;
             int extra = Math.round(h * (pct / 100f - 1f));
             fm.descent += extra;
             fm.bottom += extra;
+            LineMetrics.end(fm);
         }
     }
 
@@ -414,6 +416,7 @@ final class ParaSpans {
 
         @Override
         public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int lineHeight, android.graphics.Paint.FontMetricsInt fm) {
+            LineMetrics.begin(fm, start);
             if (!(text instanceof android.text.Spanned)) return;
             android.text.Spanned sp = (android.text.Spanned) text;
             int ss = sp.getSpanStart(this), se = sp.getSpanEnd(this);
@@ -427,6 +430,7 @@ final class ParaSpans {
                 fm.descent += a;
                 fm.bottom += a;
             }
+            LineMetrics.end(fm);
         }
     }
 }
