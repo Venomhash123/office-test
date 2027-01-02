@@ -48,6 +48,8 @@ import androidx.appcompat.widget.Toolbar;
 
 import com.officelite.app.R;
 import com.officelite.app.core.DocModel;
+import com.officelite.app.core.OfficeCrypto;
+import com.officelite.app.core.Revisions;
 import com.officelite.app.core.MailMerge;
 import com.officelite.app.core.DocxReader;
 import com.officelite.app.core.WordFormats;
@@ -74,6 +76,9 @@ public class WordActivity extends AppCompatActivity {
 
     private RichEditText editor;
     private TextView statusText;
+    private Review review;
+    /** Password the open document is encrypted with; null for none. */
+    private String docPassword;
 
     private Uri currentUri;
     private String docName = "Untitled";
@@ -176,7 +181,10 @@ public class WordActivity extends AppCompatActivity {
         // over 20 seconds for a long document. The app keeps its own drafts.
         editor.setSaveEnabled(false);
         applySpellCheck();
+        review = new Review(this, reviewHost());
+        editor.setFilters(new android.text.InputFilter[]{review.filter()});
         ParaSpans.zoom = 1f;
+        ParaSpans.showComments = true;
         // normal text is 11 pt, drawn like every other size (pt x SCALE); Android's own default was larger
         editor.setTextSize(baseSp);
         // the whole document is laid out again for a new zoom, so that happens when the fingers are lifted
@@ -210,11 +218,14 @@ public class WordActivity extends AppCompatActivity {
         editor.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+                if (review.busy()) return;
                 if (!loading) pushUndo(false);
+                review.beforeChange(s, a, b, c);
             }
 
             @Override
             public void onTextChanged(CharSequence s, int a, int b, int c) {
+                if (review.busy()) return;
                 lastChangeStart = a;
                 lastChangeBefore = b;
                 lastChangeCount = c;
@@ -222,7 +233,9 @@ public class WordActivity extends AppCompatActivity {
 
             @Override
             public void afterTextChanged(Editable s) {
+                if (review.busy()) return;
                 leaveTableOnEnter(s);
+                review.afterChange(s);
                 if (!loading) dirty = true;
                 tuneForSize(s.length());
                 // counting the words of a long document on every key press made typing slow
@@ -319,6 +332,7 @@ public class WordActivity extends AppCompatActivity {
         docVariant = "docx";
         docType = WordFormats.Type.DOCX;
         docVba = null;
+        docPassword = null;
         docHeader = null;
         docFooter = null;
         docPageNum = 0;
@@ -355,17 +369,28 @@ public class WordActivity extends AppCompatActivity {
     }
 
     private void loadNow(final Uri uri) {
+        loadNow(uri, null);
+    }
+
+    private void loadNow(final Uri uri, final String password) {
         final String shownName = FileUtil.displayName(this, uri);
         final com.officelite.app.util.LoadDialog wait = new com.officelite.app.util.LoadDialog(this, "Opening", shownName);
         wait.show();
         new Thread(() -> {
             WordFormats.Loaded ld = null;
             String err = null;
+            int ask = 0; // 1 password needed, 2 wrong password
             SpannableStringBuilder built = null;
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("Cannot open file");
                 wait.update(5, "Reading the file");
-                ld = WordFormats.read(in, shownName);
+                byte[] raw = readAll(in);
+                if (OfficeCrypto.isEncrypted(raw)) {
+                    if (password == null) throw new NeedPassword();
+                    wait.update(10, "Checking the password");
+                    raw = OfficeCrypto.decrypt(raw, password);
+                }
+                ld = WordFormats.read(new java.io.ByteArrayInputStream(raw), shownName);
                 if (ld.type != WordFormats.Type.PDF) {
                     // text, formatting and pictures are prepared here, off the UI thread, so the screen never freezes
                     wait.update(40, "Building the page");
@@ -387,13 +412,25 @@ public class WordActivity extends AppCompatActivity {
             } catch (OutOfMemoryError oom) {
                 com.officelite.app.util.AppLog.e("word", "out of memory opening " + shownName + " " + com.officelite.app.util.AppLog.mem(), oom);
                 err = "The file is too big for this phone's memory.";
+            } catch (NeedPassword ex) {
+                ask = 1;
+            } catch (OfficeCrypto.WrongPassword ex) {
+                ask = 2;
             } catch (Exception ex) {
                 err = friendly(ex);
             }
             final WordFormats.Loaded fl = ld;
             final SpannableStringBuilder fb = built;
             final String fe = err;
+            final int fask = ask;
             runOnUiThread(() -> {
+                if (fask != 0) {
+                    wait.dismiss();
+                    askPassword(shownName, fask == 2, pw -> loadNow(uri, pw), () -> {
+                        if (editor.length() == 0) finish();
+                    });
+                    return;
+                }
                 if (fe != null) {
                     wait.dismiss();
                     Toast.makeText(this, fe, Toast.LENGTH_LONG).show();
@@ -405,6 +442,7 @@ public class WordActivity extends AppCompatActivity {
                     return;
                 }
                 long t1 = System.currentTimeMillis();
+                docPassword = password;
                 showLoaded(fl, uri, shownName, fb);
                 // closed only after the page has been laid out, so the screen never looks ready while it is not
                 editor.post(() -> {
@@ -535,20 +573,35 @@ public class WordActivity extends AppCompatActivity {
         dm.pageBorder = pg.pageBorder;
         dm.borderColor = pg.borderColor;
         dm.citeStyle = pg.citeStyle;
+        copyReview(pg, dm);
         dm.sources.clear();
         for (DocModel.Source so : pg.sources) dm.sources.add(so.copy());
         return dm;
     }
 
+    private boolean ooxmlType() {
+        return docType == WordFormats.Type.DOCX || docType == WordFormats.Type.DOCM || docType == WordFormats.Type.DOTX || docType == WordFormats.Type.DOTM;
+    }
+
     private boolean writeDocx(Uri uri) {
-        try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-            if (out == null) throw new IOException("Cannot write file");
-            DocModel dm = currentDoc();
-            WordFormats.write(dm, docType, docName, out);
+        try {
+            // built completely first: a problem must not leave the file half written
+            java.io.ByteArrayOutputStream built = new java.io.ByteArrayOutputStream();
+            WordFormats.write(currentDoc(), docType, docName, built);
+            byte[] bytes = built.toByteArray();
+            boolean noPassword = docPassword != null && !ooxmlType();
+            boolean flattened = !ooxmlType() && Revisions.any(currentDoc());
+            if (docPassword != null && ooxmlType()) bytes = OfficeCrypto.encrypt(bytes, docPassword);
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("Cannot write file");
+                out.write(bytes);
+            }
             dirty = false;
             updateTitle();
             boolean lost = docVba != null && !(docType == WordFormats.Type.DOCM || docType == WordFormats.Type.DOTM);
-            String note = lost ? "Saved (macros removed: this type cannot hold macros)" : lossNote(docType);
+            String note = noPassword ? "Saved WITHOUT a password: only Word (.docx) types can be encrypted"
+                    : lost ? "Saved (macros removed: this type cannot hold macros)"
+                    : flattened ? "Saved with all tracked changes accepted (only .docx types keep them)" : lossNote(docType);
             Toast.makeText(this, note == null ? "Saved" : note, note == null ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
             return true;
         } catch (Exception ex) {
@@ -636,7 +689,8 @@ public class WordActivity extends AppCompatActivity {
     private int editorPage = 1;
 
     private void showStatus() {
-        statusText.setText(pageText + "   \u2022   " + countText);
+        String mode = review == null ? "" : review.locked() ? "   \u2022   Restricted" : review.tracking() ? "   \u2022   Tracking" : "";
+        statusText.setText(pageText + "   \u2022   " + countText + mode);
     }
 
     private static final int BIG_DOC = 8000;
@@ -1897,8 +1951,10 @@ public class WordActivity extends AppCompatActivity {
         pg.pageBorder = 0;
         pg.borderColor = 0;
         pg.citeStyle = "APA";
+        copyReview(d, pg);
         pg.sources.clear();
         applyPageToEditor();
+        review.apply();
     }
 
     private void copyPage(DocModel from) {
@@ -1916,9 +1972,11 @@ public class WordActivity extends AppCompatActivity {
         pg.pageBorder = from.pageBorder;
         pg.borderColor = from.borderColor;
         pg.citeStyle = from.citeStyle;
+        copyReview(from, pg);
         pg.sources.clear();
         for (DocModel.Source so : from.sources) pg.sources.add(so.copy());
         applyPageToEditor();
+        review.apply();
     }
 
     private void applyPageToEditor() {
@@ -2142,7 +2200,7 @@ public class WordActivity extends AppCompatActivity {
         int n;
         while ((n = in.read(buf)) > 0) {
             bo.write(buf, 0, n);
-            if (bo.size() > 20 * 1024 * 1024) throw new java.io.IOException("The list is too large");
+            if (bo.size() > 60 * 1024 * 1024) throw new java.io.IOException("The file is too large");
         }
         return bo.toByteArray();
     }
@@ -2532,6 +2590,8 @@ public class WordActivity extends AppCompatActivity {
         }
         android.content.Intent i = new android.content.Intent(this, WordActivity.class);
         i.putExtra(EXTRA_MERGED, f.getAbsolutePath());
+        if (newDocName != null) i.putExtra(EXTRA_NAME, newDocName);
+        newDocName = null;
         startActivity(i);
     }
 
@@ -2547,7 +2607,8 @@ public class WordActivity extends AppCompatActivity {
             loading = true;
             editor.setText(DocBridge.toSpannable(m));
             loading = false;
-            docName = "Merged";
+            String name = getIntent().getStringExtra(EXTRA_NAME);
+            docName = name == null ? "Merged" : name;
             dirty = true;
         } catch (IOException ex) {
             loading = false;
@@ -4105,8 +4166,10 @@ public class WordActivity extends AppCompatActivity {
     private void showPrintLayout(boolean asViewer, int startPage) {
         final long t0 = System.currentTimeMillis();
         final PageRenderer r;
+        final DocModel shown = previewDoc;
+        previewDoc = null;
         try {
-            r = new PageRenderer(withNotesList(), pg);
+            r = shown == null ? new PageRenderer(withNotesList(), pg) : new PageRenderer(DocBridge.toSpannable(shown), pg);
         } catch (RuntimeException | OutOfMemoryError ex) {
             com.officelite.app.util.AppLog.e("word", "page layout failed", ex);
             Toast.makeText(this, "Could not lay out the pages: " + ex.getMessage(), Toast.LENGTH_LONG).show();
@@ -4126,7 +4189,7 @@ public class WordActivity extends AppCompatActivity {
         bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(0xFF1A56B0);
         TextView title = new TextView(this);
-        title.setText(docName);
+        title.setText(shown == null ? docName : previewName + " (preview)");
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setTextSize(17);
@@ -4134,12 +4197,12 @@ public class WordActivity extends AppCompatActivity {
         title.setPadding((int) (14 * dp), (int) (12 * dp), (int) (8 * dp), (int) (12 * dp));
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button edit = new Button(this);
-        edit.setText("Edit");
+        edit.setText(shown == null ? "Edit" : "Close");
         final int[] seen = {startPage};
         edit.setOnClickListener(v -> {
             int offset = r.offsetOfPage(seen[0]);
             dlg.dismiss();
-            if (seen[0] != startPage || asViewer && seen[0] > 1) {
+            if (shown == null && (seen[0] != startPage || asViewer && seen[0] > 1)) {
                 editor.setSelection(Math.min(offset, editor.length()));
                 editor.post(() -> scrollEditorTo(offset));
             }
@@ -4255,6 +4318,212 @@ public class WordActivity extends AppCompatActivity {
             editor.requestFocus();
             editor.setSelection(Math.min(ed.length(), pos.get(w)[0]), Math.min(ed.length(), Math.max(pos.get(w)[0], pos.get(w)[1])));
         }).show();
+    }
+
+    // ------------------------------------------------------------- review tab
+
+    public static final String EXTRA_NAME = "new_name";
+    private String newDocName;
+    private DocModel previewDoc;
+    private String previewName = "";
+    private boolean combineNext;
+
+    private static final class NeedPassword extends IOException {
+    }
+
+    private interface PasswordUse {
+        void use(String password);
+    }
+
+    private final ActivityResultLauncher<String[]> otherVersionLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onOtherVersion);
+
+    private Review.Host reviewHost() {
+        return new Review.Host() {
+            @Override
+            public RichEditText editor() {
+                return editor;
+            }
+
+            @Override
+            public DocModel page() {
+                return pg;
+            }
+
+            @Override
+            public boolean isLoading() {
+                return loading;
+            }
+
+            @Override
+            public void checkpoint() {
+                pushUndo(true);
+            }
+
+            @Override
+            public void changed() {
+                dirty = true;
+                editor.invalidate();
+                refreshTables();
+                updateStatus();
+            }
+
+            @Override
+            public void newComment() {
+                WordActivity.this.newComment();
+            }
+
+            @Override
+            public void showComments() {
+                WordActivity.this.showComments();
+            }
+
+            @Override
+            public int pageCount() {
+                try {
+                    return pagesNow().pageCount();
+                } catch (RuntimeException | OutOfMemoryError ex) {
+                    return 1;
+                }
+            }
+        };
+    }
+
+    private static void copyReview(DocModel from, DocModel to) {
+        to.lang = from.lang;
+        to.trackRevisions = from.trackRevisions;
+        to.protectEdit = from.protectEdit;
+        to.protectHash = from.protectHash;
+        to.protectSalt = from.protectSalt;
+        to.protectSpin = from.protectSpin;
+        to.protectSid = from.protectSid;
+    }
+
+    private void askPassword(String name, boolean wrong, final PasswordUse ok, final Runnable cancel) {
+        final EditText et = review.password("Password");
+        new AlertDialog.Builder(this).setTitle(wrong ? "Wrong password, try again" : "This file is protected")
+                .setMessage(name).setView(review.column(et))
+                .setPositiveButton("Open", (d, w) -> ok.use(et.getText().toString()))
+                .setNegativeButton("Cancel", (d, w) -> cancel.run())
+                .setCancelable(false).show();
+    }
+
+    private void protectDocument() {
+        final EditText a = review.password("New password"), b = review.password("Repeat password");
+        AlertDialog.Builder dlg = new AlertDialog.Builder(this)
+                .setTitle(docPassword == null ? "Encrypt with password" : "Change password")
+                .setMessage("Anyone opening the file will need this password. It cannot be recovered if forgotten.")
+                .setView(review.column(a, b))
+                .setPositiveButton("Set", (d, w) -> {
+                    String p = a.getText().toString();
+                    if (p.isEmpty() || !p.equals(b.getText().toString())) {
+                        Toast.makeText(this, p.isEmpty() ? "The password is empty; nothing was changed"
+                                : "The two passwords are different; nothing was changed", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    docPassword = p;
+                    dirty = true;
+                    new AlertDialog.Builder(this).setMessage("The password takes effect when the document is saved.")
+                            .setPositiveButton("Save now", (x, y) -> save()).setNegativeButton("Later", null).show();
+                }).setNegativeButton("Cancel", null);
+        if (docPassword != null) {
+            dlg.setNeutralButton("Remove password", (d, w) -> {
+                docPassword = null;
+                dirty = true;
+                Toast.makeText(this, "Password removed (save the document to keep this)", Toast.LENGTH_LONG).show();
+            });
+        }
+        dlg.show();
+    }
+
+    private void showMarkup() {
+        final String[] names = {"All markup (in the editor)", "Without markup: how it looks if all changes are accepted",
+                "Original: how it looks if all changes are rejected", ParaSpans.showComments ? "Hide comment highlight" : "Show comment highlight"};
+        new AlertDialog.Builder(this).setTitle("Show markup").setItems(names, (d, w) -> {
+            if (w == 1 || w == 2) {
+                previewDoc = Revisions.resolve(currentDoc(), w == 1);
+                previewName = w == 1 ? "Final" : "Original";
+                hideKeyboard();
+                showPrintLayout(false, 1);
+            } else if (w == 3) {
+                ParaSpans.showComments = !ParaSpans.showComments;
+                redrawText();
+            }
+        }).show();
+    }
+
+    /** Makes the editor draw its character marks again. */
+    private void redrawText() {
+        Editable ed = editor.getText();
+        for (ParaSpans.Note n : ed.getSpans(0, ed.length(), ParaSpans.Note.class)) {
+            int s = ed.getSpanStart(n), e = ed.getSpanEnd(n), f = ed.getSpanFlags(n);
+            ed.setSpan(n, s, e, f);
+        }
+        editor.invalidate();
+    }
+
+    private void pickOtherVersion(boolean combine) {
+        combineNext = combine;
+        Toast.makeText(this, combine ? "Choose the other reviewer's copy" : "Choose the revised version of this document",
+                Toast.LENGTH_LONG).show();
+        otherVersionLauncher.launch(new String[]{"*/*"});
+    }
+
+    private void onOtherVersion(@Nullable Uri uri) {
+        if (uri != null) compareWith(uri, null);
+    }
+
+    private void compareWith(final Uri uri, final String password) {
+        final String name = FileUtil.displayName(this, uri);
+        final boolean combine = combineNext;
+        final DocModel mine = currentDoc();
+        final com.officelite.app.util.LoadDialog wait = new com.officelite.app.util.LoadDialog(this, combine ? "Combining" : "Comparing", name);
+        wait.show();
+        new Thread(() -> {
+            DocModel result = null;
+            String err = null;
+            int ask = 0;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("Cannot open file");
+                wait.update(10, "Reading the file");
+                byte[] raw = readAll(in);
+                if (OfficeCrypto.isEncrypted(raw)) {
+                    if (password == null) throw new NeedPassword();
+                    raw = OfficeCrypto.decrypt(raw, password);
+                }
+                WordFormats.Loaded ld = WordFormats.read(new java.io.ByteArrayInputStream(raw), name);
+                if (ld.type == WordFormats.Type.PDF) throw new IOException("A PDF cannot be compared");
+                wait.update(50, "Finding the differences");
+                result = Revisions.compare(mine, ld.doc, FileUtil.baseName(name), combine);
+                // the text comes from both, the page setup stays as it is here
+                result.copyPageFrom(mine);
+            } catch (NeedPassword ex) {
+                ask = 1;
+            } catch (OfficeCrypto.WrongPassword ex) {
+                ask = 2;
+            } catch (OutOfMemoryError ex) {
+                err = "The documents are too big for this phone's memory.";
+            } catch (Exception ex) {
+                err = friendly(ex);
+            }
+            final DocModel fr = result;
+            final String fe = err;
+            final int fa = ask;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                if (fa != 0) {
+                    askPassword(name, fa == 2, pw -> compareWith(uri, pw), () -> {
+                    });
+                } else if (fe != null) {
+                    Toast.makeText(this, fe, Toast.LENGTH_LONG).show();
+                } else if (!Revisions.any(fr)) {
+                    Toast.makeText(this, "The two documents have the same text", Toast.LENGTH_LONG).show();
+                } else {
+                    newDocName = combine ? "Combined" : "Compared";
+                    openAsNewDocument(fr, 0);
+                }
+            });
+        }).start();
     }
 
     // ------------------------------------------------- bookmarks / comments
@@ -4896,6 +5165,7 @@ public class WordActivity extends AppCompatActivity {
     private void buildRibbon() {
         Ribbon ribbon = new Ribbon(this, (LinearLayout) findViewById(R.id.ribbonTabs),
                 (FrameLayout) findViewById(R.id.ribbonHost), 0xFF1A56B0);
+        ribbon.setGuard((tab, label) -> review.allowed(tab, label));
 
         Ribbon.Page home = ribbon.page("Home");
         home.button("Undo", this::undo);
@@ -5054,6 +5324,35 @@ public class WordActivity extends AppCompatActivity {
         mails.button("Find recipient", () -> findRecipient(i -> recipientForm(i)));
         mails.button("Finish & merge", this::finishMenu);
 
+        Ribbon.Page rev = ribbon.page("Review");
+        rev.button("Spelling & Grammar", () -> review.spelling());
+        rev.button("Thesaurus", () -> review.thesaurus());
+        rev.button("Word Count", () -> review.wordCount());
+        rev.button("Language", () -> review.chooseLanguage());
+        rev.separator();
+        rev.button("New comment", this::newComment);
+        rev.button("Delete comment", () -> review.deleteComment());
+        rev.button("Previous comment", () -> review.nextComment(false));
+        rev.button("Next comment", () -> review.nextComment(true));
+        rev.button("Show comments", this::showComments);
+        rev.separator();
+        rev.button("Track Changes", () -> {
+            review.toggleTracking();
+            showStatus();
+        });
+        rev.button("Show Markup", this::showMarkup);
+        rev.button("Reviewing pane", () -> review.reviewingPane());
+        rev.button("Accept", () -> review.acceptOrReject(true));
+        rev.button("Reject", () -> review.acceptOrReject(false));
+        rev.button("Previous change", () -> review.nextChange(false));
+        rev.button("Next change", () -> review.nextChange(true));
+        rev.separator();
+        rev.button("Compare", () -> pickOtherVersion(false));
+        rev.button("Combine", () -> pickOtherVersion(true));
+        rev.separator();
+        rev.button("Restrict editing", () -> review.restrictEditing());
+        rev.button("Protect document", this::protectDocument);
+
         Ribbon.Page edit = ribbon.page("Edit");
         edit.button("Select all", () -> editor.selectAll());
         edit.button("Cut", () -> editor.onTextContextMenuItem(android.R.id.cut));
@@ -5071,7 +5370,7 @@ public class WordActivity extends AppCompatActivity {
         Ribbon.Page view = ribbon.page("View");
         view.button("Page view", this::showPrintLayout);
         view.button("Spell check", this::toggleSpellCheck);
-        view.button("Word count", this::showWordCount);
+        view.button("Word count", () -> review.wordCount());
         view.button("Full screen", this::toggleFullScreen);
         view.button("Zoom +", () -> zoomTo(userScale * 1.25f));
         view.button("Zoom −", () -> zoomTo(userScale / 1.25f));
@@ -5102,15 +5401,6 @@ public class WordActivity extends AppCompatActivity {
         bar.setVisibility(vis);
         statusText.setVisibility(vis);
         if (fullScreen) Toast.makeText(this, "Press back to leave full screen", Toast.LENGTH_SHORT).show();
-    }
-
-    private void showWordCount() {
-        String t = editor.getText().toString().trim();
-        int words = t.isEmpty() ? 0 : t.split("\\s+").length;
-        int paras = editor.getText().toString().split("\n", -1).length;
-        new AlertDialog.Builder(this).setTitle("Word count")
-                .setMessage(words + " words\n" + editor.length() + " characters\n" + paras + " paragraphs")
-                .setPositiveButton("OK", null).show();
     }
 
     private void updateRibbonState() {
@@ -5618,7 +5908,7 @@ public class WordActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (isFinishing() || !dirty || !Draft.enabled(this)) {
+        if (isFinishing() || !dirty || !Draft.enabled(this) || docPassword != null) {
             Draft.delete(this, "word");
             return;
         }

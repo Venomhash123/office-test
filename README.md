@@ -395,3 +395,12 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Opening a file shows the page view (Edit goes to the editor at the page you were on; Back closes the file).
 - The editor now shows separate white sheets with space between them, top and bottom margins, header, footer and page number, like the page view.
 - Page view pinch: the pinch is taken before scrolling can react, and the spot between the fingers stays put.
+
+## Word: Review tab
+- Proofing: offline Spelling & Grammar (SCOWL word list; Hindi is skipped), Thesaurus (WordNet), Word Count, proofing Language.
+- Comments: new, delete, previous / next, show, highlight on/off.
+- Tracking: Track Changes (saved as Word revisions), markup / final / original view, reviewing pane, accept / reject one or all.
+- Compare and Combine with another document: differences become tracked changes.
+- Protect: Restrict Editing (read only, comments only, tracked changes only, optional password) and password encryption
+  of .docx files (AES-256, opens in MS Office).
+- Word list and synonym data with their licence notices are in `app/src/main/assets`.

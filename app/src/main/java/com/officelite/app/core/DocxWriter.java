@@ -46,6 +46,7 @@ public class DocxWriter {
         imageCount = 0;
         bmCount = 0;
         comments.clear();
+        revCount = 0;
         tabPos = (doc.pageW - doc.marginLeft - doc.marginRight) * 20;
         footNotes.clear();
         endNotes.clear();
@@ -56,7 +57,8 @@ public class DocxWriter {
         StringBuilder rl = new StringBuilder();
         rl.append("<Relationship Id=\"rId1\" Type=\"").append(REL).append("styles\" Target=\"styles.xml\"/>");
         if (macro) rl.append("<Relationship Id=\"rIdVba\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/>");
-        if (doc.hyphenate || doc.pageColor != 0) rl.append("<Relationship Id=\"rIdSet\" Type=\"").append(REL).append("settings\" Target=\"settings.xml\"/>");
+        boolean settings = doc.hyphenate || doc.pageColor != 0 || doc.trackRevisions || doc.protectEdit != null;
+        if (settings) rl.append("<Relationship Id=\"rIdSet\" Type=\"").append(REL).append("settings\" Target=\"settings.xml\"/>");
         if (!comments.isEmpty()) rl.append("<Relationship Id=\"rIdCmt\" Type=\"").append(REL).append("comments\" Target=\"comments.xml\"/>");
         if (!footNotes.isEmpty()) rl.append("<Relationship Id=\"rIdFn\" Type=\"").append(REL).append("footnotes\" Target=\"footnotes.xml\"/>");
         if (!doc.sources.isEmpty()) rl.append("<Relationship Id=\"rIdBib\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/>");
@@ -80,7 +82,7 @@ public class DocxWriter {
         for (String e : mediaExts) ct.append("<Default Extension=\"").append(e).append("\" ContentType=\"image/").append(e.equals("jpg") ? "jpeg" : e).append("\"/>");
         ct.append("<Override PartName=\"/word/document.xml\" ContentType=\"").append(mainType(variant)).append("\"/>")
                 .append("<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>");
-        if (doc.hyphenate || doc.pageColor != 0) ct.append("<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
+        if (settings) ct.append("<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>");
         if (!footNotes.isEmpty()) ct.append("<Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>");
         if (!endNotes.isEmpty()) ct.append("<Override PartName=\"/word/endnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml\"/>");
         if (!doc.sources.isEmpty()) ct.append("<Override PartName=\"/customXml/itemProps1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.customXmlProperties+xml\"/>");
@@ -115,12 +117,13 @@ public class DocxWriter {
         }
         put(zip, "word/styles.xml", HEAD
                 + "<w:styles xmlns:w=\"" + W + "\"><w:docDefaults><w:rPrDefault><w:rPr>"
-                + "<w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:cs=\"Calibri\"/><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault>"
+                + "<w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:cs=\"Calibri\"/><w:sz w:val=\"22\"/>" + language(doc) + "</w:rPr></w:rPrDefault>"
                 + "<w:pPrDefault><w:pPr><w:spacing w:after=\"120\" w:line=\"264\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
                 + "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
                 + styleDefs() + "</w:styles>");
-        if (doc.hyphenate || doc.pageColor != 0) {
+        if (settings) {
             put(zip, "word/settings.xml", HEAD + "<w:settings xmlns:w=\"" + W + "\">" + (doc.pageColor != 0 ? "<w:displayBackgroundShape/>" : "")
+                    + (doc.trackRevisions ? "<w:trackRevisions/>" : "") + protection(doc)
                     + (doc.hyphenate ? "<w:autoHyphenation/>" : "") + "</w:settings>");
         }
         putNotes(zip, "footnotes", "footnote", footNotes);
@@ -432,6 +435,7 @@ public class DocxWriter {
             pp.append("/>");
         }
         if (jc != null) pp.append("<w:jc w:val=\"").append(jc).append("\"/>");
+        if (p.markRev != 0) pp.append("<w:rPr><w:").append(p.markRev == 2 ? "del" : "ins").append(revAttributes(p.markBy)).append("/></w:rPr>");
         if (pp.length() > 0) sb.append("<w:pPr>").append(pp).append("</w:pPr>");
         if (p.image != null && p.image.data != null) appendImage(sb, p.image);
         String openBm = null;
@@ -460,8 +464,10 @@ public class DocxWriter {
                 boolean fn = r.footKind != 2;
                 java.util.List<String> lst = fn ? footNotes : endNotes;
                 lst.add(r.foot);
+                openRev(sb, r);
                 sb.append("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:").append(fn ? "footnote" : "endnote")
                         .append("Reference w:id=\"").append(lst.size()).append("\"/></w:r>");
+                closeRev(sb, r);
                 continue;
             }
             String linkId = null;
@@ -476,6 +482,7 @@ public class DocxWriter {
             }
             String instr = fieldInstruction(r.text);
             if (instr != null) sb.append("<w:fldSimple w:instr=\"").append(XlsxWriter.xml(instr)).append("\">");
+            openRev(sb, r);
             sb.append("<w:r>");
             StringBuilder rp = new StringBuilder();
             if (r.font != null && !r.font.isEmpty()) {
@@ -495,8 +502,17 @@ public class DocxWriter {
             }
             if (r.script != 0) rp.append("<w:vertAlign w:val=\"").append(r.script > 0 ? "superscript" : "subscript").append("\"/>");
             if (rp.length() > 0) sb.append("<w:rPr>").append(rp).append("</w:rPr>");
-            appendText(sb, r.text);
+            if (r.rev == 2) {
+                int from = sb.length();
+                appendText(sb, r.text);
+                String t = sb.substring(from).replace("<w:t xml", "<w:delText xml").replace("</w:t>", "</w:delText>");
+                sb.setLength(from);
+                sb.append(t);
+            } else {
+                appendText(sb, r.text);
+            }
             sb.append("</w:r>");
+            closeRev(sb, r);
             if (instr != null) sb.append("</w:fldSimple>");
             if (r.link != null && !r.link.isEmpty()) sb.append("</w:hyperlink>");
         }
@@ -538,6 +554,41 @@ public class DocxWriter {
     }
 
     /** Splits on tabs so they become real <w:tab/> elements. */
+    private int revCount;
+
+    private String revAttributes(String author) {
+        java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US);
+        f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return " w:id=\"" + (1000 + revCount++) + "\" w:author=\"" + XlsxWriter.xml(author == null ? "OfficeLite" : author)
+                + "\" w:date=\"" + f.format(new java.util.Date()) + "\"";
+    }
+
+    private void openRev(StringBuilder sb, DocModel.Run r) {
+        if (r.rev != 0) sb.append("<w:").append(r.rev == 2 ? "del" : "ins").append(revAttributes(r.revBy)).append('>');
+    }
+
+    private void closeRev(StringBuilder sb, DocModel.Run r) {
+        if (r.rev != 0) sb.append("</w:").append(r.rev == 2 ? "del" : "ins").append('>');
+    }
+
+    private static String language(DocModel doc) {
+        if (doc.lang == null) return "";
+        if (doc.lang.equals("none")) return "<w:noProof/>";
+        return "<w:lang w:val=\"" + XlsxWriter.xml(doc.lang) + "\"/>";
+    }
+
+    private static String protection(DocModel doc) {
+        if (doc.protectEdit == null) return "";
+        StringBuilder sb = new StringBuilder("<w:documentProtection w:edit=\"").append(XlsxWriter.xml(doc.protectEdit)).append("\" w:enforcement=\"1\"");
+        if (doc.protectHash != null) {
+            sb.append(" w:cryptProviderType=\"").append(doc.protectSid >= 12 ? "rsaAES" : "rsaFull")
+                    .append("\" w:cryptAlgorithmClass=\"hash\" w:cryptAlgorithmType=\"typeAny\" w:cryptAlgorithmSid=\"").append(doc.protectSid)
+                    .append("\" w:cryptSpinCount=\"").append(doc.protectSpin)
+                    .append("\" w:hash=\"").append(doc.protectHash).append("\" w:salt=\"").append(doc.protectSalt).append("\"");
+        }
+        return sb.append("/>").toString();
+    }
+
     private void appendText(StringBuilder sb, String text) {
         int start = 0;
         for (int i = 0; i <= text.length(); i++) {

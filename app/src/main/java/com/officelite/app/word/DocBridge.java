@@ -84,6 +84,7 @@ public final class DocBridge {
                 if (r.bookmark != null) sb.setSpan(new ParaSpans.Mark(r.bookmark), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (r.comment != null) sb.setSpan(new ParaSpans.Note(r.comment), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (r.foot != null) sb.setSpan(new ParaSpans.Foot(r.footKind, r.foot), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (r.rev != 0) sb.setSpan(new ParaSpans.Rev(r.rev, r.revBy), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (r.script > 0) sb.setSpan(new SuperscriptSpan(), s, e, FLAGS);
                 if (r.script < 0) sb.setSpan(new SubscriptSpan(), s, e, FLAGS);
                 if (r.sizePt > 0 && r.sizePt != DEFAULT_PT) {
@@ -95,7 +96,10 @@ public final class DocBridge {
                 if (r.font != null && !r.font.isEmpty()) sb.setSpan(new DocFontSpan(r.font), s, e, FLAGS);
                 if (r.highlight != 0) sb.setSpan(new BackgroundColorSpan(0xFF000000 | r.highlight), s, e, FLAGS);
             }
-            if (i < n - 1) sb.append('\n');
+            if (i < n - 1) {
+                sb.append('\n');
+                if (src.markRev != 0) sb.setSpan(new ParaSpans.Rev(src.markRev, src.markBy), sb.length() - 1, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
         }
         // a table at the very end needs a plain paragraph below it; the newline goes in first so the last row's
         // paragraph spans end on a paragraph boundary
@@ -263,6 +267,9 @@ public final class DocBridge {
                         r.bookmark = ((ParaSpans.Mark) cs).name;
                     } else if (cs instanceof ParaSpans.Note) {
                         r.comment = ((ParaSpans.Note) cs).text;
+                    } else if (cs instanceof ParaSpans.Rev) {
+                        r.rev = ((ParaSpans.Rev) cs).kind;
+                        r.revBy = ((ParaSpans.Rev) cs).by;
                     } else if (cs instanceof ParaSpans.Foot) {
                         r.foot = ((ParaSpans.Foot) cs).text;
                         r.footKind = ((ParaSpans.Foot) cs).kind;
@@ -300,6 +307,22 @@ public final class DocBridge {
                 if (mt.find()) {
                     lr.text = lr.text.substring(0, mt.start()) + "\t" + mt.group(1);
                     p.tocTab = true;
+                }
+            }
+            if (nl >= 0) {
+                for (ParaSpans.Rev a : e.getSpans(nl, nl + 1, ParaSpans.Rev.class)) {
+                    if (e.getSpanStart(a) <= nl && e.getSpanEnd(a) > nl) {
+                        p.markRev = a.kind;
+                        p.markBy = a.by;
+                    }
+                }
+            } else if (!p.runs.isEmpty()) {
+                // a whole last paragraph that was added or removed takes its break with it
+                int kind = p.runs.get(0).rev;
+                for (DocModel.Run r : p.runs) if (r.rev != kind) kind = 0;
+                if (kind != 0) {
+                    p.markRev = kind;
+                    p.markBy = p.runs.get(0).revBy;
                 }
             }
             m.paras.add(p);

@@ -47,10 +47,7 @@ public class DocModel {
             boolean has = false;
             for (Run r : p.runs) if (r.foot != null) has = true;
             if (has) {
-                q = new Para();
-                q.align = p.align; q.indentPt = p.indentPt; q.rightPt = p.rightPt; q.firstPt = p.firstPt; q.beforePt = p.beforePt;
-                q.afterPt = p.afterPt; q.spacingPct = p.spacingPct; q.shade = p.shade; q.border = p.border; q.style = p.style;
-                q.tableId = p.tableId; q.colWidths = p.colWidths;
+                q = p.emptyCopy();
                 for (Run r : p.runs) {
                     Run n = r.copyStyle();
                     n.text = r.text;
@@ -102,6 +99,9 @@ public class DocModel {
         /** This run is a footnote / endnote marker and foot holds the note text (footKind 1 footnote, 2 endnote); null for none. */
         public String foot;
         public int footKind;
+        /** Tracked change: 0 none, 1 inserted, 2 deleted; revBy is the author. */
+        public int rev;
+        public String revBy;
 
         public Run() {
         }
@@ -112,7 +112,7 @@ public class DocModel {
 
         public boolean sameStyle(Run o) {
             return bold == o.bold && italic == o.italic && underline == o.underline
-                    && java.util.Objects.equals(link, o.link) && java.util.Objects.equals(bookmark, o.bookmark) && java.util.Objects.equals(comment, o.comment) && ulStyle == o.ulStyle && strike == o.strike && script == o.script && foot == null && o.foot == null
+                    && java.util.Objects.equals(link, o.link) && java.util.Objects.equals(bookmark, o.bookmark) && java.util.Objects.equals(comment, o.comment) && ulStyle == o.ulStyle && strike == o.strike && script == o.script && foot == null && o.foot == null && rev == o.rev && java.util.Objects.equals(revBy, o.revBy)
                     && sizePt == o.sizePt && color == o.color && highlight == o.highlight
                     && (font == null ? o.font == null : font.equals(o.font));
         }
@@ -134,6 +134,8 @@ public class DocModel {
             r.foot = foot;
             r.footKind = footKind;
             r.script = script;
+            r.rev = rev;
+            r.revBy = revBy;
             return r;
         }
     }
@@ -166,6 +168,19 @@ public class DocModel {
         /** A picture paragraph (the paragraph holds no text). */
         public Image image;
         public final List<Run> runs = new ArrayList<>();
+        /** Tracked change of the paragraph break that ends this paragraph: 0 none, 1 inserted, 2 deleted. */
+        public int markRev;
+        public String markBy;
+
+        /** A copy with the same paragraph formatting and no text. */
+        public Para emptyCopy() {
+            Para q = new Para();
+            q.align = align; q.indentPt = indentPt; q.rightPt = rightPt; q.firstPt = firstPt; q.beforePt = beforePt;
+            q.afterPt = afterPt; q.spacingPct = spacingPct; q.shade = shade; q.border = border; q.tocTab = tocTab;
+            q.style = style; q.tableId = tableId; q.colWidths = colWidths; q.pageBreak = pageBreak; q.image = image;
+            q.markRev = markRev; q.markBy = markBy;
+            return q;
+        }
 
         public String text() {
             StringBuilder sb = new StringBuilder();
@@ -208,6 +223,14 @@ public class DocModel {
     /** Macro project of a .docm/.dotm, kept byte for byte so saving does not destroy it (never run). */
     public byte[] vba;
 
+    /** Proofing language: null (English US), en-US, en-GB, en-IN, hi-IN or "none" (do not check). */
+    public String lang;
+    /** Word keeps recording changes (settings.xml w:trackRevisions). */
+    public boolean trackRevisions;
+    /** Restrict editing: null (none), readOnly, comments or trackedChanges, with an optional password hash. */
+    public String protectEdit, protectHash, protectSalt;
+    public int protectSpin, protectSid;
+
     public DocModel() {
         paras.add(new Para());
     }
@@ -220,6 +243,8 @@ public class DocModel {
         lineNumbers = o.lineNumbers; hyphenate = o.hyphenate; pageColor = o.pageColor; watermark = o.watermark;
         pageBorder = o.pageBorder; borderColor = o.borderColor; variant = o.variant; vba = o.vba;
         citeStyle = o.citeStyle;
+        lang = o.lang; trackRevisions = o.trackRevisions; protectEdit = o.protectEdit; protectHash = o.protectHash;
+        protectSalt = o.protectSalt; protectSpin = o.protectSpin; protectSid = o.protectSid;
         sources.clear();
         for (Source s : o.sources) sources.add(s.copy());
     }

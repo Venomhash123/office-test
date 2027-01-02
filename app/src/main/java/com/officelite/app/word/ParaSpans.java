@@ -355,6 +355,31 @@ final class ParaSpans {
         }
     }
 
+    /** Whether commented text is highlighted (Review > Show markup). */
+    static boolean showComments = true;
+
+    /** A tracked change: kind 1 inserted text (underlined), 2 deleted text (struck through). */
+    static final class Rev extends android.text.style.CharacterStyle implements android.text.style.UpdateAppearance {
+        final int kind;
+        final String by;
+
+        Rev(int kind, String by) {
+            this.kind = kind;
+            this.by = by == null ? "" : by;
+        }
+
+        @Override
+        public void updateDrawState(android.text.TextPaint tp) {
+            if (kind == 2) {
+                tp.setColor(0xFFC62828);
+                tp.setStrikeThruText(true);
+            } else {
+                tp.setColor(0xFF00695C);
+                tp.setUnderlineText(true);
+            }
+        }
+    }
+
     /** A review comment: the commented text gets a light amber background. */
     static final class Note extends android.text.style.CharacterStyle implements android.text.style.UpdateAppearance {
         final String text;
@@ -365,7 +390,7 @@ final class ParaSpans {
 
         @Override
         public void updateDrawState(android.text.TextPaint tp) {
-            tp.bgColor = 0x66FFD54F;
+            if (showComments) tp.bgColor = 0x66FFD54F;
         }
     }
 

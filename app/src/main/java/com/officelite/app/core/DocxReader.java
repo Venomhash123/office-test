@@ -414,7 +414,7 @@ public class DocxReader {
         }
     }
 
-    /** state: {bookmark name, comment id, bookmark id}; records the state in force at every w:r. */
+    /** state: {bookmark name, comment id, bookmark id, change kind, change author}; records the state in force at every w:r. */
     private void collectMarks(Node n, String[] st, java.util.IdentityHashMap<Element, String[]> out) {
         for (Node c = n.getFirstChild(); c != null; c = c.getNextSibling()) {
             if (c.getNodeType() != Node.ELEMENT_NODE) continue;
@@ -433,7 +433,14 @@ public class DocxReader {
             } else if (nm.equals("w:commentRangeEnd")) {
                 if (e.getAttribute("w:id").equals(st[1])) st[1] = null;
             } else if (nm.equals("w:r")) {
-                if (st[0] != null || st[1] != null) out.put(e, new String[]{st[0], st[1]});
+                if (st[0] != null || st[1] != null || st[3] != null) out.put(e, new String[]{st[0], st[1], st[3], st[4]});
+            } else if (nm.equals("w:ins") || nm.equals("w:del") || nm.equals("w:moveTo") || nm.equals("w:moveFrom")) {
+                String kind = st[3], by = st[4];
+                st[3] = nm.equals("w:del") || nm.equals("w:moveFrom") ? "2" : "1";
+                st[4] = e.getAttribute("w:author");
+                collectMarks(e, st, out);
+                st[3] = kind;
+                st[4] = by;
             } else {
                 collectMarks(e, st, out);
             }
@@ -508,7 +515,7 @@ public class DocxReader {
         DocModel.Para current = para;
 
         java.util.IdentityHashMap<Element, String[]> marks = new java.util.IdentityHashMap<>();
-        collectMarks(p, new String[]{null, null, null}, marks);
+        collectMarks(p, new String[]{null, null, null, null, null}, marks);
         NodeList runs = p.getElementsByTagName("w:r");
         for (int i = 0; i < runs.getLength(); i++) {
             Element r = (Element) runs.item(i);
@@ -517,6 +524,10 @@ public class DocxReader {
             if (mk != null) {
                 base.bookmark = mk[0];
                 if (mk[1] != null) base.comment = commentText.get(mk[1]);
+                if (mk[2] != null) {
+                    base.rev = mk[2].equals("2") ? 2 : 1;
+                    base.revBy = mk[3];
+                }
             }
             Node par = r.getParentNode();
             if (par != null && par.getNodeName().equals("w:hyperlink")) {
@@ -556,7 +567,7 @@ public class DocxReader {
                 if (n.getNodeType() != Node.ELEMENT_NODE) continue;
                 String nm = n.getNodeName();
                 String text = null;
-                if (nm.equals("w:t")) {
+                if (nm.equals("w:t") || nm.equals("w:delText")) {
                     text = n.getTextContent();
                 } else if (nm.equals("w:tab")) {
                     text = "\t";
@@ -623,6 +634,19 @@ public class DocxReader {
                 && model.paras.get(model.paras.size() - 1) == current) {
             model.paras.remove(model.paras.size() - 1); // the empty paragraph left over after a picture or page break
             current = para;
+        }
+        Element markProps = ppr == null ? null : child(ppr, "w:rPr");
+        if (markProps != null) {
+            Element mark = child(markProps, "w:ins");
+            int kind = 1;
+            if (mark == null) {
+                mark = child(markProps, "w:del");
+                kind = 2;
+            }
+            if (mark != null) {
+                current.markRev = kind;
+                current.markBy = mark.getAttribute("w:author");
+            }
         }
         mergeRuns(current);
         if (current != para) mergeRuns(para);
@@ -691,11 +715,61 @@ public class DocxReader {
         }
     }
 
+    private void readLanguage(DocModel model) {
+        byte[] st = files.get("word/styles.xml");
+        if (st == null) return;
+        try {
+            NodeList dl = parse(st).getElementsByTagName("w:rPrDefault");
+            if (dl.getLength() == 0) return;
+            Element rpr = child((Element) dl.item(0), "w:rPr");
+            if (rpr == null) return;
+            if (child(rpr, "w:noProof") != null) model.lang = "none";
+            else if (child(rpr, "w:lang") != null && !child(rpr, "w:lang").getAttribute("w:val").isEmpty())
+                model.lang = child(rpr, "w:lang").getAttribute("w:val");
+        } catch (IOException ignored) {
+            // default language
+        }
+    }
+
+    private void readProtection(Document d, DocModel model) {
+        NodeList nl = d.getElementsByTagName("w:documentProtection");
+        if (nl.getLength() == 0) return;
+        Element e = (Element) nl.item(0);
+        String on = e.getAttribute("w:enforcement"), mode = e.getAttribute("w:edit");
+        if (!(on.equals("1") || on.equals("true") || on.equals("on"))) return;
+        if (!mode.equals("readOnly") && !mode.equals("comments") && !mode.equals("trackedChanges") && !mode.equals("forms")) return;
+        model.protectEdit = mode;
+        String hash = e.getAttribute("w:hash"), salt = e.getAttribute("w:salt"), spin = e.getAttribute("w:cryptSpinCount");
+        int sid = 4;
+        try {
+            if (!e.getAttribute("w:cryptAlgorithmSid").isEmpty()) sid = Integer.parseInt(e.getAttribute("w:cryptAlgorithmSid"));
+            if (hash.isEmpty()) {
+                hash = e.getAttribute("w:hashValue");
+                salt = e.getAttribute("w:saltValue");
+                spin = e.getAttribute("w:spinCount");
+                String a = e.getAttribute("w:algorithmName");
+                sid = a.endsWith("512") ? 14 : a.endsWith("384") ? 13 : a.endsWith("256") ? 12 : 4;
+            }
+            if (!hash.isEmpty()) {
+                model.protectHash = hash;
+                model.protectSalt = salt;
+                model.protectSid = sid;
+                model.protectSpin = spin.isEmpty() ? 0 : Math.max(0, Math.min(1_000_000, Integer.parseInt(spin)));
+            }
+        } catch (NumberFormatException ignored) {
+            model.protectHash = hash.isEmpty() ? null : hash;
+        }
+    }
+
     private void readPageSetup(Document d, DocModel model) {
+        readLanguage(model);
         byte[] set = files.get("word/settings.xml");
         if (set != null) {
             try {
-                model.hyphenate = parse(set).getElementsByTagName("w:autoHyphenation").getLength() > 0;
+                Document sd = parse(set);
+                model.hyphenate = sd.getElementsByTagName("w:autoHyphenation").getLength() > 0;
+                model.trackRevisions = sd.getElementsByTagName("w:trackRevisions").getLength() > 0;
+                readProtection(sd, model);
             } catch (IOException ignored) {
                 // default
             }

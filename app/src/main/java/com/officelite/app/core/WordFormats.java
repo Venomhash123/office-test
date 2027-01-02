@@ -184,7 +184,11 @@ public final class WordFormats {
 
     /** Writes the document in the given type. {@code title} is used by web, e-book and XML formats. */
     public static void write(DocModel m, Type type, String title, OutputStream out) throws IOException {
-        if (!(type == Type.DOCX || type == Type.DOCM || type == Type.DOTX || type == Type.DOTM)) m = m.withNotesAtEnd();
+        if (!(type == Type.DOCX || type == Type.DOCM || type == Type.DOTX || type == Type.DOTM)) {
+            // these types cannot record tracked changes: they get the document with the changes accepted
+            if (Revisions.any(m)) m = Revisions.resolve(m, true);
+            m = m.withNotesAtEnd();
+        }
         switch (type) {
             case DOCX: case DOCM: case DOTX: case DOTM: {
                 DocxWriter w = new DocxWriter();
