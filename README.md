@@ -361,3 +361,7 @@ A white fill (colour -1) matched the internal gray125 placeholder in XlsxWriter,
 - Check errors: much faster on sheets with long formulas.
 - Recalculation reads each large range once (many SUMIFS over the same columns).
 - Hang reports in the log now show which part of the app started the slow work.
+
+## Word: long documents on Android 7/8
+- A long document no longer freezes for seconds while drawing: only the visible lines are drawn.
+- Word count updates after a pause, and fewer undo steps are kept (20) for long documents.

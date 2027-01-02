@@ -203,7 +203,14 @@ public class WordActivity extends AppCompatActivity {
             public void afterTextChanged(Editable s) {
                 leaveTableOnEnter(s);
                 if (!loading) dirty = true;
-                updateStatus();
+                tuneForSize(s.length());
+                // counting the words of a long document on every key press made typing slow
+                if (s.length() < BIG_DOC) {
+                    updateStatus();
+                } else {
+                    statusText.removeCallbacks(statusLater);
+                    statusText.postDelayed(statusLater, 1200);
+                }
             }
         });
 
@@ -597,13 +604,30 @@ public class WordActivity extends AppCompatActivity {
 
     // ----------------------------------------------------------- undo / redo
 
+    private static final int BIG_DOC = 8000;
+    private final Runnable statusLater = this::updateStatus;
+
+    /**
+     * Before Android 9 a hardware-drawn EditText records the text of the whole document in one frame, which
+     * froze the screen for seconds on long documents. Drawn in software it only draws the visible lines.
+     */
+    private void tuneForSize(int length) {
+        if (android.os.Build.VERSION.SDK_INT >= 28) return;
+        int type = length >= BIG_DOC ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_NONE;
+        if (editor.getLayerType() == type) return;
+        editor.setLayerType(type, null);
+        com.officelite.app.util.AppLog.i("word", (type == View.LAYER_TYPE_SOFTWARE ? "long" : "short") + " document drawing, " + length + " characters");
+    }
+
     private void pushUndo(boolean force) {
         long now = SystemClock.uptimeMillis();
         if (!force && now - lastUndoPush < 800 && !undoStack.isEmpty()) return;
         lastUndoPush = now;
         undoStack.push(new Snapshot(new SpannableStringBuilder(editor.getText()),
                 editor.getSelectionStart(), editor.getSelectionEnd()));
-        while (undoStack.size() > 60) undoStack.removeLast();
+        // each step is a copy of the whole document, so a long one keeps fewer steps
+        int keep = editor.length() < BIG_DOC ? 60 : 20;
+        while (undoStack.size() > keep) undoStack.removeLast();
         redoStack.clear();
     }
 
